@@ -222,7 +222,7 @@ export function activate(context = {}) {
             const warning = units[i].keptTableNote ? {
               code: "table-note-endnote",
               reason: ["미주 호출이 있어 표 주석을 본문에 둠", b.warning?.reason].filter(Boolean).join(" · "),
-            } : b.warning;
+            } : Object.hasOwn(units[i].tableWarnings ?? {}, source) ? units[i].tableWarnings[source] : b.warning;
             mapped.push({
               id: b.id,
               path: n.path,

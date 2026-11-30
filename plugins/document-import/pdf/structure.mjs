@@ -99,6 +99,7 @@ export function unlistPlan(node, blocks) {
 const words = content => (content || []).map(c => c.text ?? words(c.children)).join('');
 export const tableHeader = row => row.map(cell => words(cell).replace(/\s+/gu, ' ').trim()).join('\u0000');
 export const tableFits = (rows, width, limits) => rows <= limits.tableRows && rows * width <= limits.tableCells;
+export const COMPLEX_JOIN_REASON = '복잡한 표의 병합 칸은 대조 화면에서 이을 수 없습니다.';
 // The rows of a table node from its cell nodes: rows[r][c] = content.
 export function tableRows(allNodes, p) {
   const rows = [];
@@ -118,6 +119,7 @@ export function labelReferences(allNodes, label) {
 // The first table keeps its caption, label and number; references to a later table's label move to
 // the first table when the first has a label and they sit in a paragraph, heading or note.
 export function joinPlan(tables, allNodes) {
+  if (tables.some(t => t.grid === 'complex')) return {reason: COMPLEX_JOIN_REASON};
   const shapes = tables.map(t => tableRows(allNodes, t.path[0]));
   const width = shapes[0][0]?.length;
   if (shapes.some(rows => rows[0]?.length !== width)) return {reason: '열 수가 같은 표만 이을 수 있습니다.'};

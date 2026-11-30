@@ -5,8 +5,9 @@ import { profiles } from "./profiles/index.mjs";
 import { captionTargets, figureTableLabels, referenceText, refsFor, cellReferences } from "./references.mjs";
 import { references } from "./corrections.mjs";
 import { tableFits, tableHeader } from "./structure.mjs";
+import { complexTable, complexTableWarning } from "./complex-table.mjs";
 
-function authoring(result, limits = { tableRows: 500, tableCells: 8000 }) {
+function authoring(result, limits = { tableRows: 500, tableColumns: 32, tableCells: 8000, blocks: 5000 }) {
   reconcileFootnotes(result);
   const profile = profiles[result.profile] ?? profiles.generic;
   const keys = imageKeys(result.blocks);
@@ -21,6 +22,7 @@ function authoring(result, limits = { tableRows: 500, tableCells: 8000 }) {
   const live = new Set([...labels.values()].map((v) => v.label));
   for (const b of blocks) if (b.sectionLabel) live.add(b.sectionLabel);
   const display = c => c.text ?? (c.kind === "reference" ? referenceText(c.label) : c.kind === "footnote" ? c.label : c.children?.map(x=>x.text).join(""));
+  const renderCell = c => decorate(cellReferences(tableContent(c,stats),c.refs,profile,live),c.graphic ? [] : c.tokens,display);
   const inline = (b, text) => {
     const marker = b.tableNote && text.match(/^([a-z*†‡])(?=\s)/);
     const rest = marker ? text.slice(marker[1].length) : text;
@@ -168,7 +170,7 @@ function authoring(result, limits = { tableRows: 500, tableCells: 8000 }) {
     } else if (b.kind === "table" && b.table) {
       const cap=captionFor.get(b.id), {caption, ...number}=captionOf(b);
       block={kind:"table", ...(cap?number:{enumerated:false}), rows:b.table.tokenRows.map(row=>row.map(cells=>cells.flatMap((c,ci)=>[
-        ...(ci?[{kind:"text",text:" / "}]:[]), ...decorate(cellReferences(tableContent(c,stats),c.refs,profile,live),c.graphic ? [] : c.tokens,display)
+        ...(ci?[{kind:"text",text:" / "}]:[]), ...renderCell(c)
       ]))),caption};
       if(cap) sources.push(cap.id);
       const notes = notesByTable.get(b.id);
@@ -193,6 +195,7 @@ function authoring(result, limits = { tableRows: 500, tableCells: 8000 }) {
       ...(keptNotes.has(b.id) ? {keptTableNote:true} : {}) });
   }
   const joined = joinPageTables(result, units, captionFor, profile, limits);
+  authorComplexTables(joined, blocks, renderCell, limits);
   const defs = joined.filter((u) => u.block.kind === "footnote"),
     body = joined.filter((u) => u.block.kind !== "footnote"),
     order = [];
@@ -218,7 +221,7 @@ function authoring(result, limits = { tableRows: 500, tableCells: 8000 }) {
   validateFootnoteInput(input);
   return {
     authoring: input,
-    units: sorted.map(({block, ...unit}) => ({ kind: block.kind, ...unit })),
+    units: sorted.map(({block, tableParts, ...unit}) => ({ kind: block.kind, ...unit })),
   };
 }
 
@@ -245,6 +248,7 @@ function joinPageTables(result, units, captions, profile, limits) {
         const rows = repeated ? unit.block.rows.slice(1) : unit.block.rows;
         chain.full ||= !tableFits(first.block.rows.length + rows.length, first.block.rows[0].length, limits);
         if (chain.full) return true;
+        (first.tableParts ??= [{source: chain.first}]).push({source, repeated});
         first.block.rows.push(...rows);
         first.sources.push(...unit.sources);
         if (unit.tableNotes) {
@@ -257,6 +261,25 @@ function joinPageTables(result, units, captions, profile, limits) {
     chains.set(id, { first: source, unit, header: tableHeader(unit.block.rows[0]), full: false });
     return true;
   });
+}
+
+function authorComplexTables(units, blocks, cellContent, limits) {
+  const sources = new Map(blocks.map(b => [b.id, b]));
+  const countItems = list => list.items.reduce((n, item) => n + 1 + (item.list ? countItems(item.list) : 0), 0);
+  let room = (limits.blocks ?? 5000) - units.reduce((n, {block}) => n + 1 + (block.kind === "list" ? countItems(block) : 0), 0);
+  for (const unit of units) {
+    if (unit.block.kind !== "table") continue;
+    const parts = unit.tableParts ?? [{source: sources.get(unit.sources[0])}];
+    const complex = complexTable(parts, cellContent, limits);
+    if (!complex) continue;
+    const { cost, reason, ...shape } = complex;
+    const fallback = reason || (cost > room ? "문서 블록 저장 한도를 넘어 병합을 풀어 옮김" : null);
+    if (!fallback) {
+      room -= cost;
+      Object.assign(unit.block, shape);
+    }
+    unit.tableWarnings = Object.fromEntries(parts.map(({source}) => [source.id, complexTableWarning(source, fallback)]));
+  }
 }
 
 // Check the completed input, including references in nested lists and captions.
