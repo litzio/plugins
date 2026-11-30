@@ -1,5 +1,6 @@
 import { decorate } from "./inline-styles.mjs";
 import { imageKeys } from "./output.mjs";
+import { withSourceEndnotes } from "../shared/endnote-numbering.mjs";
 import { footnoteContent, BULLET, reconcileFootnotes, sameTableColumns, tablePagePairs } from "./rules.mjs";
 import { profiles } from "./profiles/index.mjs";
 import { captionTargets, figureTableLabels, referenceText, refsFor, cellReferences } from "./references.mjs";
@@ -7,7 +8,7 @@ import { references } from "./corrections.mjs";
 import { tableFits, tableHeader } from "./structure.mjs";
 import { complexTable, complexTableWarning } from "./complex-table.mjs";
 
-function authoring(result, limits = { tableRows: 500, tableColumns: 32, tableCells: 8000, blocks: 5000 }) {
+function authoring(result, limits = { tableRows: 500, tableColumns: 32, tableCells: 8000, blocks: 5000 }, sourceEndnotes = false) {
   reconcileFootnotes(result);
   const profile = profiles[result.profile] ?? profiles.generic;
   const keys = imageKeys(result.blocks);
@@ -220,7 +221,7 @@ function authoring(result, limits = { tableRows: 500, tableColumns: 32, tableCel
   };
   validateFootnoteInput(input);
   return {
-    authoring: input,
+    authoring: withSourceEndnotes(input, sourceEndnotes),
     units: sorted.map(({block, tableParts, ...unit}) => ({ kind: block.kind, ...unit })),
   };
 }
