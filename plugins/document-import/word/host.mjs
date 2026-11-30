@@ -11,6 +11,7 @@ import { outputPaths, backupOutput, recordImages, finishReplacement, blockPaths,
 import { listConverted } from "./recent.mjs";
 import { prepareSource } from "./source.mjs";
 import { structureOf, sameStructure, savedStructure, topsOf } from "../shared/follow.mjs";
+import { outlineHeadings } from "../shared/outline.mjs";
 import { invalidateReview, pagesForPaths, reviewProgress, reviewSignatures, updatedReviewSignatures } from "../shared/review-progress.mjs";
 
 const fail = message => new PluginPublicError("word_import_failed", message);
@@ -185,7 +186,15 @@ export function activate() {
             .then(r => { Object.assign(job, r); });
           sources.set(s.side, job);
         }
-        return job.state === "ready" ? { state: "ready", source: job.source } : { state: job.state, reason: job.reason };
+        if (job.state !== "ready") return { state: job.state, reason: job.reason };
+        if (job.headings === undefined) {
+          // DocumentView already reports read failures. Keep the source available in that case.
+          try {
+            const snapshot = readDocument(s.doc);
+            if (snapshot.revision === job.source.revision) job.headings = outlineHeadings(nodesOf(snapshot));
+          } catch {}
+        }
+        return { state: "ready", source: job.source, headings: job.headings };
       },
       // The comparison view saved content edits, or the file may have changed elsewhere. The places
       // to check and the source places stay with the file when its blocks keep their number and
@@ -217,9 +226,18 @@ export function activate() {
           // side.tops: the top-level index of each kind, kept with the kinds.
           let structure = saved?.revision === disk ? savedStructure(side.structure, side.tops, saved.blocks) : null, current = disk, tops = side.tops;
           let signatures, edited;
-          if (structure) {
+          const job = sources.get(s.side);
+          let headings;
+          if (structure && (job?.state !== "ready" || job.headings)) {
             signatures = updatedReviewSignatures(side.reviewSignatures, saved.blocks);
             edited = (saved.blocks ?? []).map(block => block.path[0]);
+            if (job?.headings) {
+              const changed = new Set(edited);
+              headings = outlineHeadings([
+                ...job.headings.filter(heading => !changed.has(heading.path[0])),
+                ...(saved.blocks ?? []).flatMap(block => block.nodes),
+              ]);
+            }
             timings.blocksMs = performance.now() - started;
           }
           else {
@@ -229,6 +247,7 @@ export function activate() {
             started = performance.now();
             const nodes = nodesOf(snapshot);
             structure = structureOf(nodes);
+            headings = outlineHeadings(nodes);
             current = snapshot.revision;
             tops = topsOf(nodes);
             signatures = reviewSignatures(nodes);
@@ -244,12 +263,11 @@ export function activate() {
           await writeSide(s.side, next);
           const reviewChange = await invalidateReview(s.side, next, pagesForPaths(side.source?.blocks ?? [], edited));
           timings.writeMs = performance.now() - started;
-          const job = sources.get(s.side);
-          if (job?.source) job.source = next.source;
+          if (job?.source) { job.source = next.source; job.headings = headings; }
           if (s.converted) s.converted.revision = current;
           s.structureKnown = true;
           timings.totalMs = performance.now() - t;
-          return { revision: current, timings, reviewChange };
+          return { revision: current, timings, reviewChange, headings };
         } finally { s.following = false; }
       },
       sourcePdf: async ({ id }) => {

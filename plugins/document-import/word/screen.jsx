@@ -69,7 +69,7 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
       if (outcome.kind === "error") { setError(outcome.message); return; }
       if (outcome.kind === "stale") { setFollowStale(true); setFollowNote(""); return; }
       review.afterEdit(r.reviewChange);
-      setSource(old => old?.source ? { ...old, source: { ...old.source, revision: r.revision } } : old);
+      setSource(old => old?.source ? { ...old, headings: r.headings, source: { ...old.source, revision: r.revision } } : old);
       if (outcome.reload) { setReloadKey(k => k + 1); compare.current?.keepPlace(); }
       setFollowNote(trigger === "save" ? "저장됨" : "밖에서 고친 내용을 반영함");
     },
@@ -265,6 +265,7 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
       {error && <ui.Notice tone="error">{error}</ui.Notice>}
       {notice && <ui.Notice tone="warning">{notice}</ui.Notice>}
       {comparing ? <Compare onCheckViewed={markSeen} React={React} ui={ui} pdf={pdf} pages={source.source.pages} blocks={blocks}
+        headingNodes={source.headings}
         review={review}
         excluded={source.source.excluded} document={file.document} revision={source.source.revision} reloadKey={reloadKey}
         handle={compare} contentEdit={content} stale={followStale}
