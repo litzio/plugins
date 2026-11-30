@@ -19,6 +19,7 @@ export const COLORS = {
   list: "success",
   table: "border-focus",
   figure: "text",
+  equation: "interaction",
   footnote: "text-muted",
   margin: "border",
   front: "border",
@@ -49,7 +50,7 @@ const helpStyle = { position: "absolute", top: "100%", right: 0, width: 300, pad
 export default function Compare({
   React, ui, pdf, pages, blocks, excluded = [], excludedPages, document, revision, reloadKey,
   checks = [], legend, sourceLabel, busy = false, stale = false, guide, edit, handle, onViewState, onCheckViewed, contentEdit,
-  apply, onApplyStateChange, review,
+  apply, onApplyStateChange, review, editor, onEditorLayoutChange,
 }) {
   const { useState, useRef, useEffect, useMemo, useLayoutEffect, useCallback } = React;
   const followId = React.useId();
@@ -117,6 +118,8 @@ export default function Compare({
 
   // Pages keep a gap on every side so all four paper edges show; they stay next to the document.
   const pageWidth = width * browseScale, pageLeft = Math.max(0, width + 16 - pageWidth - pageGap);
+  const lastPageWidth = useRef(pageWidth);
+  const editorOpen = !!editor, editorWasOpen = useRef(false);
   const positions = useMemo(() => sourcePagePositions(pages, pageWidth, pageGap, pageGap), [pages, pageWidth, pageGap]);
   const locations = useMemo(() => sourceLocations(blocks, positions), [blocks, positions]);
   const byId = useMemo(() => new Map(blocks.map(b => [b.id, b])), [blocks]);
@@ -157,13 +160,24 @@ export default function Compare({
   scaleChange.current = changeScale;
   useLayoutEffect(() => {
     if (!pane.current) return;
+    const widthChanged = lastPageWidth.current !== pageWidth;
+    lastPageWidth.current = pageWidth;
+    const editorOpened = editorOpen && !editorWasOpen.current;
+    editorWasOpen.current = editorOpen;
     const anchor = scaleAnchor.current, hit = anchor && locations[anchor.index];
     if (hit && hit.b.id === anchor.id) {
       pane.current.scrollTop = Math.max(0, hit.top - anchor.offset); sourceAuto.current = pane.current.scrollTop; scaleAnchor.current = null;
       if (anchor.realign) setTarget(t => t?.id === anchor.id ? sourceTarget(t, t.highlight) : t);
     }
+    if ((editorOpened || widthChanged && editorOpen) && !stale && selected?.path) {
+      // DocumentView pauses target movement while showing a draft. Re-anchor both panes
+      // after a width or scale change, then show the same input again at the new position.
+      moveSource(selected);
+      setTarget(sourceTarget(selected));
+      if (widthChanged) onEditorLayoutChange?.();
+    }
     updateSourceViewport();
-  }, [locations, viewport, viewportHeight]);
+  }, [locations, viewport, viewportHeight, editorOpen]);
   function ownScroll(side, event) {
     if (event?.type === "keydown" && (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key) || event.ctrlKey || event.altKey || event.metaKey)) return;
     // Ctrl+wheel changes the scale; it is not a scroll.
@@ -614,6 +628,7 @@ export default function Compare({
         {checkCleared || checkOnReviewedPage ? "처리됨 · " : ""}{checkText(visibleCheck)}
       </span>}
     </div>
+    {editor}
     <div className="compare-pane-labels">
       <div className="type-item-name" style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
         <span>원본 · {pageNo} / {pages.length}쪽</span>

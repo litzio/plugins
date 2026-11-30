@@ -436,7 +436,11 @@ function convert(raw, excludedPages = [], profileName) {
       ...(level ? { level } : {}),
     };
     addBox(b, l);
-    if (l.formulaRegion) { b.formula = true; addBox(b,{page:l.page,bbox:[l.formulaRegion.x0,l.formulaRegion.top,l.formulaRegion.x1,l.formulaRegion.bottom]}); }
+    if (l.formulaRegion) {
+      const {x0,top,x1,bottom,formulaNumber} = l.formulaRegion;
+      b.formula = true; b.formulaNumber = formulaNumber;
+      addBox(b,{page:l.page,bbox:[x0,top,x1,bottom]});
+    }
     blocks.push(b);
     return b;
   };

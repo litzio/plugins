@@ -57,6 +57,35 @@ function linksTo(snapshot, label, stays) {
 }
 const hasLabel = (value, labels) => !!value && typeof value === 'object' &&
   ((value.kind === 'reference' && labels.includes(value.label)) || Object.values(value).some(v => hasLabel(v, labels)));
+
+function equationCorrection(snapshot, drawing, captionBoxes, figure, latex, sourceNumber) {
+  if (typeof latex !== 'string' || !latex.trim()) throw Error('LaTeX를 입력해 주세요.');
+  const at = figure.path[0], path = String(at);
+  const caption = snapshot.nodes.find(n => n.type === 'caption' && n.path[0] === at)?.content;
+  const label = figure.label ? [{command:'update-label',path,label:figure.label}] : [];
+  // A number already present in the document takes precedence over the PDF's detected number.
+  const detected = drawing.formulaNumber ?? sourceNumber;
+  const number = figure.enumerator || (drawing.formula && typeof detected === 'string' && /^(?:[A-Z]\.)?\d+$/.test(detected) ? detected : undefined);
+  const enumerator = value => value ? [{command:'update-enumerator',path,enumerator:value}] : [];
+  const ops = [{command:'remove-block',at},{command:'insert-equation',at,latex:latex.trim()},...label,...enumerator(number)];
+  const inverse = [{command:'remove-block',at},{command:'insert-figure',at,figure:{
+    imageUrl:figure.imageUrl ?? '',imageAlt:figure.imageAlt ?? '',caption:caption ?? [],
+    ...(figure.mermaidSource ? {mermaidSource:figure.mermaidSource} : {}),
+  }},...label,...enumerator(figure.enumerator)];
+  if (!figure.numbers) inverse.push({command:'update-enumeration',path,enumerated:false});
+  const equation = {...drawing,kind:'equation',documentKind:'equation'};
+  if (equation.warning?.code === 'formula-as-image') delete equation.warning;
+  const plan = {nodes:[{type:'equation'}],blocks:[equation]};
+  // An equation has no caption property. Keep its inline content immediately below it.
+  if (caption?.length) {
+    ops.push({command:'insert-block',at:at+1,content:caption});
+    inverse.unshift({command:'remove-block',at:at+1});
+    plan.nodes.push({type:'paragraph',content:caption});
+    plan.blocks.push(...(captionBoxes.length ? captionBoxes : [{id:drawing.id+':caption',boxes:[],lines:[]}])
+      .map(b=>({...b,path:[at+1],kind:'paragraph',documentKind:'paragraph'})));
+  }
+  return {ops,inverse,plan};
+}
 // write: the official revision-checked write; tests replace it to leave other content behind.
 export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT_AUTHORING_LIMITS} = {}) {
   const histories = new Map(), locks = new Set();
@@ -99,7 +128,7 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
   }
   // shown(change) (optional): called with the change a Core correction makes, before its write;
   // the write starts when the returned promise settles.
-  const correct = async function correct({document:doc,revision,ids=[],action,line,kind,level,historyId,status,fragments,confirmed=false}, {shown} = {}) {
+  const correct = async function correct({document:doc,revision,ids=[],action,line,kind,level,historyId,status,fragments,confirmed=false,latex,sourceNumber,previewOnly=false}, {shown} = {}) {
     const time = koreanTime();
     if (!doc || path.extname(doc) !== '.md') throw Error('저장된 문서를 찾지 못했습니다.');
     if (locks.has(doc)) throw Error('이 문서를 고치는 중입니다.');
@@ -143,14 +172,28 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
         const nodes = topNodes(current).filter(n => selectedPaths.includes(n.path[0]));
         const at = selectedPaths[0], first = nodes[0], b = selected[0];
         const joiningTables = action === 'merge' && nodes.every(n=>n.type==='table');
-        if (joiningTables)
-          ids = [...ids, ...before.blocks.filter(x=>x.noteIndex !== undefined && selectedPaths.includes(x.path[0]) && !ids.includes(x.id)).map(x=>x.id)];
+        const equationCaptions = action === 'equation' ? before.blocks.filter(x=>x.path[0]===at && x.id!==b.id) : [];
+        if (action === 'equation' || joiningTables)
+          ids = [...ids, ...before.blocks.filter(x=>selectedPaths.includes(x.path[0]) && !ids.includes(x.id) &&
+            (action === 'equation' ? x.kind==='caption' : x.noteIndex !== undefined)).map(x=>x.id)];
         reviewPages = before.blocks.filter(block => ids.includes(block.id)).map(startingPage);
         if (action !== 'table-note-to-body' && before.blocks.some(x => selectedPaths.includes(x.path[0]) && !ids.includes(x.id)))
           throw Error('같은 문서 블록에 속한 원본 상자를 모두 골라 주세요.');
         const neighbours = type => nodes.length === selected.length && nodes.every((n,i)=>n.type === type && n.path[0] === at+i);
         let newCount = 1, plan;
-        if (action === 'merge' && first?.type === 'table') {
+        if (action === 'equation') {
+          if (selected.length !== 1 || b.kind !== 'figure' || first?.type !== 'figure') throw Error('그림 하나를 골라 주세요.');
+          const preparing = performance.now();
+          ({ops,inverse,plan}=equationCorrection(current,b,equationCaptions,first,latex,sourceNumber));
+          try {
+            forward = applyCorrections(current.document,ops);
+            if (documentRevision(applyCorrections(forward,inverse)) !== current.revision) throw Error();
+          } catch (cause) {
+            throw Error('그림을 수식으로 바꾸거나 원래 그림으로 되돌릴 수 없습니다.',{cause});
+          }
+          timings.coreMs = performance.now()-preparing;
+          if (previewOnly) return {change:documentViewChange(current.document,forward)};
+        } else if (action === 'merge' && first?.type === 'table') {
           if (nodes.length < 2 || nodes.some((n,i)=>n.type !== 'table' || n.path[0] !== at+i)) throw Error('이웃한 표를 둘 이상 골라야 합니다.');
           const join = joinPlan(nodes,current.nodes);
           if (join.reason) throw Error(join.reason);
@@ -306,7 +349,7 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
           written = snapshot.revision === receipt.revision;
         } else {
           const document = forward || applyCorrections(current.document,ops);
-          timings.coreMs = performance.now()-started;
+          timings.coreMs ??= performance.now()-started;
           // The screen shows the change before the write; the write waits until it is handed over.
           if (shown) {
             const showing = performance.now();

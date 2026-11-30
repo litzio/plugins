@@ -48,6 +48,7 @@ export function applyTracker(set) {
     finish(current, outcome) {
       set(a => a && a.request === current.request ? { ...a, ...outcome } : a);
     },
+    discard() { step = null; set(undefined); },
     // A change is on its way through the view; its reports still carry the revision before it.
     holding: () => !!step && !step.done,
   };

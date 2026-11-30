@@ -12,7 +12,7 @@ import { remainingChecks } from "../shared/review-navigation.mjs";
 import { togglePageRange, readPageTitles, applyPageSuggestion } from "./page-selection.mjs";
 import { authoring } from "./authoring.mjs";
 import { references } from "./corrections.mjs";
-import { pageFragments } from "./source-cells.mjs";
+import { lineFragments, pageFragments } from "./source-cells.mjs";
 import { useContentEdit } from "../shared/content-edit.mjs";
 import { useFileHandoff } from "../shared/file-handoff.mjs";
 import { applyTracker } from "../shared/document-apply.mjs";
@@ -91,12 +91,14 @@ function Screen({
   const onApplyStateChange = React.useCallback(s => applying.current.onState(s), []);
   const mappingRef = useRef(null), staleRef = useRef(false);
   mappingRef.current = mapping; staleRef.current = stale;
+  const [equation, setEquation] = useState(null), [equationPreview, setEquationPreview] = useState(null);
+  const equationField = useRef(null), equationHelp = React.useId();
   // Content edits in the document view. The view saves them itself; the handler then checks the
   // saved file and moves the correspondence. The same check follows the file changed elsewhere.
   const content = useContentEdit(React, {
     revision: mapping?.revision,
     enabled: !!mapping && !stale && !missingMapping && !picking,
-    paused: () => editing.current,
+    paused: () => editing.current || !!equation,
     follow: (revision, trigger, saved) => invoke('follow', {document:file.document, revision, historyId:historyId.current, saved}),
     apply(outcome, r, trigger) {
       if (outcome.kind === 'error') { setError(outcome.message); return; }
@@ -111,7 +113,52 @@ function Screen({
       setStatus(trigger === 'save' ? '저장됨' : '밖에서 고친 내용을 반영함');
     },
   });
-  useFileHandoff(React, handoff, busy, content);
+  useFileHandoff(React, handoff, busy || !!equation, content);
+  const equationBlock = equation?.block;
+  useEffect(() => {
+    if (!equationBlock) return;
+    const frame = requestAnimationFrame(() => equationField.current?.focus({preventScroll:true}));
+    return () => cancelAnimationFrame(frame);
+  }, [equationBlock]);
+  useEffect(() => {
+    if (!equation?.value.trim() || equation.composing || stale) return;
+    let gone = false;
+    const timer = setTimeout(async () => {
+      try {
+        await content.settled();
+        const b = equation.block;
+        let sourceNumber;
+        if (b.formula && !b.formulaNumber) {
+          // Older sidecars stored the bounds but omitted the detected number.
+          const box = b.boxes[0], page = await pdf.getPage(box.page + 1);
+          const items = lineFragments(pageFragments((await page.getTextContent()).items,page.view),box);
+          sourceNumber = items.at(-1)?.text.trim().match(/^\(((?:[A-Z]\.)?\d+)\)$/)?.[1];
+        }
+        const input = {document:file.document,revision:mappingRef.current.revision,ids:[b.id],action:'equation',latex:equation.value,sourceNumber};
+        if (gone) return;
+        const r = await invoke('correct',{...input,previewOnly:true});
+        if (gone) return;
+        if (r.stale) { setStale(true); throw Error(r.message); }
+        const step = applying.current.show(r.change,input.revision);
+        if (await applying.current.shown(step) !== 'pending') throw Error('수식 미리보기를 표시하지 못했습니다.');
+        if (!gone) {
+          performance.measure('pdf-import-equation-preview',{start:equation.started,end:step.shownAt});
+          setEquationPreview({step,input});
+        }
+      } catch (e) {
+        if (!gone) { applying.current.discard(); setEquationPreview({message:e.message}); }
+      }
+    },250);
+    return () => { gone = true; clearTimeout(timer); };
+  },[equation,stale]);
+  function editEquation(value, composing = false) {
+    applying.current.discard(); setEquationPreview(null);
+    setEquation(old=>({...old,value,composing,started:performance.now()}));
+  }
+  function closeEquation() {
+    applying.current.discard(); setEquation(null); setEquationPreview(null);
+    compare.current?.show(equationBlock,true);
+  }
   const warnings = mapping?.blocks.filter(b=>b.warning) || [];
   const checks = useMemo(() => warnings.map(b => ({flowId: b.id, blockId: b.id, reason: b.warning.reason})), [mapping]);
   const review = useReview(React, invoke, file?.id, mapping?.convertedAt, mapping?.revision, !!mapping && !picking);
@@ -141,6 +188,12 @@ function Screen({
         : a.disabledReason,
       run:()=>{
         if(a.action==='split') {setSelection(blocks.map(b=>b.id));compare.current?.pick(blocks[0]);setSplitting(true);}
+        else if(a.action==='equation') {
+          const block = blocks[0];
+          setError(''); setNote(''); setSplitting(false); setSelection([block.id]);
+          compare.current?.show(block);
+          setEquation({block,value:'',started:performance.now()});
+        }
         // Keeping the chosen blocks removes the rest of their page in one action; the choice stays.
         else if(a.action==='keep') return correct('remove',{},mapping.blocks.filter(b=>a.extra.ids.includes(b.id)),focusSource,{note:keptNote(a.extra.kept)});
         else return correct(a.action,a.extra,blocks,focusSource);
@@ -200,8 +253,8 @@ function Screen({
       r.irreversible?'이 표 잇기는 되돌릴 수 없습니다.':'','표를 이을까요?'].filter(Boolean).join(' ');
   }
   // keep: {note} when the chosen blocks stay chosen and the rest of their page went.
-  async function correct(action, extra = {}, blocks = chosen, focusSource = false, keep = null) {
-    if (editing.current || content.held) return;
+  async function correct(action, extra = {}, blocks = chosen, focusSource = false, keep = null, previewStep = null) {
+    if (editing.current || (content.held && !previewStep)) return;
     editing.current=true;
     // A check of the saved file still in flight goes first; the correction starts from its mapping.
     await content.settled();
@@ -209,7 +262,7 @@ function Screen({
     const before=mappingRef.current, oldSelection=selection, oldSelected=compare.current?.selected();
     compare.current?.stopFollow();
     setBusy(true); setError(''); setNote(''); setStatus('고치는 중'); setSplitting(false);
-    let started=performance.now(), step=null;
+    let started=performance.now(), step=previewStep;
     // The document view shows the change while it is written, then takes over the written file.
     const show=change=>{
       step=applying.current.show(change,before.revision);
@@ -228,7 +281,7 @@ function Screen({
         }
         input.confirmed=true;started=performance.now();
       }
-      let r=await runCorrection(input,show);
+      let r=previewStep ? await invoke('correct',input) : await runCorrection(input,show);
       if(r.requiresConfirm&&action==='merge') {
         if(!await confirm({title:'표 잇기',message:joinMessage(r),confirmLabel:'표 잇기'})) {setStatus('취소됨');return;}
         started=performance.now();r=await runCorrection({...input,confirmed:true},show);
@@ -247,6 +300,7 @@ function Screen({
       }
       setMapping(r.mapping);setUndoCount(r.undoCount);setStale(r.mapping.stale);
       review.afterEdit(r.reviewChange);
+      if (previewStep) { setEquation(null); setEquationPreview(null); }
       // A view that did not show the change (CLI corrections, a refusal) reads the saved file again.
       if(shown) applying.current.finish(step,{saved:r.mapping.revision}); else setReloadKey(k=>k+1);
       if(keep) {
@@ -262,7 +316,7 @@ function Screen({
         const end=await applying.current.settled(step);
         if(end.state!=='saved') setReloadKey(k=>k+1);
         performance.measure('pdf-import-correction',{start:started,detail:{...r.timings,action,applied:end.state,
-          visibleMs:step.shownAt-started,savedMs:performance.now()-started}});
+          ...(previewStep ? {} : {visibleMs:step.shownAt-started}),savedMs:performance.now()-started}});
       } else metrics.current.correction={started,timings:r.timings,action};
       setStatus(r.mapping.stale?'문서가 바뀜':r.brokenLinks?'저장됨 · 이 제목을 가리키는 링크 '+r.brokenLinks+'개가 끊깁니다.':'저장됨');
     } catch(e) {
@@ -270,6 +324,7 @@ function Screen({
       const shown=await kept();
       if(shown) applying.current.finish(step,{failed:e.message});
       setMapping(before);setSelection(oldSelection);compare.current?.pick(oldSelected);
+      if (previewStep) { setEquationPreview({message:e.message}); equationField.current?.focus(); }
       setError(shown?'':e.message);setStatus(shown?'저장 실패':'고치기 실패');
     } finally {editing.current=false;setBusy(false);}
   }
@@ -284,6 +339,7 @@ function Screen({
     }
   }
   function resetDocument() {
+    setEquation(null); setEquationPreview(null);
     setConversion(null);
     if(pickerSession.current) pickerSession.current.active=false;
     pickerSession.current = null;
@@ -602,10 +658,15 @@ function Screen({
     failed:!!conversion && !!error, approved:documentStatus === "approved",
     viewed:seen.size > 0 || (review.data?.pages.length ?? 0) > 0, remaining, progressInToolbar:true};
   if (!file && !busy) return null;
+  const applyEquation = () => {
+    if (!equationPreview?.step || busy || stale || equation.composing) return;
+    const {step,input:{latex,sourceNumber}} = equationPreview;
+    void correct('equation',{latex,sourceNumber},[equationBlock],true,null,step);
+  };
   return (
     <ui.ScreenLayout
       fillHeight={Boolean(pdf && !picking && !missingMapping && !conversion)}
-      back={file && !picking ? { label: "변환한 문서", onBack: returnHome, disabled: busy } : undefined}
+      back={file && !picking ? { label: "변환한 문서", onBack: returnHome, disabled: busy || !!equation } : undefined}
       description="PDF에서 옮길 쪽을 고르고 변환한 문서를 원본과 대조합니다."
       details={
         file
@@ -620,7 +681,7 @@ function Screen({
           onMouseEnter={()=>setPickerHelp(true)} onMouseLeave={()=>setPickerHelp(false)}
           onFocus={()=>setPickerHelp(true)} onBlur={()=>setPickerHelp(false)}
           aria-describedby={picking&&pickerHelp?'pdf-picker-status-help':undefined} style={{position:'relative',display:'inline-flex',gap:'var(--space-2)',alignItems:'center'}}>
-          {mapping&&!picking&&!error&&content.status
+          {mapping&&!picking&&!error&&!equation&&content.status
             ? <ui.Status tone={content.status.tone} label={content.status.label}/>
             : <ui.Status tone={error||status==="저장 실패"?"error":busy||(picking&&status==="뺄 쪽 제안 확인 중")?"progress":missingMapping&&!picking?"warning":mapping?"ok":"neutral"} label={mapping && review.data && !busy && !error && !stale ? `검수 ${review.data.pages.length} / ${review.data.total}쪽` : status}/>}
           {mapping&&!picking&&statusLabel(documentStatus)&&<ui.Status tone={documentStatus==='approved'?'ok':'neutral'} label={statusLabel(documentStatus)}/>}
@@ -632,7 +693,7 @@ function Screen({
           {mapping && !picking && !conversion && <FlowToggle React={React} ui={ui} state={flow} open={expanded} controls={flowId} toggle={()=>setExpanded(!expanded)} />}
           {!picking && <ui.Button
             variant={file ? "outline" : "default"}
-            disabled={busy}
+            disabled={busy || !!equation}
             onClick={() => content.afterSave(choose)}
           >
             PDF 고르기
@@ -650,16 +711,16 @@ function Screen({
             </>
           )}
           {(cached || missingMapping) && !picking && (
-            <ui.Button variant="destructive" disabled={busy} onClick={() => content.afterSave(rewrite)}>
+            <ui.Button variant="destructive" disabled={busy || !!equation} onClick={() => content.afterSave(rewrite)}>
               다시 변환
             </ui.Button>
           )}
           {mapping && !picking && toolButton({id:'document-status',label:statusAction(documentStatus).label,
-            disabled:busy||stale||content.held,disabledReason:content.held?content.reason:stale?'문서가 바뀌어 대응을 표시할 수 없음':'문서를 고치는 중입니다.',
+            disabled:busy||stale||content.held||!!equation,disabledReason:content.held?content.reason:stale?'문서가 바뀌어 대응을 표시할 수 없음':'문서를 고치는 중입니다.',
             help:documentStatus !== "approved" && unreviewed > 0 ? `안 본 쪽이 ${unreviewed}쪽 남아 있습니다.` : null,run:changeDocumentStatus})}
           {(mapping || missingMapping) && !picking && (
             <ui.Button
-              disabled={busy}
+              disabled={busy || !!equation}
               onClick={async () => {
                 try {
                   const r = await openDocument({ path: file.document });
@@ -699,12 +760,36 @@ function Screen({
           pages={mapping.pages || result?.pages || pdf.pageSizes} blocks={mapping.blocks}
           excluded={mapping.excluded || result?.excluded || none} excludedPages={frontPages}
           document={file.document} revision={mapping.revision} reloadKey={reloadKey}
-          checks={checks} legend={legend} sourceLabel="원본 PDF" busy={busy} stale={stale}
+          checks={checks} legend={mapping.blocks.some(b=>b.kind==='equation') ? [...legend,'equation'] : legend} sourceLabel="원본 PDF" busy={busy || !!equation} stale={stale}
           guide={splitting ? "새 문단이 시작될 줄을 고르세요." : note || (completedWithUnread && documentStatus === "approved" && unreviewed > 0 ? `안 본 쪽 ${unreviewed}쪽이 남아 있습니다.` : undefined)}
           onViewState={viewState} contentEdit={content} apply={apply} onApplyStateChange={onApplyStateChange}
+          onEditorLayoutChange={equation && !busy ? ()=>editEquation(equation.value,equation.composing) : undefined}
+          editor={equation && <form onSubmit={e=>{e.preventDefault();applyEquation();}}
+            onKeyDown={e=>{
+              if (e.nativeEvent.isComposing || e.keyCode === 229 || busy) return;
+              if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeEquation(); }
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); applyEquation(); }
+            }}
+            style={{display:'flex',alignItems:'flex-end',gap:'var(--space-2)',paddingBottom:'var(--space-2)'}}>
+            <div style={{display:'grid',gap:'var(--space-1)',flex:1,minWidth:0}}>
+              <label style={{display:'grid',gap:'var(--space-1)'}}>
+                <span>LaTeX</span>
+                <textarea ref={equationField} rows={2} disabled={busy} value={equation.value}
+                  style={{resize:'vertical',font:'inherit',color:'var(--id-color-text)',background:'var(--id-color-surface)',border:'1px solid var(--id-color-border)',padding:'var(--space-2)'}}
+                  aria-describedby={equationHelp} aria-invalid={!!equationPreview?.message}
+                  onChange={e=>editEquation(e.target.value,equation.composing)}
+                  onCompositionStart={e=>editEquation(e.currentTarget.value,true)}
+                  onCompositionEnd={e=>editEquation(e.currentTarget.value)} />
+              </label>
+              <span id={equationHelp} className="type-helper" role={equationPreview?.message ? 'alert' : 'status'}>{equationPreview?.message ||
+                (equationPreview?.step ? '오른쪽 수식 미리보기를 확인하세요.' : equation.value.trim() ? '미리보기 준비 중' : '원본을 보고 수식을 입력하세요.')}</span>
+            </div>
+            <ui.Button type="button" disabled={busy} onClick={closeEquation}>취소</ui.Button>
+            <ui.Button type="submit" variant="default" disabled={busy || stale || !equationPreview?.step}>적용</ui.Button>
+          </form>}
           edit={{
             selection, editing, onSelect: selectBlock, onSelectMany: selectMany, onClear: clearSelection,
-            menu: b => canEdit && ['paragraph','heading','list','admonition','table'].includes(b.documentKind) ? actionItems(selection.includes(b.id)?chosen:[b],true) : null,
+            menu: b => canEdit && ['paragraph','heading','list','admonition','table','figure'].includes(b.documentKind) ? actionItems(selection.includes(b.id)?chosen:[b],true) : null,
             // The document title's box keeps its page's other blocks out in one action.
             titleMenu: e => canEdit ? [item(keepAction(e.page,[],mapping.blocks),[],true)] : null,
             onDelete: () => { const a=actionItems(chosen,true).find(a=>a.action==='remove'); if(!a.disabled) a.run(); },
@@ -716,14 +801,14 @@ function Screen({
                 {tools.filter(a=>['merge','split'].includes(a.id)&&a.visible).map(a=>toolButton(a))}
                 {kindTools.length>0&&<span tabIndex={kindDisabled?0:undefined} style={{position:'relative'}}
                   onFocus={()=>setActionHelp('kind')} onBlur={()=>setActionHelp(null)} onMouseEnter={()=>setActionHelp('kind')} onMouseLeave={()=>setActionHelp(null)}>
-                  <ui.Select label="종류" hideLabel placeholder="종류" disabled={kindDisabled} value={chosen.length===1&&['paragraph','heading','admonition'].includes(chosen[0].documentKind)&&chosen[0].kind!=='heading_unnumbered'?(chosen[0].documentKind==='heading'?'h'+chosen[0].level:chosen[0].documentKind==='admonition'?'note':'paragraph'):''}
-                    options={kindTools.map(a=>({value:a.id,label:{paragraph:'본문',title:'문서 제목',note:'참고',list:'목록',table:'표','table-note':'표 주석',footnote:'미주'}[a.id]||'제목 '+a.extra.level}))}
+                  <ui.Select label="종류" hideLabel placeholder="종류" disabled={kindDisabled || !!equation} value={chosen.length===1&&['paragraph','heading','admonition'].includes(chosen[0].documentKind)&&chosen[0].kind!=='heading_unnumbered'?(chosen[0].documentKind==='heading'?'h'+chosen[0].level:chosen[0].documentKind==='admonition'?'note':'paragraph'):''}
+                    options={kindTools.map(a=>({value:a.id,label:{paragraph:'본문',title:'문서 제목',note:'참고',list:'목록',table:'표','table-note':'표 주석',footnote:'미주',equation:'수식'}[a.id]||'제목 '+a.extra.level}))}
                     onValueChange={v=>{const a=kindTools.find(a=>a.id===v);if(a?.disabled)setError(a.disabledReason);else if(a)a.run();}}/>
                   {kindHelp&&actionHelp==='kind'&&<span role="tooltip" className="type-helper" style={actionTipStyle}>{kindHelp}</span>}
                 </span>}
                 {toolButton(tools.find(a=>a.action==='remove'))}
               </> : null,
-            extraTools: undoCount>0&&toolButton({id:'undo',label:'되돌리기',disabled:busy||content.held,
+            extraTools: undoCount>0&&toolButton({id:'undo',label:'되돌리기',disabled:busy||content.held||!!equation,
               disabledReason:content.held?content.reason:'문서를 고치는 중입니다.',run:()=>correct('undo')}),
           }} />
       )}
