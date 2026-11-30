@@ -1,5 +1,5 @@
 import { tableNotePlan, titleText } from './corrections.mjs';
-import { listPlan, tablePlan, unlistPlan, footnotePlan } from './structure.mjs';
+import { listPlan, tablePlan, unlistPlan, footnotePlan, COMPLEX_JOIN_REASON } from './structure.mjs';
 import { LABELS } from '../shared/block-kind.mjs';
 const removable = ['paragraph','heading','list','admonition'];
 // The one page all the given boxes are on, or null.
@@ -55,7 +55,8 @@ export function blockActions(blocks, allBlocks, nodes=[], {fragments, limits, ta
   const joined=paths.length>=2&&blocks.every(b=>b.documentKind==='table')&&adjacent;
   const joinedComplete=joined&&allBlocks.filter(x=>paths.includes(x.path[0])&&x.noteIndex===undefined)
     .every(x=>blocks.some(y=>y.id===x.id));
-  const sameWidth=joined&&paths.every(p=>tables[p]&&tables[p]===tables[paths[0]]);
+  const complex=only('table')&&paths.some(p=>node(p)?.grid==='complex');
+  const sameWidth=joined&&!complex&&paths.every(p=>tables[p]&&tables[p]===tables[paths[0]]);
   // One mapping block per paragraph, next to each other.
   const paragraphs=only('paragraph')&&adjacent&&paths.length===blocks.length;
   // Without the saved node the handler checks the words itself.
@@ -86,7 +87,7 @@ export function blockActions(blocks, allBlocks, nodes=[], {fragments, limits, ta
       single&&first.documentKind==='admonition'?'이미 같은 종류입니다.':'본문 하나를 골라야 합니다.','kind',{kind:'note'}),
     make('kind','title','문서 제목으로',only('paragraph','heading'),complete&&text&&!title.reason,text?title.reason:'본문이나 제목 하나를 골라야 합니다.','title'),
     make('structure','merge','합치기',only('paragraph')||only('list')||only('table'),joinedComplete&&sameWidth||complete&&(lists||blocks.length>=2&&blocks.every((b,i)=>b.documentKind==='paragraph'&&b.path[0]===first.path[0]+i)),
-      joined?'열 수가 같은 표만 이을 수 있습니다.':only('table')?'이웃한 표를 둘 이상 골라야 합니다.':'이웃한 문단이나 같은 종류의 목록을 둘 이상 골라야 합니다.','merge'),
+      complex?COMPLEX_JOIN_REASON:joined?'열 수가 같은 표만 이을 수 있습니다.':only('table')?'이웃한 표를 둘 이상 골라야 합니다.':'이웃한 문단이나 같은 종류의 목록을 둘 이상 골라야 합니다.','merge'),
     make('structure','split','나누기',only('paragraph'),complete&&single&&first.documentKind==='paragraph'&&first.lines?.length>1,'원본 줄이 둘 이상인 문단 하나를 골라야 합니다.','split'),
     make('structure','list','목록으로',only('paragraph'),!listing.reason,listing.reason,'list'),
     make('structure','table','표로',only('paragraph'),!tabling.reason,tabling.reason,'table'),
