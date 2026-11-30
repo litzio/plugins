@@ -1,4 +1,5 @@
-import { PluginPublicError, DOCUMENT_AUTHORING_LIMITS } from "@litzio/plugin-sdk";
+import { PluginPublicError, DOCUMENT_AUTHORING_LIMITS, documentAuthoringSchema } from "@litzio/plugin-sdk";
+import { supportsSourceEndnotes } from "../shared/endnote-numbering.mjs";
 import { readFile, writeFile, rename, stat, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { backupOutput, documentWithoutMapping, recordImages, finishReplacement } from "./output-files.mjs";
@@ -17,6 +18,7 @@ import { editedBlocks } from "../shared/follow.mjs";
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const WRITE_WAIT_MS = 5000;
 export function activate(context = {}) {
+  const sourceEndnotes = supportsSourceEndnotes(documentAuthoringSchema);
   const correct = correctionHandler({cli:context.cli});
   const corrections = new Map();
   const publicCorrection = async (input, options) => {
@@ -140,6 +142,7 @@ export function activate(context = {}) {
           missingMapping: !cached && await documentWithoutMapping({doc, side}),
           documentStatus,
           limits: DOCUMENT_AUTHORING_LIMITS,
+          sourceEndnotes,
         };
       },
       // The screen closed: the handler forgets the document it remembered.

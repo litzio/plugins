@@ -155,7 +155,7 @@ function prepareNotes(doc) {
       if (usable && !used.has(display)) {
         label = display;
       } else {
-        const base = (usable ? display + "-" : "") + "word-" + key.replace(/[^a-z0-9-]/gi, "-");
+        const base = usable ? display : "word-" + key.replace(/[^a-z0-9-]/gi, "-");
         label = base;
         for (let i = 2; reserved.has(label) || used.has(label); i++) label = base + "-" + i;
         reasons.push(ref.uncertain

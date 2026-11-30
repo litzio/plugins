@@ -1,4 +1,5 @@
-import { PluginPublicError, machineNodes, getEditableDocument, DOCUMENT_AUTHORING_LIMITS } from "@litzio/plugin-sdk";
+import { PluginPublicError, machineNodes, getEditableDocument, DOCUMENT_AUTHORING_LIMITS, documentAuthoringSchema } from "@litzio/plugin-sdk";
+import { supportsSourceEndnotes, withSourceEndnotes } from "../shared/endnote-numbering.mjs";
 import { readDocument } from "@litzio/plugin-sdk/node";
 import { readFile, writeFile, rename, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
@@ -116,7 +117,10 @@ export function activate() {
         s.final = withImages(s.result, failed);
         s.pngs = pngs;
         return {
-          authoring: { ...(s.final.title ? { title: s.final.title } : {}), status: "draft", inputs: [{ key: "word", blocks: s.final.blocks }] },
+          authoring: withSourceEndnotes(
+            { ...(s.final.title ? { title: s.final.title } : {}), status: "draft", inputs: [{ key: "word", blocks: s.final.blocks }] },
+            supportsSourceEndnotes(documentAuthoringSchema),
+          ),
           images: [...pngs.keys()],
           imageBytes: [...pngs.values()].reduce((n, b) => n + b.length, 0),
         };
