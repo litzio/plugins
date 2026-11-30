@@ -30,10 +30,10 @@ export function makeAuthoring(title, transcript, now = new Date()) {
       paragraphs.push({...segment, group});
     }
   }
-  let heading = -fiveMinutes;
+  let heading;
   for (const paragraph of paragraphs) {
-    while (heading < paragraph.group) {
-      heading += fiveMinutes;
+    if (heading !== paragraph.group) {
+      heading = paragraph.group;
       blocks.push({kind: "heading", level: 2, text: time(heading, false)});
     }
     blocks.push({kind: "paragraph", text: "[" + time(paragraph.from, true) + "] " + paragraph.text});
@@ -47,6 +47,7 @@ async function exists(path) {
 }
 
 export async function createMeeting(cli, source, directory, transcript, signal, committing, childOptions) {
+  if (!transcript.segments.length) throw new MeetingError("녹음에서 말소리를 찾지 못했습니다.");
   const name = basename(source, extname(source)).trim() || "녹음";
   const title = name + " 회의록";
   const input = join(directory, "authoring.json");

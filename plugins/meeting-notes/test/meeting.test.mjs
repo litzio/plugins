@@ -81,6 +81,20 @@ test("authoring separates five-minute headings, long paragraphs and two-second p
   assert.ok(blocks.filter((block) => block.kind === "heading").every((block) => block.level === 2));
 });
 
+test("silent sections have no headings and a silent recording is never published", async () => {
+  const transcript = {seconds: 3600, language: "en", segments: [
+    {from: 300000, to: 301000, text: "First"},
+    {from: 1200000, to: 1201000, text: "Next"},
+  ]};
+  const blocks = makeAuthoring("Sample", transcript).inputs[0].blocks;
+  assert.deepEqual(blocks.filter((block) => block.kind === "heading").map((block) => block.text), ["00:05", "00:20"]);
+  const dir = await temporary();
+  await assert.rejects(createMeeting(unavailableCli, join(dir, "silent.wav"), dir,
+    {...transcript, segments: []}, signal(), () => assert.fail("attempted to publish")),
+  /말소리를 찾지 못했습니다/);
+  await assert.rejects(stat(join(dir, "authoring.json")), {code: "ENOENT"});
+});
+
 test("download resumes only matching ranges and publishes only hash-verified bytes", async () => {
   const dir = await temporary();
   const dest = join(dir, "engine.bin");
