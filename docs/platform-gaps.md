@@ -81,7 +81,7 @@
 
 | 있던 문제 | 해결 |
 | --- | --- |
-| 138쪽 PDF 대조에서 원본을 그릴 때 PDF.js의 앱 문서 글꼴 등록이 대조 화면 전체 배치를 일으켰다. | 문서 가져오기에서 글꼴 등록과 그리기를 별도 문서로 격리했다(V-09). Chrome 상세 추적에서 원인을 확인했으며 전체 스크롤의 전후 성능은 측정 대기다. |
+| 138쪽 PDF 대조에서 원본을 그릴 때 PDF.js의 앱 문서 글꼴 등록이 대조 화면 전체 배치를 일으켰다. | 문서 가져오기에서 글꼴 등록과 그리기를 별도 문서로 격리했다(V-09). 세 번씩의 전체 스크롤에서 150ms 초과 프레임 간격은 44~48회에서 매번 0회가 됐다. 최대 JS 힙의 중앙값은 170.0MiB에서 254.0MiB로 늘었다. [측정](https://github.com/litzio/plugins/pull/107) |
 | 공식 `insert-footnote`가 이름표를 자동으로 정해 마지막 호출과 함께 사라진 미주를 원래 표지로 복원할 수 없었다. | 리치오 [#2104](https://github.com/litzio/litzio/issues/2104), SDK 0.29.0. 대조 화면의 되돌리기가 사라진 정의와 원래 이름표를 복원한다. |
 | 공식 CLI `apply-batch`의 `insert-footnote`에 원문 이름표를 지정할 수 없었다. | 리치오 [#2107](https://github.com/litzio/litzio/pull/2107). CLI와 SDK의 미주 삽입이 쓰이지 않은 이름표를 받는다. |
 | 공개 SDK에 미주 호출·정의를 넣고 빼는 연산이 없어 교정에 별도 CLI 프로세스가 필요했다. | 리치오 [#2107](https://github.com/litzio/litzio/pull/2107), SDK 0.29.0. `insertFootnote`·`removeFootnote`를 사용한다. 이전 SDK의 미주 삽입과 되돌리기는 CLI로 저장한다. |
