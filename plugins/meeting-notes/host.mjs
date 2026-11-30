@@ -101,7 +101,8 @@ export function activate(context) {
     const current = active?.job ?? saved.job;
     const job = id && current?.id !== id ? saved.history.find((item) => item.id === id) : current;
     if (ready === undefined) ready = !unavailable && await engineAvailable(engineDir);
-    return {...publicJob(job), available: !unavailable, unavailable, ready, history: saved.history.map(publicJob)};
+    return {...(job ? publicJob(job) : {...missing, id: id ?? ""}),
+      available: !unavailable, unavailable, ready, history: saved.history.map(publicJob)};
   }
 
   async function run(task, sourceFolder) {

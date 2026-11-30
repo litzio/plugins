@@ -5,10 +5,10 @@ import {MeetingError, runChild} from "./engine.mjs";
 
 const target = 60 * rate;
 const search = 5 * rate;
-const overlap = rate;
+const overlap = 3 * rate;
 const frame = rate / 10;
 
-// Prefer one second of quiet near one minute, keeping two seconds of context at hard cuts.
+// Prefer one second of quiet near one minute, with three seconds of context on either side of a hard cut.
 export function boundary(samples) {
   let quiet = 0, best;
   for (let start = target - search; start + frame <= target + search; start += frame) {
@@ -24,7 +24,7 @@ export function boundary(samples) {
 }
 
 export async function* windows(parts) {
-  const buffer = new Int16Array(target + search + overlap);
+  const buffer = new Int16Array(target + search + 2 * overlap);
   let used = 0, start = 0, left = 0;
   for await (const part of parts) {
     for (let read = 0; read < part.length;) {
@@ -33,7 +33,9 @@ export async function* windows(parts) {
       used += count;
       read += count;
       if (used !== buffer.length) continue;
-      const {at, context} = boundary(buffer);
+      const cut = boundary(buffer.subarray(left));
+      const at = left + cut.at;
+      const {context} = cut;
       yield {samples: buffer.subarray(0, at + context), start, from: start + left, to: start + at};
       const drop = at - context;
       buffer.copyWithin(0, drop, used);
@@ -59,7 +61,7 @@ export function appendWindow(all, incoming, window) {
     let text = typeof entry.text === "string" ? entry.text.trim() : "";
     if (!text) continue;
     const prev = all.at(-1);
-    if (prev && lo < prev.to && lo < from + 1000) {
+    if (prev && lo < prev.to && lo < from + Math.max(1000, from - start)) {
       const tail = tokens(prev.text);
       const head = tokens(text);
       for (let match = Math.min(tail.length, head.length); match >= 1; match--) {

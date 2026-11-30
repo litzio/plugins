@@ -51,7 +51,7 @@ test("quiet cuts and hard-cut overlap preserve the original timeline", async () 
   const speech = new Int16Array(130 * rate).fill(3000);
   const quiet = speech.slice();
   quiet.fill(0, 61 * rate, 63 * rate);
-  assert.deepEqual(boundary(speech), {at: 60 * rate, context: rate});
+  assert.deepEqual(boundary(speech), {at: 60 * rate, context: 3 * rate});
   assert.equal(boundary(quiet).context, 0);
   assert.ok(boundary(quiet).at >= 61 * rate && boundary(quiet).at < 63 * rate);
   const bounds = [];
@@ -59,9 +59,9 @@ test("quiet cuts and hard-cut overlap preserve the original timeline", async () 
   for await (const item of windows([speech.subarray(0, 22000), speech.subarray(22000)])) {
     bounds.push([item.from / rate, item.to / rate]);
     if (item.from === 0) appendWindow(segments, [{offsets: {from: 59000, to: 60700}, text: "one boundary word"}], item);
-    if (item.from === 60 * rate) appendWindow(segments, [{offsets: {from: 1200, to: 2500}, text: "word two"}], item);
+    if (item.from === 60 * rate) appendWindow(segments, [{offsets: {from: 3200, to: 4500}, text: "word two"}], item);
   }
-  assert.deepEqual(bounds, [[0, 60], [60, 119], [119, 130]]);
+  assert.deepEqual(bounds, [[0, 60], [60, 120], [120, 130]]);
   assert.deepEqual(segments.map((segment) => segment.text), ["one boundary word", "two"]);
 });
 
@@ -102,6 +102,10 @@ test("download resumes only matching ranges and publishes only hash-verified byt
     async () => new Response(body)), /검증에 실패/);
   assert.deepEqual(await readFile(dest), body);
   await assert.rejects(stat(dest + ".part"), {code: "ENOENT"});
+  await assert.rejects(downloadAsset(asset, dest, signal(), () => {},
+    async () => new Response(body.subarray(0, 3))), /다시 시도하면 이어받습니다/);
+  assert.deepEqual(await readFile(dest + ".part"), body.subarray(0, 3));
+  assert.deepEqual(await readFile(dest), body);
 });
 
 test("official authoring launcher uses a new filename and preserves the existing document", async () => {
@@ -150,4 +154,19 @@ test("old Hosts report update required; restart marks a stopped job and sweeps o
   assert.equal(saved.job.state, "failed");
   await assert.rejects(stat(dir), {code: "ENOENT"});
   assert.equal(await readFile(unrelated, "utf8"), "unrelated");
+});
+
+test("a live job refuses a second start and keeps the same public job ID", async () => {
+  const root = await temporary();
+  const id = "12345678-1234-1234-1234-123456789abc";
+  const saved = {job: {id, state: "running", ownerPid: process.pid, message: "전사 중"}, history: []};
+  const plugin = activate({platform: "win32", cli: unavailableCli, dataDirectory: root,
+    storage: {get: async () => structuredClone(saved), set: async () => assert.fail("a second job was saved")}});
+  const reply = await plugin.operations.start({path: "unused", language: "en"});
+  assert.equal(reply.id, id);
+  assert.equal(reply.state, "running");
+  assert.match(reply.rejected, /이미 전사 중/);
+  const unknown = await plugin.operations.current({id: "missing-id"});
+  assert.equal(unknown.id, "missing-id");
+  assert.equal(unknown.state, "not_found");
 });

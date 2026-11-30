@@ -1,4 +1,4 @@
-import {stat, writeFile} from "node:fs/promises";
+import {lstat, writeFile} from "node:fs/promises";
 import {basename, dirname, extname, join} from "node:path";
 import {MeetingError, runChild} from "./engine.mjs";
 
@@ -42,7 +42,7 @@ export function makeAuthoring(title, transcript, now = new Date()) {
 }
 
 async function exists(path) {
-  try { await stat(path); return true; }
+  try { await lstat(path); return true; }
   catch (error) { if (error.code === "ENOENT") return false; throw error; }
 }
 
@@ -53,7 +53,9 @@ export async function createMeeting(cli, source, directory, transcript, signal, 
   await writeFile(input, JSON.stringify({authoring: makeAuthoring(title, transcript)}), {signal});
   for (let suffix = 1; ; suffix++) {
     signal.throwIfAborted();
-    const path = join(dirname(source), title + (suffix === 1 ? "" : " (" + suffix + ")") + ".md");
+    const ending = (suffix === 1 ? "" : " (" + suffix + ")") + ".md";
+    const stem = title.slice(0, 255 - ending.length).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+    const path = join(dirname(source), stem + ending);
     if (await exists(path)) continue;
     signal.throwIfAborted();
     // Once create starts it owns an atomic publish. Wait for its receipt even if Host drains.
