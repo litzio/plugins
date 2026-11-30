@@ -33,6 +33,22 @@ jobs:
           done
           exit "$status"
 
+  meeting-notes-windows:
+    name: Meeting notes Windows tests
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: plugins/meeting-notes
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm test
+
   sdk-integration:
     name: PDF import SDK integration
     runs-on: ubuntu-latest

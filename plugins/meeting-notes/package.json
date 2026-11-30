@@ -1,0 +1,13 @@
+{
+  "name": "litzio-meeting-notes",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@ts-audio/aac": "0.2.0",
+    "mediabunny": "1.66.5",
+    "mpg123-decoder": "1.0.3"
+  }
+}
