@@ -70,6 +70,6 @@ jobs:
           PDF_IMPORT_TEST_CLI_ARGS=$(node -p 'JSON.stringify(process.argv.slice(1))' -- --import "$loader" "$litzio/packages/cli/src/cli.ts")
           report="$RUNNER_TEMP/pdf-import-sdk.tap"
           node --import "$loader" --test --test-reporter=tap pdf/test/*-host.test.mjs | tee "$report"
-          grep -Fx '# tests 11' "$report"
-          grep -Fx '# pass 11' "$report"
+          grep -Fx '# tests 12' "$report"
+          grep -Fx '# pass 12' "$report"
           grep -Fx '# skipped 0' "$report"

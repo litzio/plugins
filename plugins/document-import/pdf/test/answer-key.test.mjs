@@ -50,6 +50,8 @@ test('F-06 large gap ends the note; a wrapped continuation stays in the definiti
 });
 
 test('T-09 bare equation numbers extend crops; parenthesized list text stays a list', () => {
+  assert.deepEqual(result.blocks.filter(b => b.formula).map(b => [b.page + 1, b.formulaNumber]),
+    [[8, '1'], [8, '2'], [11, '3']]);
   for (const page of [7, 10]) {
     for (const l of raw.pages[page].raw.filter((l) => /^\(\d+\)$/.test(l.spans.map((s) => s.text).join('')))) {
       assert.ok(result.blocks.some((b) => ['table', 'figure'].includes(b.kind) && b.boxes.some((x) =>

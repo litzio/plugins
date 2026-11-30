@@ -86,6 +86,8 @@ export function blockActions(blocks, allBlocks, nodes=[], {fragments, limits, ta
     make('kind','note','참고로',only('paragraph','heading','admonition'),complete&&single&&first.documentKind==='paragraph',
       single&&first.documentKind==='admonition'?'이미 같은 종류입니다.':'본문 하나를 골라야 합니다.','kind',{kind:'note'}),
     make('kind','title','문서 제목으로',only('paragraph','heading'),complete&&text&&!title.reason,text?title.reason:'본문이나 제목 하나를 골라야 합니다.','title'),
+    ...(single&&first.kind==='figure'&&first.documentKind==='figure'
+      ? [make('kind','equation','수식으로',true,true,undefined,'equation')] : []),
     make('structure','merge','합치기',only('paragraph')||only('list')||only('table'),joinedComplete&&sameWidth||complete&&(lists||blocks.length>=2&&blocks.every((b,i)=>b.documentKind==='paragraph'&&b.path[0]===first.path[0]+i)),
       complex?COMPLEX_JOIN_REASON:joined?'열 수가 같은 표만 이을 수 있습니다.':only('table')?'이웃한 표를 둘 이상 골라야 합니다.':'이웃한 문단이나 같은 종류의 목록을 둘 이상 골라야 합니다.','merge'),
     make('structure','split','나누기',only('paragraph'),complete&&single&&first.documentKind==='paragraph'&&first.lines?.length>1,'원본 줄이 둘 이상인 문단 하나를 골라야 합니다.','split'),

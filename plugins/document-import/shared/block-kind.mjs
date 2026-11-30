@@ -8,6 +8,7 @@ export const LABELS = {
   list: "목록",
   table: "표",
   figure: "그림",
+  equation: "수식",
   footnote: "각주",
   margin: "제외",
   front: "제외",

@@ -33,7 +33,7 @@ export function formulaRegions(lines, regions, page) {
         return end<start?(end+start)/2:(a.y1+b.y0)/2;
       };
       const part={...r,top:i?cut(own[i-1],l):below?(gridEnd+l.y0)/2:r.top,bottom:i+1<own.length?cut(l,own[i+1]):r.bottom};
-      formulas.push({...union([part,bounds(l)]),page:l.page});
+      formulas.push({...union([part,bounds(l)]),page:l.page,formulaNumber:l.plain.slice(1,-1)});
     }
   }
   for(const l of anchors) {
@@ -54,9 +54,9 @@ export function formulaRegions(lines, regions, page) {
       const body=union(members.map(bounds)),height=l.y1-l.y0;
       const strokes=(page.rulings||[]).filter(s=>s.axis==='h' && s.a<body.x1 && s.b>body.x0 && s.pos>=body.top-height && s.pos<=body.bottom+height);
       for(const s of strokes) band=union([band,{x0:s.a,top:s.pos-0.5,x1:s.b,bottom:s.pos+0.5}]);
-      formulas.push({...band,page:l.page});
+      formulas.push({...band,page:l.page,formulaNumber:l.plain.slice(1,-1)});
     }
   }
-  for(const r of formulas)regions.push({kind:'figure',formula:true,page:r.page,text:'',boxes:[r]});
+  for(const {formulaNumber,...r} of formulas)regions.push({kind:'figure',formula:true,formulaNumber,page:r.page,text:'',boxes:[r]});
   return formulas;
 }
