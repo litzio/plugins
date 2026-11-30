@@ -1,6 +1,6 @@
 import { machineNodes, getEditableDocument, mergeParagraphWithPrevious, splitParagraph, serialize,
   convertBlock, updateHeadingLevel, removeBlock, insertParagraph, insertHeading, insertList, updateList,
-  insertAdmonition, insertTable, updateTableCaption, updateLabel, updateEnumerator, updateEnumeration,
+  insertAdmonition, insertTable, insertEquation, insertFigure, updateTableCaption, updateLabel, updateEnumerator, updateEnumeration,
   updateDocumentTitle, updateParagraphInlineContent, updateHeadingInlineContent, updateAdmonitionInlineContent,
   insertTableNote, removeTableNote } from '@litzio/plugin-sdk';
 import { readDocument } from '@litzio/plugin-sdk/node';
@@ -42,6 +42,8 @@ export function applyCorrections(document, operations) {
       case 'update-list': document=updateList(document,blockPath,op.list); break;
       case 'insert-admonition': document=insertAdmonition(document,op.at,op.variant,op.content); break;
       case 'insert-table': document=insertTable(document,op.at,op.cells); break;
+      case 'insert-equation': document=insertEquation(document,op.at,op.latex); break;
+      case 'insert-figure': document=insertFigure(document,op.at,op.figure); break;
       case 'update-table-caption': document=updateTableCaption(document,blockPath,op.content); break;
       case 'update-label': document=updateLabel(document,blockPath,op.label); break;
       case 'update-enumerator': document=updateEnumerator(document,blockPath,op.enumerator); break;

@@ -241,7 +241,7 @@ export function activate(context = {}) {
               path: n.path,
               kind: noteIndex >= 0 ? "footnote" : b.kind,
               ...(noteIndex >= 0 ? {noteIndex} : {}),
-              ...(b.formula ? {formula:true} : {}),
+              ...(b.formula ? {formula:true,formulaNumber:b.formulaNumber} : {}),
               documentKind: n.type,
               lines: (b.lines || []).map(({page,box,text})=>({page,box,text})),
               ...(b.level ? { level: b.level } : {}),

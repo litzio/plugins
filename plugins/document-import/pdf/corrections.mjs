@@ -141,7 +141,8 @@ export function previewCorrection(mapping, input, undoBefore) {
   if (!nodes.length) throw Error('고칠 블록을 찾지 못했습니다.');
   const at = paths[0], first = nodes[0];
   let replacement;
-  if(plan?.items) replacement=[{type:'list',ordered:false,items:plan.items.map(content=>({content}))}];
+  if(action === 'equation') replacement=plan.nodes;
+  else if(plan?.items) replacement=[{type:'list',ordered:false,items:plan.items.map(content=>({content}))}];
   else if(plan?.rows) replacement=[{type:'table'}];
   else if(plan?.contents) replacement=plan.contents.map(content=>({type:'paragraph',content}));
   else if(action === 'merge' && first.type === 'table') replacement=[{...first,notes:nodes.flatMap(n=>n.notes || [])}];
