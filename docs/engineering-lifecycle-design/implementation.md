@@ -9,18 +9,6 @@
 
 두 최신 릴리즈의 초기 데이터에는 원본 문서 16건, 고객·Stakeholder 요구사항 164건, 시스템 161건, SW/HW 321건, 아키텍처·설계 요소 228건, 검증 척도 242건, 실행 259건, 증거 29건, 관계 1,738건, 변경 요청 17건, 문제 20건, 합성 사용자 10명이 있다. 각 과제에 현재 릴리즈와 이전 릴리즈가 있다. 과제와 수치, 문서·실행 증거는 모두 합성 데이터다.
 
-| 실제 화면 | 라이트 및 다크 캡처 |
-| --- | --- |
-| Portfolio | [두 과제 비교](implementation/01-portfolio.png) |
-| V-Cycle | [A · 프로세스 맵](implementation/02-v-cycle.png) · [A · 다크](implementation/11-v-cycle-dark.png) |
-| 고객 문서 | [개정 원문과 CUS-042](implementation/03-document-intake.png) |
-| 요구사항 | [SYS.2 작업 화면](implementation/04-requirements.png) |
-| 추적성 | [A · 관계 그래프](implementation/05-explorer.png) · [매트릭스](implementation/06-matrix.png) · [링크 추가 후](implementation/06b-trace-linked.png) · [다크 그래프](implementation/12-explorer-dark.png) · [B · Lineage](implementation/13-lineage-dark.png) |
-| 변경 | [영향 후보와 문구 비교](implementation/07-change-impact.png) |
-| 평가 준비 | [증거 매트릭스](implementation/08-assessment.png) |
-| 검증 | [이전 HIL 증거](implementation/09-verification-evidence.png) · [재검증 기록](implementation/10-reverification.png) · [94 ms의 결과 상세](implementation/10b-retest-result.png) |
-| 문제·위험 | [위험 매트릭스](implementation/14-risks.png) |
-
 ## 검증 결과
 
 2026-11-27. Windows용 리치오 공개판 0.0.4-beta.3 배포물의 CLI·Editor를 추출해 임시 폴더의 HTTP Host에서 테스트했다. 이 플러그인의 최종 아티팩트 검증, 신뢰와 활성화, 실제 배포 Editor에서 화면을 여는 것까지 확인했다. 사용자 설치본, 자료 및 기본 daemon에 연결하지 않았다.
