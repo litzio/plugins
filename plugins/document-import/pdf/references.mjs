@@ -12,6 +12,8 @@ export function captionTargets(blocks, profile) {
     const table = profile.captionKind(cap.text) === "table";
     const obj = blocks
       .filter((b) => !b.formula && b.page === cap.page && b.kind === (table ? "table" : "figure"))
+      .filter((b) => !cap.sideTableCaption || (b.sideBySide &&
+        cap.boxes[0].x0 >= b.boxes[0].x0 - 2 && cap.boxes[0].x0 <= b.boxes[0].x1))
       .filter((b) => (table ? b.boxes[0].top >= cap.boxes[0].top : b.boxes[0].top <= cap.boxes[0].top))
       .sort((a, b) => Math.abs(a.boxes[0].top - cap.boxes[0].top) - Math.abs(b.boxes[0].top - cap.boxes[0].top))[0];
     if (obj && !captionFor.has(obj.id)) captionFor.set(obj.id, cap);

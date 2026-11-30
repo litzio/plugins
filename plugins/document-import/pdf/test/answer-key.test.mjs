@@ -21,13 +21,13 @@ test('answer key: correct counts never fall below the recorded baseline', async 
 test('T-15 the answer key counts a note only when it belongs to its expected text table', () => {
   const report = score(result, oracle);
   const tableNotes = report.relations.filter(r => r.type === 'table_note_for');
-  assert.deepEqual(tableNotes.map(r => r.status), [...Array(5).fill('correct'), 'unchecked', 'unchecked']);
+  assert.deepEqual(tableNotes.map(r => r.status), Array(7).fill('correct'));
   const wrong = structuredClone(result);
   const note = wrong.blocks.find(b => b.tableNoteFor);
   note.tableNoteFor = wrong.blocks.find(b => b.table && b.id !== note.tableNoteFor).id;
   const changed = score(wrong, oracle);
   assert.equal(changed.relations.find(r => r.from === tableNotes[0].from).status, 'incorrect');
-  assert.equal(changed.summary.footnote.correct, 9);
+  assert.equal(changed.summary.footnote.correct, 11);
 });
 
 test('F-06 large gap ends the note; a wrapped continuation stays in the definition', () => {

@@ -37,7 +37,7 @@ test('T-07 LSR explicit continuation moves the table rows before the intervening
   const output = plan(result);
   const index = output.findIndex(u => u.sources.includes(first.id));
   const table = output[index];
-  assert.equal(output.filter(u => u.kind === 'table').length, 5);
+  assert.equal(output.filter(u => u.kind === 'table').length, 7);
   assert.ok(table.sources.includes(second.id));
   assert.ok(captions.every(b => table.sources.includes(b.id)));
   assert.equal(table.block.enumerator, '3');
@@ -105,7 +105,7 @@ test('T-07 the LSR body-boundary exception requires the expected caption, column
   ]) {
     const result = convert(lsr, suggestExcludedPages(lsr));
     change(result.blocks.find(b => b.kind === 'caption' && b.page === 6), textTables(result).find(b => b.page === 6));
-    assert.equal(tables(result).length, 6);
+    assert.equal(tables(result).length, 8);
   }
 });
 
