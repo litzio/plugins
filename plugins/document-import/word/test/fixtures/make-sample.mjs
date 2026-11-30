@@ -35,9 +35,14 @@ const body = [
   p(t("표"), style("Heading2")),
   p(`${mark(4, "_RefTable")}${t("Table ")}${field("SEQ Table \\* ARABIC", t("1"))}${markEnd(4)}${t(" – 합성 표")}`, style("Caption")),
   `<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>` +
-    `<w:tr>${cell(p(t("항목")))}${cell(p(t("값과 설명")), '<w:gridSpan w:val="2"/>')}</w:tr>` +
+    `<w:tr><w:trPr><w:tblHeader/></w:trPr>${cell(p(t("항목")))}${cell(p(t("값과 설명")), '<w:gridSpan w:val="2"/>')}</w:tr>` +
+    `<w:tr><w:trPr><w:tblHeader/></w:trPr>${cell(p(t("분류")))}${cell(p(t("측정값")))}${cell(p(t("설명")))}</w:tr>` +
     `<w:tr>${cell(p(t("전압")), '<w:vMerge w:val="restart"/>')}${cell(p(t("12 V")))}${cell(p(t("첫 문단")) + p(t("둘째 문단")))}</w:tr>` +
-    `<w:tr>${cell(p(""), "<w:vMerge/>")}${cell(p(t("24 V")))}${cell(p(t("한 문단")))}</w:tr></w:tbl>`,
+    `<w:tr>${cell(p(""), "<w:vMerge/>")}${cell(p(t("24 V")))}${cell(p(t("목록 설명")) +
+      p(t("측정한다"), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>') +
+      p(t("기록한다"), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>'))}</w:tr></w:tbl>`,
+  `<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>` +
+    `<w:tr>${cell(p(t("상태")))}${cell(p(t("판정")))}</w:tr><w:tr>${cell(p(t("정상")))}${cell(p(t("통과")))}</w:tr></w:tbl>`,
   `<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>` +
     cell(p(t("NOTE 2 —", "<w:b/>"))) + cell(p(t("합성 참고의 ") + t("강조 글자", "<w:i/>") +
       `<w:hyperlink r:id="rIdLink">${t("와 안내 링크")}</w:hyperlink>`)) + "</w:tr></w:tbl>",

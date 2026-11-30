@@ -331,13 +331,14 @@ export function readDocx(buffer) {
   function table(tbl, context) {
     const grid = kids(kid(tbl, "w:tblGrid"), "w:gridCol").length;
     const rows = [], above = [];
-    let horizontal = 0, vertical = 0;
+    let horizontal = 0, vertical = 0, headerRows = 0;
     const bookmarks = pendingBookmarks;
     pendingBookmarks = [];
     const rowsOf = node => kids(node).flatMap(c => c.name === "w:tr" ? [c] : ["w:sdt", "w:sdtContent", "w:customXml"].includes(c.name) ? rowsOf(c) : []);
     const cellsOf = node => kids(node).flatMap(c => c.name === "w:tc" ? [c] : ["w:sdt", "w:sdtContent", "w:customXml"].includes(c.name) ? cellsOf(c) : []);
     for (const tr of rowsOf(tbl)) {
       const trPr = kid(tr, "w:trPr"), row = [];
+      if (headerRows === rows.length && on(kid(trPr, "w:tblHeader"))) headerRows++;
       for (let i = 0; i < +(val(trPr, "w:gridBefore") ?? 0); i++) row.push({ items: [] });
       for (const tc of cellsOf(tr)) {
         const tcPr = kid(tc, "w:tcPr"), span = +(val(tcPr, "w:gridSpan") ?? 1), vm = kid(tcPr, "w:vMerge");
@@ -346,7 +347,10 @@ export function readDocx(buffer) {
         let cell = { items };
         if (vm && vm.attrs["w:val"] !== "restart" && above[col]) {
           cell = above[col];
-          cell.items.push(...items);
+          // Word writes an empty paragraph in each covered cell. It is not a paragraph of the
+          // cell where the merge starts.
+          cell.items.push(...items.filter(item => item.type !== "p" || item.runs.length ||
+            item.textboxes.length || item.number?.marker || item.math || item.hidden));
           cell.continued = true;
         }
         if (span > 1) horizontal++;
@@ -358,7 +362,7 @@ export function readDocx(buffer) {
     for (const row of rows) for (const cell of row) if (cell.continued && !seen.has(cell)) { seen.add(cell); vertical++; }
     const width = Math.max(grid, ...rows.map(r => r.length));
     for (const row of rows) while (row.length < width) row.push({ items: [] });
-    return { type: "table", rows, horizontal, vertical, bookmarks, context };
+    return { type: "table", rows, horizontal, vertical, headerRows, bookmarks, context };
   }
 
   function blocks(container, context) {

@@ -67,7 +67,9 @@ export async function prepareSource(out, { converted, pathsFor, signal, limits, 
   let blocks, images, noteTables, paths;
   if (converted?.revision === side.revision) ({ blocks, images, noteTables, paths } = converted);
   else {
-    ({ blocks, images, noteTables } = convert(readDocx(docx), { noteAdmonitions: side.noteAdmonitions === true, limits }));
+    ({ blocks, images, noteTables } = convert(readDocx(docx), {
+      noteAdmonitions: side.noteAdmonitions === true, complexTables: side.complexTables === true, limits,
+    }));
     try { paths = await pathsFor(blocks, side.revision); }
     catch { return { state: "failed", reason: "변환한 뒤 문서가 바뀌어 원본 위치를 연결하지 못했습니다." }; }
   }
