@@ -6,6 +6,8 @@ import { LABELS, kindName } from "./block-kind.mjs";
 import { blocksInRect, dragStarted } from "./marquee.mjs";
 import { POLL_MS } from "./content-edit.mjs";
 import { checkKey, checkPage, remainingChecks, reviewStep, reviewTargets, reviewThrough } from "./review-navigation.mjs";
+import CompareOutline from "./compare-outline.jsx";
+import { outlineHeadings } from "./outline.mjs";
 
 // One comparison screen for PDF and Word: source pages on the left, the converted document on the
 // right, joined by ui.LinkedDocumentView. Correcting (PDF only) comes in through `edit`.
@@ -24,6 +26,8 @@ export const COLORS = {
   front: "border",
 };
 const SCALE_KEY = "document-import-browse-scale";
+const OUTLINE_KEY = "document-import-compare-outline";
+const NO_HEADINGS = [];
 const excludedLabel = e => e.kind === "title" ? "문서 제목으로 쓰임" : e.kind === "removed" ? "제외 · 문서에서 뺌" : "제외 · 머리글·바닥글";
 const boxLabel = b => LABELS[b.kind] + (b.warning ? " · 확인할 곳: " + b.warning.reason : "");
 const navigation = [
@@ -49,14 +53,28 @@ const helpStyle = { position: "absolute", top: "100%", right: 0, width: 300, pad
 export default function Compare({
   React, ui, pdf, pages, blocks, excluded = [], excludedPages, document, revision, reloadKey,
   checks = [], legend, sourceLabel, busy = false, stale = false, guide, edit, handle, onViewState, onCheckViewed, contentEdit,
-  apply, onApplyStateChange, review,
+  apply, onApplyStateChange, review, headingNodes = NO_HEADINGS,
 }) {
   const { useState, useRef, useEffect, useMemo, useLayoutEffect, useCallback } = React;
   const followId = React.useId();
+  const outlineId = React.useId();
+  const [preferOutline, setPreferOutline] = useState(() => {
+    try { return localStorage.getItem(OUTLINE_KEY) === "true"; } catch { return false; }
+  });
+  const [outlineFits, setOutlineFits] = useState(false);
+  const outlineOpen = preferOutline && outlineFits;
+  const [outlineError, setOutlineError] = useState(false);
+  const stage = useRef(null), reportOutline = useRef(null);
+  const requestedHeading = useRef(null);
+  const outline = useMemo(() => outlineHeadings(headingNodes), [headingNodes]);
+  const headingLevels = useMemo(() => new Map(outline.map(h => [h.path[0], h.level])), [outline]);
+  const jumpRef = useRef(null);
+  const jump = useCallback(heading => jumpRef.current?.(heading), []);
   const [browseScale, setBrowseScale] = useState(() => { try { const value = Number(localStorage.getItem(SCALE_KEY)); return browseScales.includes(value) ? value : 0.75; } catch { return 0.75; } });
   const [scaleError, setScaleError] = useState(false);
   const scaleValue = useRef(browseScale), scaleChange = useRef(null), scaleAnchor = useRef(null);
   const comparisonPair = useRef(null);
+  const focusComparison = useCallback(() => comparisonPair.current?.focus({ preventScroll: true }), []);
   const [viewport, setViewport] = useState(null);
   const [viewportHeight, setViewportHeight] = useState(0);
   const [pageNo, setPageNo] = useState(1), [pageLast, setPageLast] = useState(1);
@@ -78,6 +96,15 @@ export default function Compare({
   const editRef = useRef(edit);
   editRef.current = edit;
   useEffect(() => () => clearTimeout(scrollTimer.current), []);
+  useLayoutEffect(() => {
+    const element = stage.current;
+    // Leave the existing 800px comparison width available beside the 240px outline.
+    const measure = () => setOutlineFits(element.clientWidth >= 1048);
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    measure();
+    return () => observer.disconnect();
+  }, []);
   // The saved file is checked for changes made elsewhere while this screen is shown.
   const poll = contentEdit?.poll;
   useEffect(() => {
@@ -140,16 +167,36 @@ export default function Compare({
     setPageNo(Math.max(1, positions.findIndex(p => p.top + p.height > top + 1) + 1));
     const last = positions.findIndex(p => p.top >= bottom); setPageLast(last < 0 ? positions.length : last);
   }
-  function changeScale(value) {
-    if (value === scaleValue.current || !browseScales.includes(value)) return;
+  function anchorSource(realign = true) {
     clearTimeout(scrollTimer.current);
     if (pane.current) {
       const top = pane.current.scrollTop, y = top + pane.current.clientHeight / 3;
       // A clicked pair nobody has scrolled away from stays the anchor and is aligned again after the change.
       const held = pairHeld.current && target?.top != null && locations.find(x => x.b.id === target.id && x.bottom > top && x.top < top + pane.current.clientHeight);
       const hit = held || locations.find(x => x.top <= y && x.bottom >= y) || locations.find(x => x.top >= y) || locations.at(-1);
-      if (hit) scaleAnchor.current = { index: locations.indexOf(hit), id: hit.b.id, offset: hit.top - top, realign: !!held };
+      if (hit) scaleAnchor.current = { index: locations.indexOf(hit), id: hit.b.id, offset: hit.top - top, realign: realign && !!held };
     }
+  }
+  function toggleOutline() {
+    anchorSource(false);
+    scrollOwner.current = null;
+    const layout = documentLayout.current;
+    if (!stale && layout?.revision === revision) {
+      const block = layout.blocks.find(b => b.path[0] === target?.path?.[0]) ?? layout.blocks[0];
+      if (block) setTarget({
+        path: block.path, top: block.top, request: ++alignRequest.current,
+        highlight: target?.path?.[0] === block.path[0] && target.highlight !== false,
+        id: target?.path?.[0] === block.path[0] ? target.id : null,
+      });
+    }
+    const open = !preferOutline;
+    setPreferOutline(open);
+    try { localStorage.setItem(OUTLINE_KEY, String(open)); setOutlineError(false); }
+    catch { setOutlineError(true); }
+  }
+  function changeScale(value) {
+    if (value === scaleValue.current || !browseScales.includes(value)) return;
+    anchorSource();
     if (drag.current) { cancelAnimationFrame(drag.current.frame); drag.current = null; setBand(null); }
     scaleValue.current = value; setBrowseScale(value); setScaleError(false);
     try { localStorage.setItem(SCALE_KEY, String(value)); } catch { setScaleError(true); }
@@ -170,6 +217,7 @@ export default function Compare({
     if (event?.type === "wheel" && event.ctrlKey) return;
     scrollOwner.current = side;
     pairHeld.current = false;
+    requestedHeading.current = null;
     sourceAuto.current = null;
     clearTimeout(scrollTimer.current);
   }
@@ -230,6 +278,7 @@ export default function Compare({
   }
   function select(b, scroll = false, shift = false) {
     if (stale || busy) return;
+    requestedHeading.current = null;
     clearTimeout(scrollTimer.current);
     setFollowed(null);
     // A document click keeps the document still and moves the source to it.
@@ -249,6 +298,25 @@ export default function Compare({
     setSelected(b); setTarget(null);
     edit?.onSelect?.(b, false);
   }
+  jumpRef.current = heading => {
+    if (stale || busy || editing()) return;
+    clearTimeout(scrollTimer.current);
+    scrollOwner.current = null;
+    const block = sourceForPath(blocks, heading.path);
+    if (block) select(block, true);
+    // A converted heading can have no corresponding source box.
+    else {
+      pairHeld.current = false;
+      setFollowed(null); setSelected(null); edit?.onClear?.();
+      setTarget({ path: heading.path, highlight: true });
+    }
+    requestedHeading.current = heading.path[0];
+    reportOutline.current?.(documentLayout.current);
+  };
+  const outlinePanel = useMemo(() => outlineOpen && <CompareOutline
+    React={React} ui={ui} id={outlineId} headings={outline} report={reportOutline} layout={documentLayout} requested={requestedHeading}
+    revision={revision} jump={jump} returnFocus={focusComparison} disabled={busy || stale} />,
+  [outlineOpen, React, ui, outlineId, outline, revision, jump, focusComparison, busy, stale]);
   // Two checks may share a block; the one moved to stays current while its block is selected.
   const atCheck = checkAt >= 0 && checks[checkAt] && (checks[checkAt].blockId ? checks[checkAt].blockId === selected?.id : !selected);
   const checkIndex = atCheck ? checkAt : selected ? checks.findIndex(c => c.blockId && c.blockId === selected.id) : -1;
@@ -470,6 +538,7 @@ export default function Compare({
                 {blocks.flatMap(block => block.boxes.filter(x => x.page === i).map((x, j) => {
                   const warning = warningByBlock.get(block.id);
                   const b = { ...block, warning };
+                  const level = b.level ?? headingLevels.get(b.path?.[0]);
                   const menu = edit?.menu(block);
                   const trigger = <ui.Button
                     className="compare-box"
@@ -499,7 +568,7 @@ export default function Compare({
                       "--strip-color": "var(--id-color-" + (b.warning ? "warning" : followed?.id === b.id ? "accent" : COLORS[b.kind]) + ")",
                     }}>
                     <span className="type-helper" style={{ position: "absolute", left: -x.x0 * pos.scale, top: 0, width: Math.max(0, x.x0 * pos.scale - 4), display: "flex", justifyContent: "flex-end", gap: 0, overflow: "hidden", whiteSpace: "nowrap", pointerEvents: "none", background: "var(--id-color-surface)", color: "var(--id-color-text)" }}>
-                      {b.level && (["heading", "heading_unnumbered"].includes(b.kind) || (b.kind === "list" && b.level >= 2)) && <span>{browseScale === .4 ? "·" : b.kind === "list" ? b.level : "H" + Math.min(6, b.level)}</span>}
+                      {level && (["heading", "heading_unnumbered"].includes(b.kind) || (b.kind === "list" && level >= 2)) && <span>{browseScale === .4 ? "·" : b.kind === "list" ? level : "H" + Math.min(6, level)}</span>}
                       {b.warning && <span style={{ color: "var(--id-color-warning)" }}>!</span>}
                       {b.edited && <span>{browseScale === .4 ? "·" : "고침"}</span>}
                     </span>
@@ -553,6 +622,18 @@ export default function Compare({
   return <>
     <style>{`
 .compare-pane-labels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.compare-stage{display:flex;flex:1;min-height:0;min-width:0;gap:var(--space-2)}
+.compare-pair{display:flex;flex:1;flex-direction:column;min-height:0;min-width:0}
+.compare-pane-labels.compare-with-outline{margin-inline-end:calc(240px + var(--space-2))}
+.compare-outline{box-sizing:border-box;flex:0 0 240px;min-width:0;min-height:0;display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-2);border:var(--border-width) solid var(--id-color-border);background:var(--id-color-surface)}
+.compare-outline-search{display:flex;flex-direction:column;gap:var(--space-1)}
+.compare-outline-list{min-height:0;overflow:auto;overscroll-behavior:contain}
+.compare-outline-list ul{margin:0;padding:0;list-style:none}
+.compare-outline .compare-outline-entry{width:100%;min-width:0;justify-content:flex-start;text-align:start}
+.compare-outline-entry span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.compare-outline-entry:focus-visible{outline:2px solid var(--id-color-border-focus);outline-offset:-2px}
+.compare-outline-entry[aria-current=location]{background:var(--id-color-surface-selected);font-weight:600}
+.compare-outline-toggle[aria-expanded=true]{background:var(--id-color-surface-selected)}
 .compare-review-tools{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);width:100%;container-type:inline-size;container-name:compare-tools}
 .compare-review-tools [data-comparison-navigation]{margin-left:auto;display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2)}
 .compare-review-tools .compare-legend{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2)}
@@ -581,6 +662,7 @@ export default function Compare({
 @media(max-width:800px){.compare-pane-labels{display:none}.compare-narrow{display:block}}
 `}</style>
     {scaleError && <ui.Notice tone="error">배율을 기억하지 못했습니다.</ui.Notice>}
+    {outlineError && <ui.Notice tone="error">개요 열림 상태를 기억하지 못했습니다.</ui.Notice>}
     <div className="compare-narrow">
       <ui.Notice>넓은 창에서 보기</ui.Notice>
     </div>
@@ -606,6 +688,9 @@ export default function Compare({
           <span id={followId + "-help"} role="tooltip" className="type-helper compare-follow-help" style={helpStyle}>한쪽을 스크롤하면 다른 쪽이 따라옵니다.</span>
         </label>
         <ui.Select label="훑어보기 배율" hideLabel value={String(browseScale)} options={browseScales.map(value => ({ value: String(value), label: Math.round(value * 100) + "%" }))} onValueChange={value => changeScale(Number(value))} />
+        <ui.Button className="compare-outline-toggle" variant="ghost" aria-expanded={outlineOpen}
+          aria-controls={outlineOpen ? outlineId : undefined} disabled={!outlineFits}
+          title={outlineFits ? "문서 제목 목록" : "개요는 넓은 창에서 보기"} onClick={toggleOutline}>개요</ui.Button>
         {edit?.extraTools}
       </div>
     </div></ui.Toolbar>
@@ -614,7 +699,7 @@ export default function Compare({
         {checkCleared || checkOnReviewedPage ? "처리됨 · " : ""}{checkText(visibleCheck)}
       </span>}
     </div>
-    <div className="compare-pane-labels">
+    <div className={"compare-pane-labels" + (outlineOpen ? " compare-with-outline" : "")}>
       <div className="type-item-name" style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
         <span>원본 · {pageNo} / {pages.length}쪽</span>
         {hasReview && <ui.Button variant="ghost" title={`1~${pageNo}쪽을 검수함으로 표시`}
@@ -624,7 +709,8 @@ export default function Compare({
       </div>
       <div className="type-item-name">변환된 문서</div>
     </div>
-    <div style={{ display: "contents" }} ref={comparisonPair}
+    <div className="compare-stage" ref={stage}>
+    <div className="compare-pair" tabIndex={-1} ref={comparisonPair}
       onWheelCapture={ownComparisonScroll}
       onPointerDownCapture={ownComparisonScroll}
       onKeyDownCapture={ownComparisonScroll}
@@ -660,7 +746,7 @@ export default function Compare({
           scale: browseScale,
           onStateChange: viewState,
           onVisibleBlockChange: documentVisible,
-          onVisibleBlockLayoutChange: layout => { documentLayout.current = layout; },
+          onVisibleBlockLayoutChange: layout => { documentLayout.current = layout; reportOutline.current?.(layout); },
           ...contentEdit?.documentProps,
           apply,
           onApplyStateChange,
@@ -674,6 +760,8 @@ export default function Compare({
         selectedId={linkedSelection}
         onSelect={selectLinkedBlock}
       />
+    </div>
+    {outlinePanel}
     </div>
   </>;
 }

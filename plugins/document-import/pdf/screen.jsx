@@ -695,6 +695,7 @@ function Screen({
       {pdf && picking && <PagePicker React={React} ui={ui} pdf={pdf} titles={pageTitles} excluded={excludedPages} toggle={togglePage} busy={busy}/> }
       {pdf && mapping && !picking && !missingMapping && !conversion && (
         <Compare onCheckViewed={markSeen} React={React} ui={ui} pdf={pdf} handle={compare}
+          headingNodes={mapping.snapshotNodes}
           review={review}
           pages={mapping.pages || result?.pages || pdf.pageSizes} blocks={mapping.blocks}
           excluded={mapping.excluded || result?.excluded || none} excludedPages={frontPages}
