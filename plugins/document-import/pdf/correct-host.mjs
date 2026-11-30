@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import { detachedTarget, assertMapping, previewCorrection, restoreMapping, splitOffset, splitContent, inlineLength, snapshotNodes, references, titleText, tableNotePlan } from './corrections.mjs';
 import { readDocument, writeDocument, FileChangedError } from '@litzio/plugin-sdk/node';
 import { inspectDocument, applyCorrections, fileRevision, documentRevision, snapshotOf } from './document-io.mjs';
-import { listPlan, tablePlan, unlistPlan, joinPlan, relabel, footnotePlan, tableRows, tableShapes } from './structure.mjs';
+import { listPlan, tablePlan, unlistPlan, joinPlan, relabel, footnotePlan, tableRows, tableShapes, tableFits } from './structure.mjs';
 import { changedRange, editedBlocks, keepHistory, savedNodes } from '../shared/follow.mjs';
 const STALE = '문서가 바뀌어 대응을 표시할 수 없음';
 const topNodes = snapshotNodes;
@@ -151,7 +151,7 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
           const join = joinPlan(nodes,current.nodes);
           if (join.reason) throw Error(join.reason);
           const width = join.rows[0].length;
-          if (join.rows.length > limits.tableRows || join.rows.length * width > limits.tableCells)
+          if (!tableFits(join.rows.length, width, limits))
             throw Error('이은 표가 표 한도(' + limits.tableRows + '행·' + limits.tableColumns + '열·' + limits.tableCells.toLocaleString('en-US') + '칸)를 넘어 잇지 않았습니다.');
           // References to a later table move to the first table, whose label stays.
           const holders = join.relabel.length ? topNodes(current).filter(n => ['paragraph','heading','admonition'].includes(n.type) && hasLabel(n.content, join.relabel)) : [];

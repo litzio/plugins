@@ -1,10 +1,12 @@
 import { decorate } from "./inline-styles.mjs";
 import { imageKeys } from "./output.mjs";
-import { footnoteContent, BULLET, reconcileFootnotes } from "./rules.mjs";
+import { footnoteContent, BULLET, reconcileFootnotes, sameTableColumns, tablePagePairs } from "./rules.mjs";
 import { profiles } from "./profiles/index.mjs";
 import { captionTargets, figureTableLabels, referenceText, refsFor, cellReferences } from "./references.mjs";
 import { references } from "./corrections.mjs";
-function authoring(result) {
+import { tableFits, tableHeader } from "./structure.mjs";
+
+function authoring(result, limits = { tableRows: 500, tableCells: 8000 }) {
   reconcileFootnotes(result);
   const profile = profiles[result.profile] ?? profiles.generic;
   const keys = imageKeys(result.blocks);
@@ -190,8 +192,9 @@ function authoring(result) {
     units.push({ block, sources, ...(tableNotes ? {tableNotes} : {}),
       ...(keptNotes.has(b.id) ? {keptTableNote:true} : {}) });
   }
-  const defs = units.filter((u) => u.block.kind === "footnote"),
-    body = units.filter((u) => u.block.kind !== "footnote"),
+  const joined = joinPageTables(result, units, captionFor, profile, limits);
+  const defs = joined.filter((u) => u.block.kind === "footnote"),
+    body = joined.filter((u) => u.block.kind !== "footnote"),
     order = [];
   const linkedSections = new Set();
   const refs = (x) => {
@@ -218,6 +221,44 @@ function authoring(result) {
     units: sorted.map(({block, ...unit}) => ({ kind: block.kind, ...unit })),
   };
 }
+
+function joinPageTables(result, units, captions, profile, limits) {
+  const pairs = tablePagePairs(result, captions);
+  if (!pairs.size) return units;
+  const sources = new Map(result.blocks.map(b => [b.id, b]));
+  const chains = new Map();
+  return units.filter(unit => {
+    if (unit.block.kind !== "table") return true;
+    const id = unit.sources[0], source = sources.get(id);
+    const pair = pairs.get(id);
+    const chain = pair && chains.get(pair.previous.id);
+    if (chain && sameTableColumns(chain.first, source)) {
+      const cap = captions.get(id);
+      const original = captions.get(chain.first.id)?.text.match(profile.caption);
+      const number = cap?.text.match(profile.caption);
+      const continued = /\s+\(continued\)$/.test(cap?.text ?? "") && original && number &&
+        number[1].toLowerCase() === original[1].toLowerCase() && number[2] === original[2];
+      const repeated = tableHeader(unit.block.rows[0]) === chain.header;
+      if ((!cap || continued) && (pair.atEdges || continued && repeated)) {
+        chains.set(id, chain);
+        const first = chain.unit;
+        const rows = repeated ? unit.block.rows.slice(1) : unit.block.rows;
+        chain.full ||= !tableFits(first.block.rows.length + rows.length, first.block.rows[0].length, limits);
+        if (chain.full) return true;
+        first.block.rows.push(...rows);
+        first.sources.push(...unit.sources);
+        if (unit.tableNotes) {
+          (first.block.notes ??= []).push(...unit.block.notes);
+          (first.tableNotes ??= []).push(...unit.tableNotes);
+        }
+        return false;
+      }
+    }
+    chains.set(id, { first: source, unit, header: tableHeader(unit.block.rows[0]), full: false });
+    return true;
+  });
+}
+
 // Check the completed input, including references in nested lists and captions.
 function validateFootnoteInput(authoring) {
   for (const input of authoring.inputs) {

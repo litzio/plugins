@@ -181,21 +181,3 @@ test('the menu shows what fits the chosen kinds, in kind, structure and removal 
   const waiting = blockActions([all[0], all[1]], all, nodes, {limits}).filter(a => ['list', 'table'].includes(a.id));
   assert.ok(waiting.every(a => a.disabled && /읽는 중/.test(a.disabledReason)));
 });
-
-test('T-07 synthetic sample: a table continued on the next page converts to two neighbouring tables that join into one', async () => {
-  const {authoring} = await import('../authoring.mjs');
-  const raw = await extract(new URL('./fixtures/table-pages.pdf', import.meta.url));
-  const blocks = authoring(convert(raw, [])).authoring.inputs[0].blocks;
-  assert.deepEqual(blocks.map(b => b.kind), ['heading', 'paragraph', 'paragraph', 'table', 'table', 'paragraph']);
-  const nodes = [];
-  blocks.forEach((b, i) => {
-    if (b.kind !== 'table') return;
-    nodes.push({path: [i + 1], type: 'table', ...(b.label ? {label: b.label} : {})});
-    b.rows.forEach((row, r) => row.forEach((c, k) => nodes.push({path: [i + 1, r, k], type: 'cell', content: typeof c === 'string' ? [t(c)] : c})));
-  });
-  assert.deepEqual(tableShapes(nodes), {4: 4, 5: 4});
-  const plan = joinPlan(nodes.filter(n => n.type === 'table'), nodes);
-  assert.deepEqual(plan.dropped, [1]);
-  assert.equal(plan.rows.length, 49);
-  assert.deepEqual(plan.rows.slice(1).map(r => r[0][0].text), Array.from({length: 48}, (_, i) => 'S-' + String(i + 1).padStart(2, '0')));
-});

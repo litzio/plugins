@@ -97,7 +97,8 @@ export function unlistPlan(node, blocks) {
 }
 
 const words = content => (content || []).map(c => c.text ?? words(c.children)).join('');
-const plainCell = c => words(c?.content).replace(/\s+/gu, ' ').trim();
+export const tableHeader = row => row.map(cell => words(cell).replace(/\s+/gu, ' ').trim()).join('\u0000');
+export const tableFits = (rows, width, limits) => rows <= limits.tableRows && rows * width <= limits.tableCells;
 // The rows of a table node from its cell nodes: rows[r][c] = content.
 export function tableRows(allNodes, p) {
   const rows = [];
@@ -120,10 +121,10 @@ export function joinPlan(tables, allNodes) {
   const shapes = tables.map(t => tableRows(allNodes, t.path[0]));
   const width = shapes[0][0]?.length;
   if (shapes.some(rows => rows[0]?.length !== width)) return {reason: '열 수가 같은 표만 이을 수 있습니다.'};
-  const header = shapes[0][0].map(plainCell).join('\u0000');
+  const header = tableHeader(shapes[0][0].map(c => c?.content));
   const rows = [...shapes[0]], dropped = [];
   shapes.slice(1).forEach((r, i) => {
-    const repeated = r[0].map(plainCell).join('\u0000') === header;
+    const repeated = tableHeader(r[0].map(c => c?.content)) === header;
     if (repeated) dropped.push(i + 1);
     rows.push(...(repeated ? r.slice(1) : r));
   });
