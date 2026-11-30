@@ -322,7 +322,7 @@ export default function Compare({
     else {
       pairHeld.current = false;
       setFollowed(null); setSelected(null); edit?.onClear?.();
-      setTarget({ path: heading.path, highlight: true });
+      setTarget({ path: heading.path, highlight: true, top: 0, request: ++alignRequest.current });
     }
     requestedHeading.current = heading.path[0];
     reportOutline.current?.(documentLayout.current);
