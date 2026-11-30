@@ -256,6 +256,48 @@ test("block paths come from the saved read model in order, and a different count
   assert.throws(() => blockPaths(nodes.slice(1), blocks), /블록 수/);
 });
 
+test("Word note calls retain displayed labels and a multi-paragraph definition retains all text", () => {
+  const parsed = readDocx(readFileSync(new URL("./fixtures/notes.docx", import.meta.url)));
+  const imported = convert(parsed);
+  const defs = imported.blocks.filter(b => b.kind === "footnote");
+  assert.deepEqual(defs.map(b => [b.label, text(b)]), [
+    ["2", "공개 합성 각주 하나."], ["3", "표 칸에서 가리킨 각주."],
+    ["4", "여러 문단 각주의 처음. 다음 문단 내용."], ["i", "공개 합성 미주 하나."],
+  ]);
+  assert.equal(defs[2].content[1].kind, "break");
+  assert.deepEqual(imported.blocks.find(b => b.grid === "complex").rows[2].cells[1].blocks[0].content.at(-1), {
+    kind: "footnote", label: "3",
+  });
+  assert.equal(imported.warnings.filter(w => w.kind === "note").length, 0);
+  assert.equal(imported.warnings.length, result.warnings.length);
+  const xml = readZip(readFileSync(new URL("./fixtures/notes.docx", import.meta.url)));
+  const content = defs.map(text).join(" ");
+  for (const part of ["footnotes", "endnotes"]) {
+    for (const match of xml.read("word/" + part + ".xml").toString().matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g))
+      assert.ok(content.includes(match[1].trim()), match[1]);
+  }
+});
+
+test("a shared displayed label, missing definition, link call and orphan definition are distinguishable", () => {
+  const make = (type, id, display) => ({ type, id, key: type + ":" + id, display });
+  const first = make("footnote", "7", "1"), duplicate = make("endnote", "7", "1");
+  const missing = make("footnote", "8", "2"), inLink = make("footnote", "9", "†");
+  const p = runs => ({ type: "p", runs, textboxes: [], bookmarks: [] });
+  const items = [p([{ text: "Body " }, { note: first }, { note: duplicate }, { note: missing },
+    { link: { url: "https://example.com" }, runs: [{ note: inLink }] }])];
+  const definitions = new Map([[first.key, "First"], [duplicate.key, "Duplicate"], [inLink.key, "Link note"], ["endnote:9", "Orphan"]]
+    .map(([key, text]) => [key, { type: key.split(":")[0], items: [p([{ text }])] }]));
+  const imported = convert({ items, definitions, noteRefs: [first, duplicate, missing, inLink] });
+  assert.deepEqual(imported.blocks[0].content.slice(1, 3).map(n => n.label), ["1", "1-word-endnote-7"]);
+  assert.match(text(imported.blocks[0]), /\[2\]\[†\]/u);
+  assert.deepEqual(imported.blocks.filter(b => b.kind === "footnote").map(b => b.label), ["1", "1-word-endnote-7"]);
+  assert.deepEqual(imported.blocks.filter(b => b.kind === "paragraph").slice(1).map(text), ["[†] Link note", "[미주] Orphan"]);
+  assert.equal(imported.warnings.filter(w => w.kind === "note").length, 3);
+  const nodes = [{ path: [1], type: "paragraph" }, { path: [2], type: "footnote", label: "1-word-endnote-7" },
+    { path: [3], type: "footnote", label: "1" }];
+  assert.deepEqual(blockPaths(nodes, imported.blocks.slice(0, 3)), [[1], [3], [2]]);
+});
+
 test("a long Word table stays one table up to the SDK's table limits and splits only beyond them", () => {
   const p = text => ({ type: "p", runs: [{ text }], textboxes: [], bookmarks: [] });
   const table = (rows, cols) => ({ type: "table", bookmarks: [], rows: Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => ({ items: [p(r + ":" + c)] }))) });

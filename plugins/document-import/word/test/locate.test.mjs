@@ -34,6 +34,16 @@ test("a paragraph that runs onto the next page has a box on each page", () => {
   assert.deepEqual(place.boxes.map(b => [b.page, b.top, b.bottom]), [[0, 700, 710], [1, 80, 90]]);
 });
 
+test("an inline note number does not interrupt source matching and the definition has no source box", () => {
+  const call = { kind: "footnote", label: "iv" };
+  const body = { kind: "paragraph", content: [...t("Read this"), call, ...t("before continuing.")] };
+  const definition = { kind: "footnote", label: "iv", content: t("Note definition") };
+  const pdf = { pages: [page(["Read this iv before continuing.", 100], ["Note definition", 700])] };
+  const places = locate([body, definition], pdf);
+  assert.equal(places[0].boxes[0].top, 100);
+  assert.equal(places[1], null);
+});
+
 test("a table is one box with its caption; repeated merged values and joined cell paragraphs still match", () => {
   const table = {
     kind: "table", enumerator: "3", caption: t("Supply limits"),

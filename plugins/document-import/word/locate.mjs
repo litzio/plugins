@@ -37,7 +37,8 @@ export function textStream(pages) {
   return { text: letters.join(""), page, x0, x1, top, bottom, pageStart };
 }
 
-const inlineText = c => typeof c === "string" ? c : Array.isArray(c) ? textOf(c) : "";
+const inlineText = c => typeof c === "string" ? c : Array.isArray(c) ? c.map(n =>
+  n.kind === "footnote" ? "\u0000" : n.children ? inlineText(n.children) : textOf([n])).join("") : "";
 const listItems = list => list.items.flatMap(item => [inlineText(item.content), ...(item.list ? listItems(item.list) : [])]);
 const captionText = b => normalize((b.enumerator || "") + " " + inlineText(b.caption));
 // A heading's text without the number in front: Word may draw a heading's number differently from
@@ -52,11 +53,14 @@ function pieces(text, gap, optional = false, size = CHUNK) {
   return out;
 }
 
+const inlinePieces = (text, gap, optional = false) => text.split("\u0000")
+  .map(normalize).filter(Boolean).flatMap(part => pieces(part, gap, optional));
+
 // What to look for, in order. A table's repeated merged values and the header row a split table
 // repeats are looked for only right where they would be.
 function piecesOf(block, previous) {
-  if (block.kind === "heading" || block.kind === "paragraph") return pieces(normalize(textOf(block.content)), GAP.text);
-  if (block.kind === "list") return listItems(block).flatMap(t => pieces(normalize(t), GAP.item));
+  if (block.kind === "heading" || block.kind === "paragraph") return inlinePieces(inlineText(block.content), GAP.text);
+  if (block.kind === "list") return listItems(block).flatMap(t => inlinePieces(t, GAP.item));
   if (block.kind === "table") {
     if (block.grid === "complex") {
       const repeatedHeader = previous?.grid === "complex" && !inlineText(block.caption) &&
@@ -65,21 +69,19 @@ function piecesOf(block, previous) {
       return block.rows.flatMap(({ cells }, row) => cells.flatMap(cell => {
         const optional = repeatedHeader && row < block.headerRows;
         const text = cell.blocks.flatMap(b => b.kind === "list" ? listItems(b.list) : [inlineText(b.content)]);
-        return text.flatMap(t => {
-          const letters = normalize(t);
-          return letters ? pieces(letters, optional ? 2 : GAP.cell, optional) : [];
-        });
+        return text.flatMap(t => inlinePieces(t, optional ? 2 : GAP.cell, optional));
       }));
     }
     // Word paints cell paragraphs and manual breaks on separate lines. Normalization joins
     // their letters in source order, just as it ignores the grid and punctuation.
-    const rows = block.rows.map(r => r.map(c => normalize(inlineText(c))));
+    const rows = block.rows.map(r => r.map(inlineText));
     const repeatedHeader = previous?.kind === "table" && !inlineText(block.caption) &&
       JSON.stringify(previous.rows[0]) === JSON.stringify(block.rows[0]);
     return rows.flatMap((row, r) => row.flatMap((cell, c) => {
       if (!cell) return [];
-      const repeat = (r === 0 && repeatedHeader) || (c > 0 && row[c - 1] === cell) || (r > 0 && rows[r - 1][c] === cell);
-      return pieces(cell, repeat ? 2 : GAP.cell, repeat);
+      const normalized = normalize(cell);
+      const repeat = (r === 0 && repeatedHeader) || (c > 0 && normalize(row[c - 1]) === normalized) || (r > 0 && normalize(rows[r - 1][c]) === normalized);
+      return inlinePieces(cell, repeat ? 2 : GAP.cell, repeat);
     }));
   }
   return [];

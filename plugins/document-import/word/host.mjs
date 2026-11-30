@@ -147,6 +147,7 @@ export function activate() {
           warnings: s.final.warnings.map(w => ({ kind: w.kind, label: w.label, detail: w.detail, path: paths[w.block] })),
           ...(s.result.noteTables.size ? { noteAdmonitions: true } : {}),
           complexTables: true,
+          wordNotes: true,
           stats: s.final.stats,
           ownedImages: await recordImages(s, s.pngs),
         };
