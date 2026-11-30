@@ -14,6 +14,8 @@ const result = convert(readDocx(bytes));
 const { blocks, warnings } = result;
 const text = b => b.content ? textOf(b.content) : "";
 const headings = blocks.filter(b => b.kind === "heading");
+const listText = list => list.items.flatMap(i => [text(i), ...(i.list ? listText(i.list) : [])]);
+const cellText = cell => typeof cell === "string" ? cell : textOf(cell);
 
 test("heading numbers are computed from the numbering definitions and agree with the table of contents", () => {
   assert.deepEqual(headings.map(h => [h.level, text(h)]), [
@@ -40,14 +42,21 @@ test("a two-level list keeps its levels and number styles", () => {
     { ordered: true, style: "lower-alpha", delimiter: ")", start: 1, items: ["둘째 단계 첫 항목", "둘째 단계 둘째 항목"] });
 });
 
-test("merged cells are repeated, cell paragraphs get breaks, and the table gets its numbered caption", () => {
+test("merged cells, two header rows, paragraphs and a native cell list keep their shape", () => {
   const table = blocks.find(b => b.kind === "table");
-  assert.deepEqual(table.rows.map(r => r.map(c => typeof c === "string" ? c : textOf(c))), [
-    ["항목", "값과 설명", "값과 설명"],
-    ["전압", "12 V", "첫 문단 둘째 문단"],
-    ["전압", "24 V", "한 문단"],
+  assert.equal(table.grid, "complex");
+  assert.equal(table.headerRows, 2);
+  assert.deepEqual(table.rows.map(r => r.cells.map(c => [
+    c.column, c.rowspan, c.colspan, c.blocks.flatMap(b => b.kind === "list" ? listText(b.list) : [text(b)]),
+  ])), [
+    [[0, 1, 1, ["항목"]], [1, 1, 2, ["값과 설명"]]],
+    [[0, 1, 1, ["분류"]], [1, 1, 1, ["측정값"]], [2, 1, 1, ["설명"]]],
+    [[0, 2, 1, ["전압"]], [1, 1, 1, ["12 V"]], [2, 1, 1, ["첫 문단", "둘째 문단"]]],
+    [[1, 1, 1, ["24 V"]], [2, 1, 1, ["목록 설명", "측정한다", "기록한다"]]],
   ]);
-  assert.deepEqual(table.rows[1][2].map(n=>n.kind), ["text", "break", "text"]);
+  const list = table.rows[3].cells[1].blocks[1].list;
+  assert.equal(list.ordered, true);
+  assert.equal(list.start, 3);
   assert.ok(!warnings.some(w=>w.kind==="joined"));
   assert.equal(table.enumerator, "1");
   assert.equal(textOf(table.caption), "합성 표");
@@ -55,16 +64,22 @@ test("merged cells are repeated, cell paragraphs get breaks, and the table gets 
   assert.deepEqual(figures.map(f => [f.enumerator, textOf(f.caption), f.imageAlt]), [["1", "PNG 그림", "막대 그림"], ["2", "EMF 그림, Table 1 참고", "도형 그림"]]);
 });
 
-test("table cells keep manual breaks and put numbered and bulleted items on separate lines", () => {
+test("ordinary table authoring input is identical to the legacy path", () => {
+  const simple = r => r.blocks.filter(b => b.kind === "table")[1];
+  assert.deepEqual(simple(result).rows.map(r => r.map(cellText)), [["상태", "판정"], ["정상", "통과"]]);
+  assert.deepEqual(simple(result), simple(convert(readDocx(bytes), { complexTables: false })));
+});
+
+test("manual breaks stay inside paragraphs and unsupported list markers stay on separate lines", () => {
   const p = (text, number) => ({type:"p",runs:[{text}],number,textboxes:[],bookmarks:[]});
   const result = convert({items:[{type:"table",bookmarks:[],rows:[[
     {items:[p("First\nSecond"),p("Third")]},
     {items:[p("One",{fmt:"decimal",marker:"1."}),p("Two",{fmt:"bullet",marker:"\uF0A7",font:"Wingdings"})]},
   ]]}]});
   const t = text => ({kind:"text",text}), br = {kind:"break"};
-  assert.deepEqual(result.blocks[0].rows[0],[
-    [t("First"),br,t("Second"),br,t("Third")],
-    [t("1. One"),br,t("▪ Two")],
+  assert.deepEqual(result.blocks[0].rows[0].cells.map(c => c.blocks.map(b => b.content)), [
+    [[t("First"),br,t("Second")], [t("Third")]],
+    [[t("1. One")], [t("▪ Two")]],
   ]);
   assert.deepEqual(result.warnings.map(w=>[w.kind,w.detail]),[["joined","칸 1개"]]);
 });
@@ -150,7 +165,7 @@ test("REF fields inside headings and captions stay their result text", () => {
 test("the list of places to check has exactly the expected kinds", () => {
   const count = {};
   for (const w of warnings) count[w.kind] = (count[w.kind] || 0) + 1;
-  assert.deepEqual(count, { merged: 1, "ref-missing": 1, math: 1, textbox: 1, other: 1 });
+  assert.deepEqual(count, { "ref-missing": 1, math: 1, textbox: 1, other: 1 });
   for (const w of warnings) assert.ok(Number.isInteger(w.block) && blocks[w.block], w.kind + " points at a block");
   assert.equal(blocks[warnings.find(w => w.kind === "textbox").block].content[0].text, "글상자 안의 문장.");
   assert.equal(blocks.filter(b => text(b) === "글상자 안의 문장.").length, 1, "the fallback copy of a text box is not moved twice");
@@ -161,7 +176,12 @@ test("no text is lost: every run of body text appears in the document", () => {
   const tocText = ["목차", "1.", "개요", "1", "1.1", "범위", "2.", "그림", "2"];
   const shown = blocks.map(b => {
     const parts = [text(b)];
-    if (b.kind === "table") parts.push("Table " + b.enumerator, textOf(b.caption), ...b.rows.flat().map(c => typeof c === "string" ? c : textOf(c)));
+    if (b.kind === "table") {
+      if (b.enumerator) parts.push("Table " + b.enumerator, textOf(b.caption));
+      parts.push(...(b.grid === "complex"
+        ? b.rows.flatMap(r => r.cells.flatMap(c => c.blocks.flatMap(part => part.kind === "list" ? listText(part.list) : [text(part)])))
+        : b.rows.flat().map(cellText)));
+    }
     if (b.kind === "figure") parts.push("Figure " + b.enumerator, textOf(b.caption));
     if (b.kind === "list") { const walk = l => l.items.forEach(i => { parts.push(textOf(i.content)); if (i.list) walk(i.list); }); walk(b); }
     return parts.join(" ");
@@ -173,6 +193,50 @@ test("no text is lost: every run of body text appears in the document", () => {
   const rest = [...runs];
   for (const t of tocText) rest.splice(rest.findIndex(r => r.trim() === t), 1);
   for (const r of rest) assert.ok(body.includes(squash(r)), "missing: " + r);
+});
+
+test("a split repeats every header row and falls back when a merge crosses the split or header boundary", () => {
+  const cell = label => ({ items: [{ type: "p", runs: [{ text: label }], textboxes: [], bookmarks: [] }] });
+  const limits = { tableRows: 4, tableColumns: 2, tableCells: 8 };
+  const source = (a, b) => ({ items: [{
+    type: "table", headerRows: 2, bookmarks: [], vertical: 1,
+    rows: [[cell("H1"), cell("h1")], [cell("H2"), cell("h2")],
+      [a, cell("A")], [b, cell("B")], [cell("C"), cell("c")]],
+  }] });
+  const merged = cell("merged");
+  const kept = convert(source(merged, merged), { limits });
+  assert.deepEqual(kept.blocks.map(b => [b.grid, b.headerRows, b.rows.length]), [["complex", 2, 4], ["complex", 2, 3]]);
+  assert.deepEqual(kept.blocks[0].rows.slice(0, 2), kept.blocks[1].rows.slice(0, 2));
+  assert.equal(kept.blocks[0].rows[2].cells[0].rowspan, 2);
+  assert.ok(!kept.warnings.some(w => w.kind === "merged"));
+  const acrossSplit = source(cell("ordinary"), merged);
+  acrossSplit.items[0].rows[4][0] = merged;
+  const split = convert(acrossSplit, { limits });
+  assert.equal(split.blocks[0].grid, undefined);
+  assert.match(split.warnings.find(w => w.kind === "merged")?.detail, /나누는 경계/);
+  const acrossHeader = source(merged, cell("ordinary"));
+  acrossHeader.items[0].rows[1][0] = merged;
+  const header = convert(acrossHeader, { limits });
+  assert.equal(header.blocks[0].grid, undefined);
+  assert.match(header.warnings.find(w => w.kind === "merged")?.detail, /머리글과 본문/);
+});
+
+test("the document block limit preserves merged geometry before accepting more cell paragraphs", () => {
+  const cell = (...texts) => ({ items: texts.map(text => ({
+    type: "p", runs: [{ text }], textboxes: [], bookmarks: [],
+  })) });
+  const merged = cell("merged");
+  const doc = { items: [
+    { type: "table", bookmarks: [], rows: [[cell("First", "Second"), cell("Side")]] },
+    { type: "table", bookmarks: [], rows: [[merged, merged]], horizontal: 1 },
+  ] };
+  const kept = convert(doc, { limits: { ...limits, blocks: 3 } });
+  assert.deepEqual(kept.blocks.map(b => b.grid), [undefined, "complex"]);
+  assert.match(kept.warnings[0].detail, /문서의 블록 수/);
+  assert.equal(kept.warnings[0].block, 0);
+  const flattened = convert(doc, { limits: { ...limits, blocks: 2 } });
+  assert.deepEqual(flattened.blocks.map(b => b.grid), [undefined, undefined]);
+  assert.deepEqual(flattened.warnings.map(w => w.kind), ["other", "merged"]);
 });
 
 test("a picture that could not be made becomes a paragraph and links to it become text", () => {

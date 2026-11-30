@@ -58,6 +58,19 @@ function piecesOf(block, previous) {
   if (block.kind === "heading" || block.kind === "paragraph") return pieces(normalize(textOf(block.content)), GAP.text);
   if (block.kind === "list") return listItems(block).flatMap(t => pieces(normalize(t), GAP.item));
   if (block.kind === "table") {
+    if (block.grid === "complex") {
+      const repeatedHeader = previous?.grid === "complex" && !inlineText(block.caption) &&
+        previous.headerRows === block.headerRows &&
+        JSON.stringify(previous.rows.slice(0, previous.headerRows)) === JSON.stringify(block.rows.slice(0, block.headerRows));
+      return block.rows.flatMap(({ cells }, row) => cells.flatMap(cell => {
+        const optional = repeatedHeader && row < block.headerRows;
+        const text = cell.blocks.flatMap(b => b.kind === "list" ? listItems(b.list) : [inlineText(b.content)]);
+        return text.flatMap(t => {
+          const letters = normalize(t);
+          return letters ? pieces(letters, optional ? 2 : GAP.cell, optional) : [];
+        });
+      }));
+    }
     // Word paints cell paragraphs and manual breaks on separate lines. Normalization joins
     // their letters in source order, just as it ignores the grid and punctuation.
     const rows = block.rows.map(r => r.map(c => normalize(inlineText(c))));

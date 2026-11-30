@@ -43,6 +43,15 @@ test("a table is one box with its caption; repeated merged values and joined cel
   const places = locate([table, para("After the table.")], pdf);
   assert.deepEqual(places[0].boxes, [{ page: 0, x0: 72, top: 100, x1: 355, bottom: 167 }]);
   assert.equal(places[1].boxes[0].top, 190);
+  const cell = (column, rowspan, colspan, ...parts) => ({
+    column, rowspan, colspan, blocks: parts.map(text => ({ kind: "paragraph", content: t(text) })),
+  });
+  const complex = { ...table, grid: "complex", headerRows: 1, rows: [
+    { cells: [cell(0, 1, 1, "Item"), cell(1, 1, 2, "Value and note")] },
+    { cells: [cell(0, 2, 1, "Voltage"), cell(1, 1, 1, "12 V"), cell(2, 1, 1, "First line", "Second line")] },
+    { cells: [cell(1, 1, 1, "24 V"), cell(2, 1, 1, "One line")] },
+  ] };
+  assert.deepEqual(locate([complex, para("After the table.")], pdf), places);
 });
 
 test("a block that is not in the PDF has no place, and the blocks after it are still found", () => {
@@ -126,7 +135,7 @@ test("Word exports the sample and most of its blocks are found (Windows with Wor
     const { blocks, images, noteTables } = convert(readDocx(readFileSync(docx)), { limits: { tableRows: 500, tableColumns: 32, tableCells: 8000 } });
     const places = locate(blocks, await readPdfText(pdf), images, noteTables);
     const stats = locateStats(blocks, places);
-    assert.equal(stats.table.found, 1);
+    assert.deepEqual(stats.table, { found: 2, missing: 0 });
     assert.equal(stats.admonition.found, 1);
     assert.equal(stats.figure.found, 2);
     assert.ok(stats.heading.found >= 4, JSON.stringify(stats));

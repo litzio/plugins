@@ -114,8 +114,120 @@ function tidy(nodes, keepBreaks = false) {
 }
 const textOf = nodes => nodes.map(n => n.text ?? (n.children ? textOf(n.children) : n.kind === "break" ? " " : "")).join("");
 
+function tableList(paragraphs) {
+  const stack = [];
+  let root;
+  for (const { body, number: n, marker } of paragraphs) {
+    const ordered = n.fmt === "decimal" && n.marker === n.count + "." && Number.isSafeInteger(n.count) && n.count > 0;
+    if (!ordered && !(n.fmt === "bullet" && marker === "•")) return null;
+    const level = n.ilvl ?? 0;
+    while (stack.length && stack.at(-1).level > level) stack.pop();
+    let current = stack.at(-1);
+    if (current?.level !== level) {
+      const list = { ordered, ...(ordered ? { start: n.count } : {}), items: [] };
+      if (!root) root = list;
+      else {
+        const parent = current?.list.items.at(-1);
+        if (!parent || parent.list) return null;
+        parent.list = list;
+      }
+      current = { level, list };
+      stack.push(current);
+    }
+    const { list } = current;
+    if (list.ordered !== ordered || list.items.length >= LIST_ITEMS || (ordered && n.count !== list.start + list.items.length)) return null;
+    list.items.push({ content: body });
+  }
+  return root;
+}
+
+function complexCell(paragraphs) {
+  const blocks = [];
+  let joined = false;
+  for (let i = 0; i < paragraphs.length;) {
+    const p = paragraphs[i++];
+    if (!p.number) {
+      blocks.push({ kind: "paragraph", content: p.body });
+      continue;
+    }
+    const run = [p];
+    while (paragraphs[i]?.number && paragraphs[i].number.numId === p.number.numId) run.push(paragraphs[i++]);
+    const list = tableList(run);
+    if (list) blocks.push({ kind: "list", list });
+    else {
+      joined = true;
+      blocks.push(...run.map(item => ({ kind: "paragraph", content: item.line })));
+    }
+  }
+  if (!blocks.length) blocks.push({ kind: "paragraph", content: [] });
+  return { blocks, joined };
+}
+
+function complexGrid(table, width, limits, content) {
+  const grid = table.rows;
+  const headerRows = table.headerRows || 1;
+  const rowLimit = Math.min(limits.tableRows, Math.floor(limits.tableCells / width));
+  if (width > limits.tableColumns || headerRows > rowLimit || (headerRows === rowLimit && grid.length > rowLimit))
+    return { reason: "표의 열 또는 머리글 행이 저장 한도를 넘어 기존 표 형태로 옮겼습니다." };
+  const spots = new Map();
+  const rows = grid.map(() => ({ cells: [] }));
+  let joined = 0;
+  for (let r = 0; r < grid.length; r++) {
+    for (let column = 0; column < width; column++) {
+      const source = grid[r][column];
+      const spot = spots.get(source);
+      if (spot) {
+        if (column < spot.cell.column || column >= spot.cell.column + spot.cell.colspan || r >= spot.end)
+          return { reason: "병합 범위가 직사각형 칸을 이루지 않아 값을 반복해 옮겼습니다." };
+        continue;
+      }
+      let colspan = 1, rowspan = 1;
+      if (source) {
+        while (grid[r][column + colspan] === source) colspan++;
+        while (grid[r + rowspan]?.[column] === source) rowspan++;
+      }
+      const end = r + rowspan;
+      if (r < headerRows && end > headerRows)
+        return { reason: "머리글과 본문을 가로지르는 병합을 풀어 값을 반복했습니다." };
+      const perPart = rowLimit - headerRows;
+      if (r >= headerRows && Math.floor((r - headerRows) / perPart) !== Math.floor((end - 1 - headerRows) / perPart))
+        return { reason: "표를 나누는 경계를 가로지르는 병합을 풀어 값을 반복했습니다." };
+      for (let row = r + 1; row < end; row++) {
+        for (let col = column; col < column + colspan; col++) {
+          if (grid[row][col] !== source)
+            return { reason: "병합 범위가 직사각형 칸을 이루지 않아 값을 반복해 옮겼습니다." };
+        }
+      }
+      const { blocks, joined: flattened } = complexCell(content.get(source)?.paragraphs || []);
+      if (flattened) joined++;
+      const cell = { column, rowspan, colspan, blocks };
+      if (source) spots.set(source, { cell, end });
+      rows[r].cells.push(cell);
+    }
+  }
+  const header = rows.slice(0, headerRows), chunks = [];
+  const perPart = rowLimit - headerRows;
+  for (let i = headerRows; i === headerRows || i < rows.length; i += perPart) {
+    chunks.push({ grid: "complex", headerRows, rows: [...header, ...rows.slice(i, i + perPart)] });
+    if (!perPart) break;
+  }
+  return { chunks, joined };
+}
+
+const listItemCount = list => list.items.reduce((sum, item) => sum + 1 + (item.list ? listItemCount(item.list) : 0), 0);
+function authoringBlockCount(block) {
+  if (block.kind === "list") return 1 + listItemCount(block);
+  if (block.grid !== "complex") return 1;
+  return 1 + block.rows.reduce((sum, row) => sum + row.cells.reduce((total, cell) =>
+    total + cell.blocks.reduce((count, part) => count + 1 + (part.kind === "list" ? listItemCount(part.list) : 0), 0), 0), 0);
+}
+
 // limits: the table limits of the document authoring the SDK exports (DOCUMENT_AUTHORING_LIMITS).
-export function convert(doc, { noteAdmonitions = true, limits } = {}) {
+export function convert(doc, options = {}) {
+  return convertDocument(doc, options, new Set());
+}
+
+function convertDocument(doc, { noteAdmonitions = true, complexTables = true, limits }, blockLimitFallbacks) {
   const units = [], warnings = [], records = new Map(), toc = [];
   let heading = "";
   const warn = (kind, unit, label, detail) => warnings.push({ kind, unit, label: short(label || heading || "문서 처음"), detail });
@@ -232,7 +344,7 @@ export function convert(doc, { noteAdmonitions = true, limits } = {}) {
   for (const [b, r] of records) if (referenced.has(b) && !r.label) r.wanted = true;
 
   // Pass 2: blocks.
-  const blocks = [], images = [], noteTables = new Map();
+  const blocks = [], images = [], noteTables = new Map(), complexCosts = [];
   let listRun = [];
   const emit = (unit, block) => {
     blocks.push(block);
@@ -352,9 +464,7 @@ export function convert(doc, { noteAdmonitions = true, limits } = {}) {
   }
 
   function cellContent(cell, moved, flags) {
-    if (cell.content) return cell.content;
-    const parts = [];
-    let list = false;
+    const paragraphs = [];
     const visit = items => {
       for (const it of items) {
         if (it.type === "table") {
@@ -366,31 +476,40 @@ export function convert(doc, { noteAdmonitions = true, limits } = {}) {
         moved.push(...imagesOf(it.runs));
         if (it.math) flags.math += it.math;
         if (it.hidden) flags.hidden += it.hidden;
-        let body = content(it.runs, true, true);
+        const body = content(it.runs, true, true);
+        let line = body;
         const n = it.number;
         if (n && n.fmt !== "none" && n.marker) {
-          list = true;
           let marker = n.marker;
           if (n.fmt === "bullet" && /^[\uF000-\uF0FF]$/u.test(marker))
             marker = symbolChar(n.font || "Symbol", marker.codePointAt(0) - 0xf000) || "•";
-          body = tidy([{ kind: "text", text: marker + separator(n) }, ...body], true);
+          line = tidy([{ kind: "text", text: marker + separator(n) }, ...body], true);
+          paragraphs.push({ body, line, number: n, marker });
+        } else if (body.length || (!it.hidden && !it.markHidden && !it.runs.length && !it.textboxes.length)) {
+          paragraphs.push({ body, line });
         }
-        if (body.length) parts.push(body);
         it.textboxes.forEach(box => { flags.textbox++; visit(box); });
       }
     };
     visit(cell.items);
-    if (list) flags.joined++;
+    const hasList = paragraphs.some(p => p.number);
+    if (hasList) flags.joined++;
+    const parts = paragraphs.map(p => p.line).filter(line => line.length);
     if (parts.length > 1) flags.multiline = true;
-    cell.content = tidy(parts.flatMap((p, i) => i ? [{ kind: "break" }, ...p] : p), true);
-    return cell.content;
+    return { paragraphs, inline: tidy(parts.flatMap((p, i) => i ? [{ kind: "break" }, ...p] : p), true) };
   }
 
   function tableBlocks(unit) {
     const t = unit.item, moved = [], flags = { joined: 0, nested: false, math: 0, hidden: 0, textbox: 0 };
-    let rows = t.rows.map(row => row.map(cell => cellContent(cell, moved, flags)));
+    const cells = new Map();
+    const cellAt = cell => {
+      if (!cells.has(cell)) cells.set(cell, cellContent(cell, moved, flags));
+      return cells.get(cell);
+    };
+    let rows = t.rows.map(row => row.map(cell => cellAt(cell).inline));
     const cap = caption(unit);
-    const note = noteAdmonitions && rows.length === 1 && rows[0].length === 2 && !t.horizontal &&
+    const multipleParagraphs = [...cells.values()].some(c => c.paragraphs.length > 1);
+    const note = noteAdmonitions && (!complexTables || !multipleParagraphs) && rows.length === 1 && rows[0].length === 2 && !t.horizontal &&
       textOf(rows[0][0]).match(NOTE_LABEL);
     // A numbered caption is sometimes repeated by the next part of a split table.
     const duplicateCaption = () => {
@@ -417,6 +536,13 @@ export function convert(doc, { noteAdmonitions = true, limits } = {}) {
     rows = rows.map(r => { const copy = [...r]; while (copy.length < width) copy.push([]); return copy; });
     const label = cap.caption ? plain(unit.caption.item.runs) : unit.heading + " 아래 표";
     if (!limits) throw Error("표 한도를 받지 못했습니다.");
+    const merged = t.horizontal || t.vertical;
+    let complex = null;
+    if (blockLimitFallbacks.has(t)) {
+      complex = { reason: "문서의 블록 수가 저장 한도를 넘어 이 표를 기존 표 형태로 옮겼습니다." };
+    } else if (complexTables && (merged || multipleParagraphs)) {
+      complex = complexGrid(t, width, limits, cells);
+    }
     const wide = width > limits.tableColumns;
     if (wide) {
       rows = rows.map(r => [...r.slice(0, limits.tableColumns - 1), tidy(r.slice(limits.tableColumns - 1).flatMap((c, i) => i ? [{ kind: "text", text: " / " }, ...c] : c), true)]);
@@ -424,15 +550,31 @@ export function convert(doc, { noteAdmonitions = true, limits } = {}) {
     }
     // Each part repeats the header row and stays within both the row and the cell limit.
     const [header, ...body] = rows, chunks = [], perPart = Math.min(limits.tableRows, Math.floor(limits.tableCells / width)) - 1;
-    for (let i = 0; i < Math.max(1, body.length); i += perPart) chunks.push([header, ...body.slice(i, i + perPart)]);
+    if (complex?.chunks) {
+      chunks.push(...complex.chunks);
+      const legacyCount = Math.max(1, Math.ceil(body.length / perPart));
+      const excess = complex.chunks.reduce((n, chunk) => n + authoringBlockCount(chunk), 0) - legacyCount;
+      complexCosts.push({ table: t, merged: !!merged, excess });
+    } else {
+      for (let i = 0; i < Math.max(1, body.length); i += perPart) {
+        const chunk = [header, ...body.slice(i, i + perPart)];
+        chunks.push({ rows: chunk.map(r => r.map(c => c.length ? c : "")) });
+      }
+    }
     let first;
     chunks.forEach((chunk, n) => {
-      const index = emit(unit, { kind: "table", rows: chunk.map(r => r.map(c => c.length ? c : "")),
+      const index = emit(unit, { kind: "table", ...chunk,
         ...(n === 0 ? { ...(unit.record.label ? { label: unit.record.label } : {}), ...cap } : { enumerated: false, caption: "" }) });
       if (n === 0) first = index;
     });
-    if (t.horizontal || t.vertical) warn("merged", first, label, [t.horizontal && "가로 병합 " + t.horizontal + "곳", t.vertical && "세로 병합 " + t.vertical + "곳"].filter(Boolean).join(" · "));
-    if (flags.joined) warn("joined", first, label, "칸 " + flags.joined + "개");
+    if (merged && !complex?.chunks) {
+      const detail = complex?.reason ?? [t.horizontal && "가로 병합 " + t.horizontal + "곳", t.vertical && "세로 병합 " + t.vertical + "곳"].filter(Boolean).join(" · ");
+      warn("merged", first, label, detail);
+    } else if (complex?.reason) {
+      warn("other", first, label, complex.reason);
+    }
+    const joined = complex?.chunks ? complex.joined : flags.joined;
+    if (joined) warn("joined", first, label, "칸 " + joined + "개");
     if (flags.math) warn("math", first, label, "표 안의 수식 " + flags.math + "개");
     if (flags.textbox) warn("textbox", first, label, "표 안의 글상자 " + flags.textbox + "개");
     if (flags.hidden) warn("other", first, label, "숨긴 글자 " + flags.hidden + "곳을 옮기지 않았습니다.");
@@ -480,6 +622,17 @@ export function convert(doc, { noteAdmonitions = true, limits } = {}) {
   const headings = {};
   for (const b of blocks) if (b.kind === "heading") headings[b.level] = (headings[b.level] || 0) + 1;
   const outBlocks = blocks.map(({ markerWarned, ...b }) => b);
+  if (limits?.blocks && complexCosts.length && !blockLimitFallbacks.size) {
+    let excess = outBlocks.reduce((n, block) => n + authoringBlockCount(block), 0) - limits.blocks;
+    // Keep merged geometry first. Within either group, flatten the most expensive tables first
+    // so the remaining budget can retain more tables.
+    for (const candidate of complexCosts.sort((a, b) => Number(a.merged) - Number(b.merged) || b.excess - a.excess)) {
+      if (excess <= 0) break;
+      blockLimitFallbacks.add(candidate.table);
+      excess -= candidate.excess;
+    }
+    if (blockLimitFallbacks.size) return convertDocument(doc, { noteAdmonitions, complexTables, limits }, blockLimitFallbacks);
+  }
   return {
     title: doc.title || undefined,
     blocks: outBlocks,
@@ -508,16 +661,20 @@ export function withImages(result, failed) {
     return { kind: "paragraph", content: tidy([{ kind: "text", text: "[그림을 옮기지 못함] " + number }, ...caption]) };
   });
   const unlink = (nodes, keepBreaks = false) => tidy(nodes.flatMap(n => n.kind === "link" && gone.has(n.url) ? n.children : n.children ? [{ ...n, children: unlink(n.children, keepBreaks) }] : [n]), keepBreaks);
-  const visit = x => {
-    if (Array.isArray(x)) return x.map(visit);
+  const visit = (x, cellContent = false) => {
+    if (Array.isArray(x)) return x.map(n => visit(n, cellContent));
     if (!x || typeof x !== "object") return x;
     const out = {};
-    for (const [k, v] of Object.entries(x)) out[k] = (k === "content" || k === "caption") && Array.isArray(v) ? unlink(v) : Array.isArray(v) || (v && typeof v === "object") ? visit(v) : v;
-    if (Array.isArray(x.rows)) out.rows = x.rows.map(r => r.map(c => Array.isArray(c) ? unlink(c, true) : c));
+    for (const [k, v] of Object.entries(x)) {
+      if ((k === "content" || k === "caption") && Array.isArray(v)) out[k] = unlink(v, k === "content" && cellContent);
+      else if (k === "rows" && x.grid === "complex") out[k] = visit(v, true);
+      else if (k === "rows") out[k] = v.map(row => row.map(c => Array.isArray(c) ? unlink(c, true) : c));
+      else out[k] = visit(v, cellContent);
+    }
     return out;
   };
   warnings.sort((a, b) => a.block - b.block);
-  return { ...result, blocks: gone.size ? blocks.map(visit) : blocks, warnings,
+  return { ...result, blocks: gone.size ? blocks.map(b => visit(b)) : blocks, warnings,
     stats: { ...result.stats, warnings: { ...result.stats.warnings, "image-failed": failed.size } } };
 }
 export { inline, textOf };
