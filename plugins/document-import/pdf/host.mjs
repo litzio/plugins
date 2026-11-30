@@ -12,6 +12,8 @@ import { listConverted } from "./recent.mjs";
 import { correctionHandler } from "./correct-host.mjs";
 import { snapshotNodes, assertMapping } from "./corrections.mjs";
 import { tableShapes } from "./structure.mjs";
+import { invalidateReview, pagesForPaths, reviewProgress } from "../shared/review-progress.mjs";
+import { editedBlocks } from "../shared/follow.mjs";
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const WRITE_WAIT_MS = 5000;
 export function activate(context = {}) {
@@ -30,6 +32,11 @@ export function activate(context = {}) {
       message: "준비됨",
     }),
     operations: {
+      "review-progress": ({ id, update }) => {
+        const session = sessions.get(id);
+        if (!session) throw new PluginPublicError("pdf_import_failed", "PDF를 다시 골라 주세요.");
+        return reviewProgress(session.side, update);
+      },
       // A background correction hands the change it makes to the screen before writing it: the
       // write waits until the screen has collected the change (correctionResult with write), so the
       // screen shows it while the write runs. A screen that does not collect it within WRITE_WAIT_MS
@@ -104,6 +111,9 @@ export function activate(context = {}) {
               cached.snapshotNodes=snapshotNodes(current);
               cached.verificationPending=false;
               await writeFile(side,JSON.stringify(cached));
+              if (s.revision !== cached.revision && s.snapshotNodes) {
+                cached.reviewChange = await invalidateReview(side, cached, pagesForPaths(s.blocks, editedBlocks(s.snapshotNodes, cached.snapshotNodes)));
+              }
               cached.tables=tableShapes(current.nodes);
             }
           }

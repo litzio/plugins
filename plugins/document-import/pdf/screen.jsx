@@ -7,6 +7,8 @@ import {blockActions, keepAction, keptNote} from "./block-actions.mjs";
 import { selectionKind } from "../shared/block-kind.mjs";
 import Flow, { FlowToggle } from "../shared/flow.jsx";
 import Compare from "../shared/compare.jsx";
+import { useReview } from "../shared/review-state.jsx";
+import { remainingChecks } from "../shared/review-navigation.mjs";
 import { togglePageRange, readPageTitles, applyPageSuggestion } from "./page-selection.mjs";
 import { authoring } from "./authoring.mjs";
 import { references } from "./corrections.mjs";
@@ -103,6 +105,7 @@ function Screen({
         return;
       }
       mappingRef.current = r.mapping;
+      review.afterEdit(r.reviewChange);
       setMapping(r.mapping); setUndoCount(r.undoCount); setDocumentStatus(r.status);
       if (outcome.reload) { setReloadKey(k=>k+1); compare.current?.keepPlace(); }
       setStatus(trigger === 'save' ? '저장됨' : '밖에서 고친 내용을 반영함');
@@ -111,6 +114,11 @@ function Screen({
   useFileHandoff(React, handoff, busy, content);
   const warnings = mapping?.blocks.filter(b=>b.warning) || [];
   const checks = useMemo(() => warnings.map(b => ({flowId: b.id, blockId: b.id, reason: b.warning.reason})), [mapping]);
+  const review = useReview(React, invoke, file?.id, mapping?.convertedAt, mapping?.revision, !!mapping && !picking);
+  const reviewBlocks = useMemo(() => new Map((mapping?.blocks ?? []).map(b => [b.id, b])), [mapping]);
+  const remaining = review.data ? remainingChecks(checks, reviewBlocks, new Set(review.data.pages), new Set(review.data.checks)).length : checks.length;
+  const unreviewed = review.data ? review.data.total - review.data.pages.length : 0;
+  const [completedWithUnread, setCompletedWithUnread] = useState(false);
   const chosen = mapping?.blocks.filter(b => selection.includes(b.id)) || [];
   const canEdit = !!mapping && !stale;
   // Text fragments of the chosen blocks' pages: lists and tables split source lines by their columns.
@@ -167,6 +175,7 @@ function Screen({
       const r=await invoke('correct',{document:file.document,revision:mappingRef.current.revision,action:'status',status:statusAction(documentStatus).value,historyId:historyId.current});
       if(r.stale){setStale(true);setError(r.message);setStatus('문서가 바뀜');return;}
       setMapping(r.mapping);setDocumentStatus(r.status);setReloadKey(k=>k+1);setStatus('변환 완료 · 확인할 곳 '+r.mapping.blocks.filter(b=>b.warning).length);
+      setCompletedWithUnread(r.status === "approved" && unreviewed > 0);
     } catch(e){setError(e.message);setStatus('검토 상태 변경 실패');} finally{editing.current=false;setBusy(false);}
   }
   // show(change): the change the correction makes, before its write. The write starts once the
@@ -237,6 +246,7 @@ function Screen({
         setMapping(before);setStale(true);setError(r.message);setStatus('문서가 바뀜');return;
       }
       setMapping(r.mapping);setUndoCount(r.undoCount);setStale(r.mapping.stale);
+      review.afterEdit(r.reviewChange);
       // A view that did not show the change (CLI corrections, a refusal) reads the saved file again.
       if(shown) applying.current.finish(step,{saved:r.mapping.revision}); else setReloadKey(k=>k+1);
       if(keep) {
@@ -294,6 +304,7 @@ function Screen({
     setMissingMapping(false);
     setExpanded(false);
     setSeen(new Set());
+    setCompletedWithUnread(false);
     setFile(null);
     setPdf(null);
     setDocumentStatus(undefined);
@@ -464,7 +475,7 @@ function Screen({
     );
   }
   async function rewrite() {
-    if(!await confirm({title:"다시 변환",message:"새로 변환한 문서는 초안이 됩니다. 새 변환이 끝나면 이전 문서와 쓰지 않는 그림을 정리합니다. 실패하면 복구용 사본을 남깁니다.",confirmLabel:"뺄 쪽 고르기"})) return;
+    if(!await confirm({title:"다시 변환",message:"새로 변환한 문서는 검수 기록이 없는 초안이 됩니다. 새 변환이 끝나면 이전 문서와 쓰지 않는 그림을 정리합니다. 실패하면 복구용 사본을 남깁니다.",confirmLabel:"뺄 쪽 고르기"})) return;
     replacementApproved.current=true;
     setExpanded(false);
     setSeen(new Set());
@@ -496,7 +507,7 @@ function Screen({
         !(await confirm({
           title: "다시 변환",
           message:
-            "새로 변환한 문서는 초안이 됩니다. 새 변환이 끝나면 이전 문서와 쓰지 않는 그림을 정리합니다. 실패하면 복구용 사본을 남깁니다.",
+            "새로 변환한 문서는 검수 기록이 없는 초안이 됩니다. 새 변환이 끝나면 이전 문서와 쓰지 않는 그림을 정리합니다. 실패하면 복구용 사본을 남깁니다.",
           confirmLabel: "변환",
         }))
       )
@@ -589,7 +600,7 @@ function Screen({
   );
   const flow = {kind:"pdf", profile:mapping?.profile ?? result?.profile, phase:conversion?.key,
     failed:!!conversion && !!error, approved:documentStatus === "approved",
-    viewed:seen.size > 0, remaining:checks.filter(c => !seen.has(c.flowId)).length};
+    viewed:seen.size > 0 || (review.data?.pages.length ?? 0) > 0, remaining, progressInToolbar:true};
   if (!file && !busy) return null;
   return (
     <ui.ScreenLayout
@@ -611,7 +622,7 @@ function Screen({
           aria-describedby={picking&&pickerHelp?'pdf-picker-status-help':undefined} style={{position:'relative',display:'inline-flex',gap:'var(--space-2)',alignItems:'center'}}>
           {mapping&&!picking&&!error&&content.status
             ? <ui.Status tone={content.status.tone} label={content.status.label}/>
-            : <ui.Status tone={error||status==="저장 실패"?"error":busy||(picking&&status==="뺄 쪽 제안 확인 중")?"progress":missingMapping&&!picking?"warning":mapping?"ok":"neutral"} label={status}/>}
+            : <ui.Status tone={error||status==="저장 실패"?"error":busy||(picking&&status==="뺄 쪽 제안 확인 중")?"progress":missingMapping&&!picking?"warning":mapping?"ok":"neutral"} label={mapping && review.data && !busy && !error && !stale ? `검수 ${review.data.pages.length} / ${review.data.total}쪽` : status}/>}
           {mapping&&!picking&&statusLabel(documentStatus)&&<ui.Status tone={documentStatus==='approved'?'ok':'neutral'} label={statusLabel(documentStatus)}/>}
           {picking&&pickerHelp&&<span id="pdf-picker-status-help" role="tooltip" className="type-helper" style={{position:'absolute',left:'50%',transform:'translateX(-50%)',top:'100%',width:300,maxWidth:'80vw',padding:'var(--space-2)',background:'var(--id-color-surface)',color:'var(--id-color-text)',border:'1px solid var(--id-color-border)',boxShadow:'var(--shadow-overlay)',zIndex:2}}>누르면 포함·제외가 바뀝니다. Shift와 함께 누르면 범위를 고릅니다.</span>}
         </span>
@@ -645,7 +656,7 @@ function Screen({
           )}
           {mapping && !picking && toolButton({id:'document-status',label:statusAction(documentStatus).label,
             disabled:busy||stale||content.held,disabledReason:content.held?content.reason:stale?'문서가 바뀌어 대응을 표시할 수 없음':'문서를 고치는 중입니다.',
-            help:warnings.length?'확인할 곳이 '+warnings.length+'곳 남아 있습니다':null,run:changeDocumentStatus})}
+            help:documentStatus !== "approved" && unreviewed > 0 ? `안 본 쪽이 ${unreviewed}쪽 남아 있습니다.` : null,run:changeDocumentStatus})}
           {(mapping || missingMapping) && !picking && (
             <ui.Button
               disabled={busy}
@@ -684,11 +695,12 @@ function Screen({
       {pdf && picking && <PagePicker React={React} ui={ui} pdf={pdf} titles={pageTitles} excluded={excludedPages} toggle={togglePage} busy={busy}/> }
       {pdf && mapping && !picking && !missingMapping && !conversion && (
         <Compare onCheckViewed={markSeen} React={React} ui={ui} pdf={pdf} handle={compare}
+          review={review}
           pages={mapping.pages || result?.pages || pdf.pageSizes} blocks={mapping.blocks}
           excluded={mapping.excluded || result?.excluded || none} excludedPages={frontPages}
           document={file.document} revision={mapping.revision} reloadKey={reloadKey}
           checks={checks} legend={legend} sourceLabel="원본 PDF" busy={busy} stale={stale}
-          guide={splitting ? "새 문단이 시작될 줄을 고르세요." : note || undefined}
+          guide={splitting ? "새 문단이 시작될 줄을 고르세요." : note || (completedWithUnread && documentStatus === "approved" && unreviewed > 0 ? `안 본 쪽 ${unreviewed}쪽이 남아 있습니다.` : undefined)}
           onViewState={viewState} contentEdit={content} apply={apply} onApplyStateChange={onApplyStateChange}
           edit={{
             selection, editing, onSelect: selectBlock, onSelectMany: selectMany, onClear: clearSelection,

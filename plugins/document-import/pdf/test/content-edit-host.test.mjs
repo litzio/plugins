@@ -97,12 +97,14 @@ test('SDK integration: Word places follow content saves and stop on structure ch
     const revision=readDocument(doc).revision;
     // A list written before kinds were kept, with prepared source places.
     await writeFile(side,JSON.stringify({word:{name:'sample.docx',sha256:'w'},revision,warnings:[{kind:'k',label:'l',detail:'d',path:[2]}],
-      source:{revision,pdf:{sha256:'p',wordSha256:'w'},pages:[],blocks:[{path:[1],kind:'paragraph',boxes:[]}],excluded:[]}}));
+      source:{revision,pdf:{sha256:'p',wordSha256:'w'},pages:[{},{}],blocks:[{path:[1],kind:'paragraph',boxes:[{page:0}]}],excluded:[]}}));
     const {id}=await word.operations.load({path:path.join(dir,'sample.docx')});
     // Unchanged: the kinds are kept now, while the file is the list's.
     assert.equal((await word.operations.follow({id,revision})).unchanged,true);
     const kept=JSON.parse(await readFile(side,'utf8'));
     assert.deepEqual(kept.structure,['paragraph','paragraph','paragraph','paragraph','table','paragraph']);
+    const progress=await word.operations["review-progress"]({id});
+    await word.operations["review-progress"]({id,update:{token:progress.token,revision,pages:[0,1],checks:[]}});
     // A table cell filled in the view: the list and the source places move together.
     const all=sdk.machineNodes(sdk.getEditableDocument(readDocument(doc).document));
     const cell=all.find(n=>n.type==='cell'&&n.path[1]===1&&n.path[2]===1).path;
@@ -115,6 +117,8 @@ test('SDK integration: Word places follow content saves and stop on structure ch
     await save(doc,d=>sdk.updateParagraphInlineContent(d,[1],[t('Changed.')]));
     assert.equal((await word.operations.follow({id,revision})).stale,true);
     r=await word.operations.follow({id,revision:filled}); assert.ok(r.revision);
+    assert.equal(r.reviewChange.removed,1);
+    assert.deepEqual((await word.operations["review-progress"]({id})).pages,[1]);
     // A paragraph removed elsewhere stops at once.
     await save(doc,d=>sdk.removeBlock(d,2));
     assert.equal((await word.operations.follow({id,revision:r.revision})).stale,true);

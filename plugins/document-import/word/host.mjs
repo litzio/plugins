@@ -10,6 +10,7 @@ import { outputPaths, backupOutput, recordImages, finishReplacement, blockPaths,
 import { listConverted } from "./recent.mjs";
 import { prepareSource } from "./source.mjs";
 import { structureOf, sameStructure, savedStructure, topsOf } from "../shared/follow.mjs";
+import { invalidateReview, pagesForPaths, reviewProgress, reviewSignatures, updatedReviewSignatures } from "../shared/review-progress.mjs";
 
 const fail = message => new PluginPublicError("word_import_failed", message);
 const STALE = "변환한 뒤 문서가 바뀌어 확인할 곳으로 이동할 수 없습니다. 다시 변환하면 새로 연결합니다.";
@@ -53,6 +54,9 @@ export function activate() {
       recent: async ({ folders = [] }) => {
         try { return await listConverted(folders); }
         catch { throw fail("변환한 문서 목록을 읽지 못했습니다."); }
+      },
+      "review-progress": async ({ id, update }) => {
+        return reviewProgress(session(id).side, update);
       },
       // Chosen file → its output place and, if it was converted before, the saved list.
       load: async ({ path: file }) => {
@@ -143,6 +147,7 @@ export function activate() {
           revision: snapshot.revision,
           structure: structureOf(nodes),
           tops: topsOf(nodes),
+          reviewSignatures: reviewSignatures(nodes),
           convertedAt: new Date().toISOString(),
           warnings: s.final.warnings.map(w => ({ kind: w.kind, label: w.label, detail: w.detail, path: paths[w.block] })),
           ...(s.result.noteTables.size ? { noteAdmonitions: true } : {}),
@@ -196,9 +201,9 @@ export function activate() {
           const side = JSON.parse(await optional(readFile(s.side, "utf8")) ?? "null");
           // Places written before the kinds were kept: they are kept now, while the file is theirs.
           if (disk === revision) {
-            if (side?.revision === disk && !side.structure) {
+            if (side?.revision === disk && (!side.structure || !side.reviewSignatures)) {
               const nodes = nodesOf(readDocument(s.doc));
-              await writeSide(s.side, { ...side, structure: structureOf(nodes), tops: topsOf(nodes) });
+              await writeSide(s.side, { ...side, structure: structureOf(nodes), tops: topsOf(nodes), reviewSignatures: reviewSignatures(nodes) });
             }
             s.structureKnown = true;
             return { unchanged: true, timings };
@@ -207,7 +212,12 @@ export function activate() {
           let started = performance.now();
           // side.tops: the top-level index of each kind, kept with the kinds.
           let structure = saved?.revision === disk ? savedStructure(side.structure, side.tops, saved.blocks) : null, current = disk, tops = side.tops;
-          if (structure) timings.blocksMs = performance.now() - started;
+          let signatures, edited;
+          if (structure) {
+            signatures = updatedReviewSignatures(side.reviewSignatures, saved.blocks);
+            edited = (saved.blocks ?? []).map(block => block.path[0]);
+            timings.blocksMs = performance.now() - started;
+          }
           else {
             // Otherwise the saved file is read and parsed once (readMs), then projected to its nodes (nodesMs).
             const snapshot = readDocument(s.doc);
@@ -217,6 +227,8 @@ export function activate() {
             structure = structureOf(nodes);
             current = snapshot.revision;
             tops = topsOf(nodes);
+            signatures = reviewSignatures(nodes);
+            edited = side.reviewSignatures ? tops.filter(index => signatures[index] !== side.reviewSignatures[index]) : [];
             timings.nodesMs = performance.now() - started;
           }
           if (!sameStructure(side.structure, structure)) {
@@ -224,15 +236,16 @@ export function activate() {
             return { stale: true, message: STALE, timings };
           }
           started = performance.now();
-          const next = { ...side, revision: current, tops, ...(side.source ? { source: { ...side.source, revision: current } } : {}) };
+          const next = { ...side, revision: current, tops, reviewSignatures: signatures, ...(side.source ? { source: { ...side.source, revision: current } } : {}) };
           await writeSide(s.side, next);
+          const reviewChange = await invalidateReview(s.side, next, pagesForPaths(side.source?.blocks ?? [], edited));
           timings.writeMs = performance.now() - started;
           const job = sources.get(s.side);
           if (job?.source) job.source = next.source;
           if (s.converted) s.converted.revision = current;
           s.structureKnown = true;
           timings.totalMs = performance.now() - t;
-          return { revision: current, timings };
+          return { revision: current, timings, reviewChange };
         } finally { s.following = false; }
       },
       sourcePdf: async ({ id }) => {
