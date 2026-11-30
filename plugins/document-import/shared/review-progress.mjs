@@ -81,9 +81,9 @@ export async function invalidateReview(side, source, affected) {
       if (current.revision !== source.revision) return undefined;
       const progress = await readProgress(file, current);
       const pages = progress.pages.filter(page => !changed.has(page));
-      const removed = progress.pages.length - pages.length;
-      if (!removed) return { data: progress };
-      return { data: await writeProgress(file, progress, pages, progress.checks), removed };
+      const removedPages = progress.pages.filter(page => changed.has(page));
+      if (!removedPages.length) return { data: progress };
+      return { data: await writeProgress(file, progress, pages, progress.checks), removedPages };
     });
   } catch {
     return { error: "문서는 저장했지만 검수 표시를 해제하지 못했습니다." };

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { invalidateReview, pagesForPaths, reviewProgress } from "../review-progress.mjs";
-import { checkKey, remainingChecks, reviewStep, reviewTargets, reviewThrough } from "../review-navigation.mjs";
+import { checkKey, remainingChecks, reviewReleaseNotice, reviewStep, reviewTargets, reviewThrough } from "../review-navigation.mjs";
 
 test("V-07 old results, concurrent review saves, correction and reconversion", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "import-review-test-"));
@@ -27,7 +27,7 @@ test("V-07 old results, concurrent review saves, correction and reconversion", a
     await writeFile(side, JSON.stringify(after));
     assert.equal((await reviewProgress(side, { ...edit, token: saved.token })).conflict, true);
     const invalidated = await invalidateReview(side, after, [1, 1]);
-    assert.equal(invalidated.removed, 1);
+    assert.deepEqual(invalidated.removedPages, [1]);
     assert.deepEqual(invalidated.data.pages, [0]);
     assert.deepEqual(invalidated.data.checks, ["a"]);
     await writeFile(side, JSON.stringify({ ...after, convertedAt: "second" }));
@@ -37,6 +37,13 @@ test("V-07 old results, concurrent review saves, correction and reconversion", a
     await unlink(side).catch(() => {});
     await unlink(file).catch(() => {});
   }
+});
+
+test("V-07 release notice uses the actual one-based pages and stays empty for unmarked pages", () => {
+  assert.equal(reviewReleaseNotice([]), "");
+  assert.equal(reviewReleaseNotice([2]), "3쪽을 고쳐 검수 표시를 풀었습니다.");
+  assert.equal(reviewReleaseNotice([2, 3, 6]), "3–4, 7쪽을 고쳐 검수 표시를 풀었습니다.");
+  assert.equal(reviewReleaseNotice([2, 4, 6, 8, 9]), "3, 5, 7쪽 외 2쪽을 고쳐 검수 표시를 풀었습니다.");
 });
 
 test("V-07 review navigation and range use only the block's starting page", () => {

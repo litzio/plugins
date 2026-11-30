@@ -24,3 +24,17 @@ export function reviewStep(targets, current, direction, page, pageOf) {
 export function reviewThrough(reviewed, lastPage) {
   return [...new Set([...reviewed, ...Array.from({ length: lastPage + 1 }, (_, page) => page)])];
 }
+
+export function reviewReleaseNotice(pages = []) {
+  if (!pages.length) return "";
+  const ranges = [];
+  for (const index of pages) {
+    const page = index + 1;
+    const last = ranges.at(-1);
+    if (last?.end === page - 1) last.end = page;
+    else ranges.push({ start: page, end: page });
+  }
+  const shown = ranges.slice(0, 3).map(({ start, end }) => start === end ? String(start) : `${start}–${end}`).join(", ");
+  const extra = ranges.slice(3).reduce((count, { start, end }) => count + end - start + 1, 0);
+  return `${shown}쪽${extra ? ` 외 ${extra}쪽` : ""}을 고쳐 검수 표시를 풀었습니다.`;
+}

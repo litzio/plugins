@@ -1,3 +1,5 @@
+import { reviewReleaseNotice } from "./review-navigation.mjs";
+
 export function useReview(React, invoke, id, generation, revision, enabled) {
   const [saved, setSaved] = React.useState(null);
   const [error, setError] = React.useState("");
@@ -44,10 +46,10 @@ export function useReview(React, invoke, id, generation, revision, enabled) {
     }
   }
   function afterEdit(change) {
+    setNotice(reviewReleaseNotice(change?.removedPages));
     if (!change) return;
     if (change.error) setError(change.error);
     if (change.data && active.current) setSaved({ ticket: active.current, data: change.data });
-    if (change.removed) setNotice(`문서를 고친 쪽 ${change.removed}쪽의 검수 표시를 해제했습니다.`);
   }
   return { data: loaded ? saved.data : null, pending, error, notice, save, afterEdit };
 }

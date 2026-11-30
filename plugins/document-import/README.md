@@ -26,6 +26,17 @@ PDF와 워드 문서의 [대조 화면](shared/compare.jsx)은 왼쪽 원본과 
 
 진도는 결과 폴더의 `X.pdf-review.json` 또는 `X.word-review.json`에 저장됩니다. 예전 결과는 검수 0쪽에서 시작하며 다시 변환할 때도 진도가 초기화됩니다. 내용을 저장하거나 PDF에서 구조를 고치면 바뀐 블록의 시작 쪽 검수 표시를 풀고 한 줄로 알립니다. 구조 고치기의 되돌리기 역시 저장이므로 검수 표시는 자동 복원되지 않습니다. PDF의 **검토 완료**는 안 본 쪽이 남아도 실행할 수 있고 남은 쪽 수를 알립니다.
 
+138쪽 저장본의 원본 칸 스크롤을 격리 Host에서 측정했습니다. 1920×1080, 50% 배율, 함께 스크롤을 켠 상태에서 16ms 간격을 목표로 600px 휠 입력을 보내 끝까지 이동했습니다.
+
+| 버전 | 회차 | 50ms 초과 | 150ms 초과 | 최대 간격(ms) | 끝까지(초) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 변경 전 | 1 | 170 | 67 | 650.0 | 37.25 |
+| 변경 전 | 2 | 98 | 47 | 550.0 | 24.61 |
+| 변경 전 | 3 | 152 | 61 | 616.7 | 33.65 |
+| 변경 후 | 1 | 151 | 65 | 550.1 | 34.13 |
+| 변경 후 | 2 | 142 | 61 | 750.1 | 31.60 |
+| 변경 후 | 3 | 168 | 63 | 583.3 | 35.28 |
+
 대조 화면의 공통 동작 몇 가지(2026-11-25):
 
 - **원본 쪽의 경계.** 원본 칸의 바탕은 리치오 PDF 탭과 같은 `--id-color-surface-subtle`, 쪽은 테마와 무관한 흰 `--id-color-pdf-paper`이고, 쪽마다 `--border-width`의 `--id-color-border` 선을 두르며 위·아래·오른쪽에도 쪽 사이와 같은 간격(`--space-2`)을 둡니다. 전에는 바탕이 `--id-color-canvas`, 쪽이 `--id-color-paper`와 `--shadow-paper`였는데, 리치오 설정의 **페이지 모양 → 평면**에서는 바탕이 종이색이 되고 그림자가 없어져 밝은 테마에서 흰 쪽과 바탕이 같아졌습니다(어두운 테마에서는 PDF 그림이 흰색이라 구분됨). 종이 모양에서도 첫 쪽 위와 쪽의 오른쪽 변은 칸 가장자리에 붙어 있었습니다. 2026-11-18의 V-02 변경 뒤 이 부분의 코드는 PR #80에서도 바뀌지 않았습니다. 캡처(75%): [종이 모양 전](shared/test/captures/compare-view/edges-paper-light-75-before.png)·[후](shared/test/captures/compare-view/edges-paper-light-75-after.png), [평면 전](shared/test/captures/compare-view/edges-flat-light-75-before.png)·[후](shared/test/captures/compare-view/edges-flat-light-75-after.png), 100% [전](shared/test/captures/compare-view/edges-paper-light-100-before.png)·[후](shared/test/captures/compare-view/edges-paper-light-100-after.png), [어두운 테마](shared/test/captures/compare-view/edges-paper-dark-75-after.png), [어두운 테마 1440](shared/test/captures/compare-view/dark-1440.png), [1920×1080](shared/test/captures/compare-view/wide-1920.png).

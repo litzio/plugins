@@ -41,7 +41,7 @@ test('SDK integration: corrections, repeated undo, saved-only reopening and revi
     const progress=await reviewProgress(side);
     await reviewProgress(side,{token:progress.token,revision:m.revision,pages:[0,1,2],checks:[]});
     const merged=await act('merge',{ids:['b0','b1']});
-    assert.equal(merged.reviewChange.removed,2);
+    assert.deepEqual(merged.reviewChange.removedPages,[0,1]);
     assert.deepEqual((await reviewProgress(side)).pages,[2]);
     await act('undo');assert.equal(await readFile(doc,'utf8'),initial);
     assert.deepEqual((await reviewProgress(side)).pages,[2]);

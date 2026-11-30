@@ -117,7 +117,7 @@ test('SDK integration: Word places follow content saves and stop on structure ch
     await save(doc,d=>sdk.updateParagraphInlineContent(d,[1],[t('Changed.')]));
     assert.equal((await word.operations.follow({id,revision})).stale,true);
     r=await word.operations.follow({id,revision:filled}); assert.ok(r.revision);
-    assert.equal(r.reviewChange.removed,1);
+    assert.deepEqual(r.reviewChange.removedPages,[0]);
     assert.deepEqual((await word.operations["review-progress"]({id})).pages,[1]);
     // A paragraph removed elsewhere stops at once.
     await save(doc,d=>sdk.removeBlock(d,2));
