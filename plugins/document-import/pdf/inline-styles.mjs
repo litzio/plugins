@@ -103,3 +103,15 @@ export function sourceToken(word, script) {
   return {text:word.text, ...(/bold/i.test(word.font)?{bold:true}:{}),
     ...(/italic|oblique/i.test(word.font)?{italic:true}:{}), ...(script?{script}:{})};
 }
+
+export function joinedSubscriptTokens(previous, word, confirmsPrefix) {
+  if (!/^[A-Za-z\p{Script=Greek}]$/u.test(previous?.text ?? "") ||
+      !/italic|oblique/i.test(previous.font)) return;
+  const prefix = /^[A-Za-z0-9]{1,6}(?=[)\],.;:\s])/.exec(word.text)?.[0];
+  if (!prefix || scriptPosition(previous, { ...word, text: prefix }) !== "subscript" ||
+      !confirmsPrefix(word, prefix)) return;
+  // PDF text extraction can give the whole item the first glyph's metrics.
+  // The draw operation confirms where the small run ends.
+  return [sourceToken({ ...word, text: prefix }, "subscript"),
+    { text: word.text.slice(prefix.length) }];
+}

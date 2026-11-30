@@ -25,7 +25,7 @@ export const COLORS = {
 const SCALE_KEY = "document-import-browse-scale";
 const excludedLabel = e => e.kind === "title" ? "문서 제목으로 쓰임" : e.kind === "removed" ? "제외 · 문서에서 뺌" : "제외 · 머리글·바닥글";
 const boxLabel = b => LABELS[b.kind] + (b.warning ? " · 확인할 곳: " + b.warning.reason : "");
-const helpStyle = { position: "absolute", top: "100%", left: 0, width: 300, padding: "var(--space-2)", background: "var(--id-color-surface)", border: "1px solid var(--id-color-border)", zIndex: 1 };
+const helpStyle = { position: "absolute", top: "100%", right: 0, width: 300, padding: "var(--space-2)", background: "var(--id-color-surface)", border: "1px solid var(--id-color-border)", zIndex: 1 };
 
 // pdf: the pdf.js document of the source pages; pages: their sizes [{width, height}].
 // blocks: [{id, path?, kind, boxes: [{page, x0, top, x1, bottom}], warning?: {reason}, level?, edited?, documentKind?}].
@@ -46,6 +46,7 @@ export default function Compare({
   apply, onApplyStateChange,
 }) {
   const { useState, useRef, useEffect, useMemo, useLayoutEffect, useCallback } = React;
+  const followId = React.useId();
   const [browseScale, setBrowseScale] = useState(() => { try { const value = Number(localStorage.getItem(SCALE_KEY)); return browseScales.includes(value) ? value : 0.75; } catch { return 0.75; } });
   const [scaleError, setScaleError] = useState(false);
   const scaleValue = useRef(browseScale), scaleChange = useRef(null), scaleAnchor = useRef(null);
@@ -484,6 +485,8 @@ export default function Compare({
 .compare-excluded:focus-visible{outline:2px solid var(--id-color-border-focus);outline-offset:6px}
 .compare-key{display:inline-block;width:16px;height:12px;margin-right:var(--space-1);background:color-mix(in srgb,var(--block-color) 12%,transparent);border-left:2px solid var(--block-color)}
 .compare-key.compare-excluded{position:static;border:0;background:var(--excluded-face);mix-blend-mode:normal}
+.compare-follow-help{visibility:hidden;pointer-events:none}
+.compare-follow:hover .compare-follow-help,.compare-follow:focus-within .compare-follow-help{visibility:visible}
 @media(max-width:800px){.compare-pane-labels{display:none}.compare-narrow{display:block}}
 `}</style>
     {scaleError && <ui.Notice tone="error">배율을 기억하지 못했습니다.</ui.Notice>}
@@ -502,14 +505,10 @@ export default function Compare({
         {checks.length > 0 && <><span className="type-helper">확인할 곳 {checkIndex < 0 ? 0 : checkIndex + 1} / {checks.length}</span>
           <ui.Button disabled={busy || stale || checkIndex === 0} onClick={() => moveToCheck(Math.max(0, checkIndex - 1))}>이전</ui.Button>
           <ui.Button disabled={busy || stale || checkIndex === checks.length - 1} onClick={() => moveToCheck(checkIndex + 1)}>다음</ui.Button></>}
-        <label style={{ display: "inline-flex", alignItems: "center", gap: "var(--space-2)", position: "relative" }}
-          onMouseEnter={() => setTip({ page: -2 })} onMouseLeave={() => setTip(null)}
-          onFocus={() => setTip({ page: -2 })} onBlur={() => setTip(null)}
-          aria-describedby={tip?.page === -2 ? "compare-follow-help" : undefined}
-          title="한쪽을 스크롤하면 다른 쪽이 따라옵니다." tabIndex={0}>
-          <input type="checkbox" checked={follow} onChange={e => { clearTimeout(scrollTimer.current); setFollow(e.target.checked); }} />{" "}
-          함께 스크롤
-          {tip?.page === -2 && <span id="compare-follow-help" role="tooltip" className="type-helper" style={helpStyle}>한쪽을 스크롤하면 다른 쪽이 따라옵니다.</span>}
+        <label className="compare-follow" style={{ display: "inline-flex", alignItems: "center", gap: "var(--space-2)", position: "relative" }}>
+          <input type="checkbox" checked={follow} aria-labelledby={followId} aria-describedby={followId + "-help"} onChange={e => { clearTimeout(scrollTimer.current); setFollow(e.target.checked); }} />
+          <span id={followId}>함께 스크롤</span>
+          <span id={followId + "-help"} role="tooltip" className="type-helper compare-follow-help" style={helpStyle}>한쪽을 스크롤하면 다른 쪽이 따라옵니다.</span>
         </label>
         <ui.Select label="훑어보기 배율" hideLabel value={String(browseScale)} options={browseScales.map(value => ({ value: String(value), label: Math.round(value * 100) + "%" }))} onValueChange={value => changeScale(Number(value))} />
         {edit?.extraTools}

@@ -1,7 +1,7 @@
 import { hasSheetSignals } from "./profiles/sheet.mjs";
 import { removeFrames } from "./frames.mjs";
 import { taggedMembership } from "./tagged-sheet.mjs";
-import { scriptPosition, sourceToken } from "./inline-styles.mjs";
+import { joinedSubscriptTokens, scriptPosition, sourceToken } from "./inline-styles.mjs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -135,6 +135,20 @@ async function extract(pdfPath) {
     }
     const original = regions(shapes,images);
     const covered = [...original.tables,...original.figures].some(([l,t,r,b])=>(r-l)*(b-t)>.65*W*H);
+    let drawnRuns;
+    function confirmsPrefix(word, prefix) {
+      drawnRuns ??= ops.fnArray.flatMap((fn, i) => {
+        if (fn !== OPS.showText || ops.fnArray[i - 1] !== OPS.setTextMatrix) return [];
+        const [matrix] = ops.argsArray[i - 1];
+        const [glyphs] = ops.argsArray[i];
+        if (!matrix || Math.abs(matrix[1]) >= 0.01 || Math.abs(matrix[2]) >= 0.01) return [];
+        const text = glyphs.map(glyph => glyph?.unicode ?? "").join("");
+        if (!/^[A-Za-z0-9]{1,6}$/.test(text)) return [];
+        return [{ text, x: matrix[4] - vx0, base: top(matrix[5]) }];
+      });
+      return drawnRuns.some(run => run.text === prefix &&
+        Math.abs(run.x - word.x0) < 0.05 && Math.abs(run.base - word.base) < 0.05);
+    }
     function textLayout(tc,tagged) {
       const fontName = (id) => {
         try {
@@ -207,8 +221,8 @@ async function extract(pdfPath) {
             if (script === "power" && (flags & 1)) flags |= 32;
             if (script) flags &= ~1;
             w.superscript = !!(flags & 1);
-            tokens.push(sourceToken(w,script));
             const prev = seg[i - 1];
+            tokens.push(...(joinedSubscriptTokens(prev, w, confirmsPrefix) ?? [sourceToken(w, script)]));
             const gap = prev ? w.x0 - prev.x1 : 0;
             const needSpace = prev && gap > 0.12 * main && !/\s$/.test(prev.text) && !/^\s/.test(w.text);
             const text = (needSpace ? " " : "") + w.text;

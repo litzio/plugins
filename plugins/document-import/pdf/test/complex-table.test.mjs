@@ -47,6 +47,25 @@ test('T-12 an unmerged table and the T-07 flat continuation use their original w
     [[{ kind: 'text', text: 'Field' }], [{ kind: 'text', text: 'Value' }]]);
 });
 
+test('T-12 a full-width footnote row becomes a table note without a merge warning', async () => {
+  const input = await extract(fixture('table-pages'));
+  const page = input.pages[1];
+  const bounds = page.tables[0];
+  const bottom = bounds[3];
+  bounds[3] += 10;
+  page.rulings.push({ axis: 'h', pos: bounds[3], a: bounds[0], b: bounds[2] });
+  const note = 'NOTE The log was checked.';
+  page.words.push({ text: note, x0: bounds[0] + 6, x1: bounds[0] + 104,
+    top: bottom + 1, bottom: bottom + 9, base: bottom + 7, size: 8, font: 'Times-Roman', upright: true });
+  const result = convert(input);
+  const source = result.blocks.find(b => b.page === 1 && b.grid);
+  assert.equal(source.table.record.exportedRows, 1);
+  assert.equal(source.warning, undefined);
+  const block = authored(authoring(result)).find(b => b.kind === 'table');
+  assert.equal(block.grid, undefined);
+  assert.deepEqual(block.notes, [[{ kind: 'text', text: note }]]);
+});
+
 test('T-12 an inline table reference and a numeric endnote call survive in a merged cell', () => {
   const result = lsr();
   const b = result.blocks.find(source => source.table && source.page === 3);
