@@ -51,6 +51,8 @@ function disposePdf(session) {
   const { loadingTask, frame } = session;
   session.loadingTask = session.frame = null;
   void loadingTask?.destroy().catch(() => {});
+  // Detaching the frame can leave its old FontFaceSet alive until PDF.js finishes.
+  frame?.contentDocument?.fonts.clear();
   frame?.remove();
 }
 
