@@ -143,23 +143,26 @@ function relationships(zip, part) {
   return map;
 }
 
-export function readDocx(buffer) {
+export function readDocx(buffer, { includeNotes = true } = {}) {
   const zip = readZip(buffer);
   const xml = name => { const b = zip.read(name); return b ? parseXml(b.toString("utf8")) : null; };
   const main = [...relationships(zip, "").values()].find(r => r.type.endsWith("/officeDocument"))?.target || "word/document.xml";
   const body = kid(xml(main), "w:body");
   if (!body) throw new Error("워드 문서의 본문을 찾을 수 없습니다.");
-  const rels = relationships(zip, main);
+  let rels = relationships(zip, main);
   const partOf = type => [...rels.values()].find(r => r.type.endsWith("/" + type))?.target;
   const styleInfo = readStyles(xml(partOf("styles") || "") || { children: [] });
   const numbering = readNumbering(xml(partOf("numbering") || "") || { children: [] });
-  const counter = numberer(numbering, styleInfo);
+  let counter = numberer(numbering, styleInfo);
   const core = xml("docProps/core.xml");
   const titleNode = core && kid(core, "dc:title");
   const title = titleNode ? titleNode.children.filter(c => typeof c === "string").join("").trim() : "";
 
   const fields = []; // open complex fields across runs and paragraphs
   let pendingBookmarks = [];
+  const noteRefs = [], sections = [];
+  let sectionRefs = [];
+  let readingNote = false;
   const inField = type => fields.some(f => f.type === type);
 
   function fieldType(code) {
@@ -185,7 +188,7 @@ export function readDocx(buffer) {
     const styleName = styleInfo.find(style, s => s.name === "caption" ? s.name : undefined);
     const item = {
       type: "p", style: st?.name || style || "", level, caption: !!styleName, toc: inField("TOC"),
-      runs: [], bookmarks: pendingBookmarks, images: [], textboxes: [], math: 0, notes: 0, hidden: 0, anchors: [], context,
+      runs: [], bookmarks: pendingBookmarks, images: [], textboxes: [], math: 0, hidden: 0, anchors: [], context,
       // A hidden paragraph mark hides an empty paragraph, number included.
       markHidden: on(kid(kid(pPr, "w:rPr"), "w:vanish")),
     };
@@ -200,6 +203,7 @@ export function readDocx(buffer) {
       for (let i = fields.length - 1; i >= 0; i--) if (fields[i].collect) return fields[i].runs;
       return item.runs;
     };
+    let customMark;
     const fmtOf = rPr => {
       const direct = runFormat(rPr), rStyle = val(rPr, "w:rStyle");
       const pick = key => direct[key] ?? (rStyle && styleInfo.find(rStyle, s => s.run[key])) ??
@@ -209,6 +213,11 @@ export function readDocx(buffer) {
     const push = (text, f) => {
       if (fields.some(x => x.phase === "code" || x.drop)) return;
       if (f.hidden) { item.hidden++; return; }
+      if (customMark && text.trim()) {
+        customMark.display = text.trim();
+        customMark = undefined;
+        return;
+      }
       out().push({ text, b: f.b, i: f.i, sup: f.va === "superscript", sub: f.va === "subscript" });
     };
     const drawing = (node, alt) => {
@@ -270,14 +279,24 @@ export function readDocx(buffer) {
           }
           case "w:drawing": case "w:pict": case "w:object": drawing(c, ""); break;
           case "mc:AlternateContent": drawing(kid(c, "mc:Choice") || c, ""); break;
-          case "w:footnoteReference": case "w:endnoteReference": item.notes++; break;
+          case "w:footnoteReference": case "w:endnoteReference": {
+            if (!includeNotes || readingNote || fields.some(x => x.phase === "code" || x.drop)) break;
+            const type = c.name === "w:footnoteReference" ? "footnote" : "endnote";
+            const id = c.attrs["w:id"];
+            const custom = ["1", "true", "on"].includes(c.attrs["w:customMarkFollows"]);
+            const note = { type, id, custom };
+            sectionRefs.push(note);
+            if (custom) customMark = note;
+            if (!f.hidden) out().push({ note });
+            break;
+          }
           default: break;
         }
       }
     };
     function begin(field) {
       Object.assign(field, fieldType(field.code), { phase: "result" });
-      field.drop = ["PAGEREF", "PAGE", "NUMPAGES", "SECTIONPAGES"].includes(field.type);
+      field.drop = !readingNote && ["PAGEREF", "PAGE", "NUMPAGES", "SECTIONPAGES"].includes(field.type);
       field.collect = field.type === "REF" || field.type === "HYPERLINK";
       if (field.type === "TOC") item.toc = true;
       if (field.bookmark && ["HYPERLINK", "PAGEREF"].includes(field.type) && inField("TOC")) item.anchors.push(field.bookmark);
@@ -368,7 +387,12 @@ export function readDocx(buffer) {
   function blocks(container, context) {
     const out = [];
     for (const c of kids(container)) {
-      if (c.name === "w:p") out.push(paragraph(c, context));
+      if (c.name === "w:p") {
+        out.push(paragraph(c, context));
+        // A paragraph's sectPr ends the section, including the calls already collected here.
+        const sect = context === "body" && kid(kid(c, "w:pPr"), "w:sectPr");
+        if (sect) { sections.push({ sect, refs: sectionRefs }); sectionRefs = []; }
+      }
       else if (c.name === "w:tbl") out.push(table(c, context));
       else if (c.name === "w:bookmarkStart") { if (c.attrs["w:name"] !== "_GoBack") pendingBookmarks.push(c.attrs["w:name"]); }
       else if (["w:sdt", "w:customXml", "w:sdtContent"].includes(c.name)) out.push(...blocks(c.name === "w:sdt" ? kid(c, "w:sdtContent") || c : c, context));
@@ -378,5 +402,58 @@ export function readDocx(buffer) {
 
   const items = blocks(body, "body");
   const media = name => zip.read(name);
-  return { title, items, media };
+  if (!includeNotes) return { title, items, media };
+  sections.push({ sect: kid(body, "w:sectPr"), refs: sectionRefs });
+  const definitions = new Map(), special = new Set();
+  const settings = xml(partOf("settings") || "");
+  const parts = ["footnote", "endnote"].map(type => [type, partOf(type + "s")]);
+  readingNote = true;
+  for (const [type, part] of parts) {
+    if (!part) continue;
+    rels = relationships(zip, part);
+    for (const def of kids(xml(part), "w:" + type)) {
+      const key = type + ":" + def.attrs["w:id"];
+      if (def.attrs["w:type"] && def.attrs["w:type"] !== "normal") { special.add(key); continue; }
+      pendingBookmarks = [];
+      fields.length = 0;
+      counter = numberer(numbering, styleInfo);
+      definitions.set(key, { type, items: blocks(def, "note") });
+    }
+  }
+  const counts = new Map(), previous = new Map();
+  for (const { sect, refs } of sections) {
+    for (const type of ["footnote", "endnote"]) {
+      const section = kid(sect, "w:" + type + "Pr"), document = kid(settings, "w:" + type + "Pr");
+      const defaultFormat = type === "endnote" ? "lowerRoman" : "decimal";
+      // Word can ignore non-default settings-only values, even in a Word-written package
+      // when the corresponding section property is absent. Do not claim a displayed number.
+      const unresolvedSettings = ["numStart", "numRestart", "numFmt"].some((name, i) => {
+        const setting = val(document, "w:" + name);
+        return val(section, "w:" + name) === undefined && setting !== undefined &&
+          setting !== ["1", "continuous", defaultFormat][i];
+      });
+      const prop = name => val(section, "w:" + name);
+      const start = Number(prop("numStart") ?? 1), restart = prop("numRestart") ?? "continuous";
+      const format = prop("numFmt") ?? defaultFormat;
+      const knownFormat = ["decimal", "decimalZero", "lowerRoman", "upperRoman", "lowerLetter", "upperLetter"].includes(format);
+      let count = restart === "eachSect" ? start : counts.get(type) ?? start;
+      for (const note of refs.filter(ref => ref.type === type)) {
+        note.key = type + ":" + note.id;
+        if (special.has(note.key)) { note.special = true; continue; }
+        const first = previous.get(note.key);
+        if (first) { note.display ??= first.display; note.uncertain = first.uncertain; }
+        else if (!note.custom) {
+          if (!unresolvedSettings && restart !== "eachPage" && knownFormat && Number.isSafeInteger(count) && count >= 0 && count <= 16384)
+            note.display = formatNumber(count, format);
+          else note.uncertain = true;
+          count++;
+        }
+        if (!note.display) note.uncertain = true;
+        previous.set(note.key, note);
+        noteRefs.push(note);
+      }
+      counts.set(type, count);
+    }
+  }
+  return { title, items, media, noteRefs, definitions };
 }

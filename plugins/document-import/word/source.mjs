@@ -67,7 +67,7 @@ export async function prepareSource(out, { converted, pathsFor, signal, limits, 
   let blocks, images, noteTables, paths;
   if (converted?.revision === side.revision) ({ blocks, images, noteTables, paths } = converted);
   else {
-    ({ blocks, images, noteTables } = convert(readDocx(docx), {
+    ({ blocks, images, noteTables } = convert(readDocx(docx, { includeNotes: side.wordNotes === true }), {
       noteAdmonitions: side.noteAdmonitions === true, complexTables: side.complexTables === true, limits,
     }));
     try { paths = await pathsFor(blocks, side.revision); }

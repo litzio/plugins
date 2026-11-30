@@ -7,6 +7,7 @@ export const WARNING_KINDS = [
   ["ref-missing", "대상을 찾지 못한 참조"],
   ["math", "수식을 글자로 둠"],
   ["textbox", "글상자"],
+  ["note", "확인할 각주·미주"],
   ["other", "바꿔 적은 그 밖의 것"],
 ];
 const LIST_ITEMS = 100;
@@ -32,7 +33,8 @@ const captionKind = text => {
 };
 const NOTE_LABEL = /^note(?:\s+(\d+))?[\s\p{P}]*$/iu;
 
-const plain = runs => runs.map(r => r.text ?? (r.runs ? plain(r.runs) : "")).join("");
+const noteText = note => "[" + (note.display || (note.type === "footnote" ? "각주 " : "미주 ") + (note.id ?? "?")) + "]";
+const plain = runs => runs.map(r => r.text ?? (r.note && !r.note.special ? noteText(r.note) : r.runs ? plain(r.runs) : "")).join("");
 const short = (text, n = 48) => { const t = text.replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
 const imagesOf = runs => runs.flatMap(r => r.image ? [r.image] : r.runs ? imagesOf(r.runs) : []);
 const linksOf = runs => runs.flatMap(r => r.link ? [r] : []);
@@ -56,7 +58,7 @@ function dropChars(runs, n) {
 
 // Runs → Core InlineContent. Formatting marks never begin or end with spaces.
 // Headings and captions take links = false: a REF inside them stays its result text.
-function inline(runs, { breaks = false, cell = false, links = true, resolve, missing } = {}) {
+function inline(runs, { breaks = false, cell = false, links = true, resolve, missing, note, inLink = false } = {}) {
   const out = [];
   const textNodes = (text, f) => {
     if (!text) return;
@@ -78,10 +80,14 @@ function inline(runs, { breaks = false, cell = false, links = true, resolve, mis
   };
   for (const r of runs) {
     if (r.text !== undefined) textNodes(r.text, r);
-    else if (r.link && !links) out.push(...inline(r.runs, { breaks }));
+    else if (r.note && !r.note.special) {
+      const ref = note?.(r.note, inLink);
+      if (ref) out.push(ref);
+    }
+    else if (r.link && !links) out.push(...inline(r.runs, { breaks, note }));
     else if (r.link) {
       const url = r.link.bookmark ? resolve?.(r.link.bookmark) : /^(https?:|mailto:)/i.test(r.link.url || "") ? r.link.url : null;
-      const children = inline(r.runs, { breaks: cell, cell });
+      const children = inline(r.runs, { breaks: cell, cell, note, inLink: !!url });
       if (r.link.bookmark && !url && plain(r.runs).trim()) missing?.(r.link.bookmark, plain(r.runs));
       if (url && children.length) out.push({ kind: "link", url: url.startsWith("#") || !r.link.bookmark ? url : "#" + url, children });
       else out.push(...children);
@@ -113,6 +119,68 @@ function tidy(nodes, keepBreaks = false) {
   return out.filter(n => n.kind !== "text" || n.text);
 }
 const textOf = nodes => nodes.map(n => n.text ?? (n.children ? textOf(n.children) : n.kind === "break" ? " " : "")).join("");
+
+function prepareNotes(doc) {
+  const definitions = new Map();
+  const refs = new Map((doc.noteRefs || []).map(ref => [ref.key, ref]));
+  const reserved = new Set([...refs.values()].map(ref => ref.display).filter(Boolean));
+  const used = new Set();
+  for (const [key, source] of doc.definitions || []) {
+    const ref = refs.get(key), parts = [], reasons = [];
+    let rich = false;
+    const visit = items => {
+      for (const item of items) {
+        if (item.type === "table") {
+          rich = true;
+          for (const cell of new Set(item.rows.flat())) visit(cell.items);
+          continue;
+        }
+        const runs = [...(item.number?.marker ? [{ text: item.number.marker + " " }] : []), ...item.runs];
+        const addPictures = runs => runs.flatMap(run => run.image
+          ? [{ text: "[그림" + (run.image.alt ? ": " + run.image.alt : "") + "]" }]
+          : run.runs ? [{ ...run, runs: addPictures(run.runs) }] : [run]);
+        if (imagesOf(runs).length || item.number || item.textboxes.length || item.math || item.unknownSymbols) rich = true;
+        const content = inline(addPictures(runs), { breaks: true });
+        if (textOf(content).trim()) parts.push(content);
+        item.textboxes.forEach(visit);
+      }
+    };
+    visit(source.items);
+    const content = parts.flatMap((part, i) => i ? [{ kind: "break" }, ...part] : part);
+    if (rich) reasons.push("각주·미주의 표·그림 또는 기타 구조를 글자로 옮겼습니다.");
+    let label;
+    if (ref && content.length) {
+      const display = ref.display;
+      const usable = !ref.uncertain && display && /^[^\s\[\]\\]+$/u.test(display);
+      if (usable && !used.has(display)) {
+        label = display;
+      } else {
+        const base = (usable ? display + "-" : "") + "word-" + key.replace(/[^a-z0-9-]/gi, "-");
+        label = base;
+        for (let i = 2; reserved.has(label) || used.has(label); i++) label = base + "-" + i;
+        reasons.push(ref.uncertain
+          ? "원문 표시를 파일에서 확정할 수 없어 별도 이름표를 붙였습니다."
+          : "원문 표시 " + noteText(ref) + "가 겹치거나 이름표로 쓸 수 없어 별도 이름표를 붙였습니다.");
+      }
+      used.add(label);
+    }
+    definitions.set(key, { label, content, type: source.type, ref, notice: reasons.join(" ") });
+  }
+  return definitions;
+}
+
+function usedNoteLabels(blocks) {
+  const labels = new Set();
+  const visit = value => {
+    if (Array.isArray(value)) value.forEach(visit);
+    else if (value && typeof value === "object") {
+      if (value.kind === "footnote") labels.add(value.label);
+      else Object.values(value).forEach(visit);
+    }
+  };
+  blocks.forEach(visit);
+  return labels;
+}
 
 function tableList(paragraphs) {
   const stack = [];
@@ -229,6 +297,7 @@ export function convert(doc, options = {}) {
 
 function convertDocument(doc, { noteAdmonitions = true, complexTables = true, limits }, blockLimitFallbacks) {
   const units = [], warnings = [], records = new Map(), toc = [];
+  const definitions = prepareNotes(doc);
   let heading = "";
   const warn = (kind, unit, label, detail) => warnings.push({ kind, unit, label: short(label || heading || "문서 처음"), detail });
 
@@ -353,17 +422,28 @@ function convertDocument(doc, { noteAdmonitions = true, complexTables = true, li
     unit.hiddenBefore = 0;
     return blocks.length - 1;
   };
-  const content = (runs, breaks, cell = false) => inline(runs, { breaks, cell, resolve, missing });
-  const title = (runs, breaks = false) => inline(runs, { breaks, links: false });
+  let notesHere = new Set();
+  const note = (ref, inLink) => {
+    const def = definitions.get(ref.key);
+    if (!def?.label || inLink) {
+      notesHere.add(inLink ? "링크 안 호출을 글자로 두었습니다." : "정의가 없거나 비어 있는 호출을 글자로 두었습니다.");
+      return { kind: "text", text: noteText(ref) };
+    }
+    if (def.notice) notesHere.add(def.notice);
+    return { kind: "footnote", label: def.label };
+  };
+  const content = (runs, breaks, cell = false) => inline(runs, { breaks, cell, resolve, missing, note });
+  const title = (runs, breaks = false) => inline(runs, { breaks, links: false, note });
   const afterBlock = (index, unit) => {
     if (missingHere.length) warn("ref-missing", index, unit.caption ? plain(unit.caption.item.runs) : unit.heading, missingHere.map(t => "‘" + short(t, 24) + "’").join(", "));
     missingHere = [];
+    if (notesHere.size) warn("note", index, unit.heading, [...notesHere].join(" "));
+    notesHere = new Set();
   };
   const itemWarnings = (index, unit) => {
     const it = unit.item;
     if (it.math) warn("math", index, unit.heading, "수식 " + it.math + "개");
     if (it.hidden) warn("other", index, unit.heading, "숨긴 글자 " + it.hidden + "곳을 옮기지 않았습니다.");
-    if (it.notes) warn("other", index, unit.heading, "각주·미주 " + it.notes + "개를 옮기지 않았습니다.");
     if (it.unknownSymbols) warn("other", index, unit.heading, "기호 글꼴 문자 " + it.unknownSymbols + "개를 바꾸지 못해 원래 코드로 두었습니다.");
   };
   const caption = unit => {
@@ -619,6 +699,19 @@ function convertDocument(doc, { noteAdmonitions = true, complexTables = true, li
     else tocCheck.mismatches[type] = (tocCheck.mismatches[type] || 0) + 1;
   }
 
+  if (definitions.size) {
+    const referenced = usedNoteLabels(blocks);
+    for (const def of definitions.values()) {
+      if (referenced.has(def.label)) {
+        blocks.push({ kind: "footnote", label: def.label, content: def.content });
+        continue;
+      }
+      const label = def.ref ? noteText(def.ref) : (def.type === "footnote" ? "[각주]" : "[미주]");
+      const detail = def.ref ? "연결할 수 있는 호출이 없어 정의를 글자로 보존했습니다." : "호출이 없는 정의를 글자로 보존했습니다.";
+      warn("note", blocks.length, label, [detail, def.notice].filter(Boolean).join(" "));
+      blocks.push({ kind: "paragraph", content: tidy([{ kind: "text", text: label + " " }, ...def.content]) });
+    }
+  }
   const headings = {};
   for (const b of blocks) if (b.kind === "heading") headings[b.level] = (headings[b.level] || 0) + 1;
   const outBlocks = blocks.map(({ markerWarned, ...b }) => b);

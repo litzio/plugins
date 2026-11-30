@@ -167,9 +167,34 @@ function zip(files) {
   return Buffer.concat([...locals, dir, end]);
 }
 
-writeFileSync(new URL("./sample.docx", import.meta.url), zip([
-  ["[Content_Types].xml", contentTypes], ["_rels/.rels", rootRels], ["docProps/core.xml", core],
-  ["word/document.xml", documentXml], ["word/_rels/document.xml.rels", rels], ["word/styles.xml", styles],
+const withNotes = process.argv.includes("--notes");
+const noteTypes = ["settings", "footnotes", "endnotes"];
+const noteRef = (type, id) => `<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:${type}Reference w:id="${id}"/></w:r>`;
+const note = (type, id, ...paras) => `<w:${type} w:id="${id}">${p(`<w:r><w:${type}Ref/></w:r>` + t(" " + paras[0]))}${paras.slice(1).map(para => p(t(para))).join("")}</w:${type}>`;
+const definition = (type, ...content) => `<w:${type}s ${NS}>${content.join("")}</w:${type}s>`;
+const addedParts = withNotes ? [
+  ["word/settings.xml", `<w:settings ${NS}><w:footnotePr><w:numStart w:val="2"/></w:footnotePr><w:endnotePr><w:numFmt w:val="lowerRoman"/></w:endnotePr></w:settings>`],
+  ["word/footnotes.xml", definition("footnote",
+    '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>',
+    note("footnote", 7, "공개 합성 각주 하나."),
+    note("footnote", 8, "표 칸에서 가리킨 각주."),
+    note("footnote", 9, "여러 문단 각주의 처음.", "다음 문단 내용."))],
+  ["word/endnotes.xml", definition("endnote", note("endnote", 7, "공개 합성 미주 하나."))],
+] : [];
+const noteDoc = documentXml
+  .replace("<w:pgSz", '<w:footnotePr><w:numStart w:val="2"/></w:footnotePr><w:pgSz')
+  .replace(t("문단 전체가 굵은 경고 문장이다.", "<w:b/>"), t("문단 전체가 굵은 경고 문장이다.", "<w:b/>") + noteRef("footnote", 7))
+  .replace(t("12 V"), t("12 V") + noteRef("footnote", 8))
+  .replace(t("끝 문단."), t("끝 문단.") + noteRef("footnote", 9) + t(" 이어지는 문장.") + noteRef("endnote", 7));
+writeFileSync(new URL(withNotes ? "./notes.docx" : "./sample.docx", import.meta.url), zip([
+  ["[Content_Types].xml", withNotes ? contentTypes.replace("</Types>", noteTypes.map(type =>
+    `<Override PartName="/word/${type}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${type}+xml"/>`).join("") + "</Types>") : contentTypes],
+  ["_rels/.rels", rootRels], ["docProps/core.xml", core],
+  ["word/document.xml", withNotes ? noteDoc : documentXml],
+  ["word/_rels/document.xml.rels", withNotes ? rels.replace("</Relationships>", noteTypes.map(type =>
+    `<Relationship Id="rId-${type}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${type}.xml"/>`).join("") + "</Relationships>") : rels],
+  ["word/styles.xml", styles],
   ["word/numbering.xml", numbering], ["word/header1.xml", header], ["word/footer1.xml", footer],
   ["word/media/image1.png", png(120, 60)], ["word/media/image2.emf", emf()],
+  ...addedParts,
 ]));

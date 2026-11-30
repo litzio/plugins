@@ -27,18 +27,28 @@ export async function readPdfText(file) {
       const viewport = page.getViewport({ scale: 1 });
       viewports.push(viewport);
       const content = await page.getTextContent({ includeMarkedContent: true });
+      const notes = new Set();
+      const walkNotes = (node, note = false) => {
+        note ||= node?.role === "Note";
+        if (note && node?.type === "content") notes.add(node.id);
+        for (const child of node?.children || []) walkNotes(child, note);
+      };
+      walkNotes(await page.getStructTree());
       const items = [], artifacts = [], marks = [];
       for (const it of content.items) {
-        if (it.type === "beginMarkedContent" || it.type === "beginMarkedContentProps") { marks.push(it.tag === "Artifact"); continue; }
+        if (it.type === "beginMarkedContent" || it.type === "beginMarkedContentProps") {
+          marks.push({ artifact: it.tag === "Artifact", note: notes.has(it.id) });
+          continue;
+        }
         if (it.type === "endMarkedContent") { marks.pop(); continue; }
-        if (!it.str) continue;
+        if (!it.str || marks.some(mark => mark.note)) continue;
         const [a, b, c, d, e, f] = it.transform;
         const size = Math.hypot(c, d) || Math.hypot(a, b);
         if (!size) continue;
         // Upright text only; the box runs from the ascent to the descent of the font size.
         const [x0, top] = viewport.convertToViewportPoint(e, f + size * 0.85);
         const [x1, bottom] = viewport.convertToViewportPoint(e + it.width, f - size * 0.2);
-        (marks.includes(true) ? artifacts : items).push({ str: it.str, x0: Math.min(x0, x1), x1: Math.max(x0, x1), top: Math.min(top, bottom), bottom: Math.max(top, bottom) });
+        (marks.some(mark => mark.artifact) ? artifacts : items).push({ str: it.str, x0: Math.min(x0, x1), x1: Math.max(x0, x1), top: Math.min(top, bottom), bottom: Math.max(top, bottom) });
       }
       pages.push({ width: viewport.width, height: viewport.height, items, artifacts });
       page.cleanup();

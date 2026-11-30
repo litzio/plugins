@@ -67,10 +67,15 @@ export async function finishReplacement(s, data) {
 export function blockPaths(nodes, blocks, { failedFigures = false } = {}) {
   const top = nodes.filter(n => n.path.length === 1 && n.type !== "caption");
   if (top.length !== blocks.length) throw new Error("저장된 블록 수(" + top.length + ")가 변환 결과(" + blocks.length + ")와 다릅니다.");
-  top.forEach((n, i) => {
+  const notes = new Map(top.filter(n => n.type === "footnote").map(n => [n.label, n]));
+  const body = top.filter(n => n.type !== "footnote");
+  let at = 0;
+  return blocks.map((block, i) => {
+    const n = block.kind === "footnote" ? notes.get(block.label) : body[at++];
+    if (!n) throw new Error((i + 1) + "번째 블록을 찾을 수 없습니다.");
     if (n.type !== blocks[i].kind && !(failedFigures && blocks[i].kind === "figure" && n.type === "paragraph")) throw new Error((i + 1) + "번째 블록의 종류가 변환 결과와 다릅니다.");
+    return n.path;
   });
-  return top.map(n => n.path);
 }
 
 export const documentExists = async file => (await optional(stat(file)))?.isFile() === true;
