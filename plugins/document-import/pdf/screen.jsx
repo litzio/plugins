@@ -203,6 +203,16 @@ function Screen({
     return blockActions(blocks,mapping?.blocks||[],mapping?.snapshotNodes||[],{fragments,limits:file?.limits,tables:mapping?.tables})
       .map(a=>item(a,blocks,focusSource));
   }
+  // Compare can scroll and render on its own. Share its menu work until this screen's
+  // selection, fragments, or document state is rendered again.
+  const sourceMenus = new Map();
+  function sourceMenu(block) {
+    if (!canEdit || !['paragraph','heading','list','admonition','table','figure'].includes(block.documentKind)) return null;
+    const selected = selection.includes(block.id);
+    const key = selected ? chosen : block;
+    if (!sourceMenus.has(key)) sourceMenus.set(key, actionItems(selected ? chosen : [block], true));
+    return sourceMenus.get(key);
+  }
   // The toolbar keeps its width: merging and splitting are buttons, the other structure changes join
   // the kind select. The context menu lists every group in full.
   const tools=actionItems(chosen),kindTools=tools.filter(a=>a.visible&&(a.group==='kind'||['list','table','table-note','footnote'].includes(a.id)));
@@ -790,7 +800,7 @@ function Screen({
           </form>}
           edit={{
             selection, editing, onSelect: selectBlock, onSelectMany: selectMany, onClear: clearSelection,
-            menu: b => canEdit && ['paragraph','heading','list','admonition','table','figure'].includes(b.documentKind) ? actionItems(selection.includes(b.id)?chosen:[b],true) : null,
+            menu: sourceMenu,
             // The document title's box keeps its page's other blocks out in one action.
             titleMenu: e => canEdit ? [item(keepAction(e.page,[],mapping.blocks),[],true)] : null,
             onDelete: () => { const a=actionItems(chosen,true).find(a=>a.action==='remove'); if(!a.disabled) a.run(); },
