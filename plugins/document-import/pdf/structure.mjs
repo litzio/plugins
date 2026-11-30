@@ -147,16 +147,25 @@ export function relabel(content, from, label) {
   return content.map(fix);
 }
 
-// A note's words without the mark it had in the source; Litzio numbers endnotes itself.
-export function noteBody(content) {
+// Strip the source mark and keep its number for an endnote label.
+function noteParts(content) {
   const out = [...content], first = out[0];
-  if (first?.kind === 'superscript' && /^\s*\S{1,4}\s*$/u.test(words(first.children))) out.shift();
+  let mark;
+  if (first?.kind === 'superscript' && /^\s*\S{1,4}\s*$/u.test(words(first.children))) {
+    mark = words(first.children).trim();
+    out.shift();
+  }
   else if (first?.kind === 'text') {
     const m = first.text.match(NOTE_MARK);
-    if (m) out[0] = {...first, text: first.text.slice(m[0].length)};
+    if (m) {
+      mark = m[0].trim().replace(/^\[(.*)\]$/u, '$1');
+      out[0] = {...first, text: first.text.slice(m[0].length)};
+    }
   }
-  return trimInline(out);
+  const label = mark?.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]/gu, digit => String('⁰¹²³⁴⁵⁶⁷⁸⁹'.indexOf(digit)));
+  return {content: trimInline(out), sourceLabel: /^\d+$/u.test(label ?? '') ? label : undefined};
 }
+export const noteBody = content => noteParts(content).content;
 const noteLike = (b, node) => b.kind === 'footnote' || node?.content?.[0]?.kind === 'superscript' ||
   NOTE_MARK.test(node?.content?.[0]?.kind === 'text' ? node.content[0].text : '');
 // The note and the paragraph its endnote call goes to. One chosen paragraph: the last paragraph
@@ -177,11 +186,11 @@ export function footnotePlan(selected, allBlocks, nodes) {
     if (!noteLike(note, last)) return {reason: '마지막에 고른 블록이 앞에 번호나 기호가 있는 주석 글이어야 합니다.'};
   }
   if (references(last).length) return {reason: '미주 호출이 든 글은 미주로 만들 수 없습니다.'};
-  const body = noteBody(last.content);
-  if (!body.length) return {reason: '글자가 없는 주석은 미주로 만들 수 없습니다.'};
+  const parts = noteParts(last.content);
+  if (!parts.content.length) return {reason: '글자가 없는 주석은 미주로 만들 수 없습니다.'};
   const host = top(nodes, target.path[0]);
-  if (host?.type !== 'paragraph') return {reason: '미주를 붙일 본문을 찾지 못했습니다.'};
-  return {note, target, content: body, host};
+  if (host?.type !== 'paragraph' || host.path[0] >= note.path[0]) return {reason: '미주를 붙일 앞쪽 본문을 골라 주세요.'};
+  return {note, target, ...parts, host};
 }
 // The column count of each table by its top-level path, for the screen to enable joining.
 export function tableShapes(allNodes) {

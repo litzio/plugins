@@ -4,6 +4,8 @@ import { machineNodes, getEditableDocument, mergeParagraphWithPrevious, splitPar
   updateDocumentTitle, updateParagraphInlineContent, updateHeadingInlineContent, updateAdmonitionInlineContent,
   insertTableNote, removeTableNote } from '@litzio/plugin-sdk';
 import { readDocument } from '@litzio/plugin-sdk/node';
+// New operations are optional on older Hosts. Keep the SDK namespace lookup at runtime.
+import * as sdk from '@litzio/plugin-sdk';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
@@ -14,7 +16,8 @@ export const fileRevision = file => createHash('sha256').update(readFileSync(fil
 export const documentRevision = document => createHash('sha256').update(serialize(document), 'utf8').digest('hex');
 export function snapshotOf(revision, document) {
   const editable = getEditableDocument(document);
-  return {revision, document, status:editable.status, title:editable.title ?? null, nodes:machineNodes(editable)};
+  return {revision, document, status:editable.status, title:editable.title ?? null,
+    endnoteNumbering:editable.endnoteNumbering, nodes:machineNodes(editable)};
 }
 export function inspectDocument(file) {
   const {revision, document} = readDocument(file);
@@ -53,6 +56,9 @@ export function applyCorrections(document, operations) {
       case 'update-admonition-content': document=updateAdmonitionInlineContent(document,at(op.path),op.content); break;
       case 'insert-table-note': document=insertTableNote(document,at(op.path),op.at,op.content); break;
       case 'remove-table-note': document=removeTableNote(document,at(op.path),op.at); break;
+      case 'insert-footnote': document=sdk.insertFootnote(document,blockPath,op.offset,op.content,op.label); break;
+      case 'remove-footnote': document=sdk.removeFootnote(document,blockPath); break;
+      case 'update-endnote-numbering': document=sdk.updateEndnoteNumbering(document,op.mode); break;
       case 'update-title': document=updateDocumentTitle(document,op.remove?null:op.text); break;
       case 'format': break;
       default: throw Error('지원하지 않는 고치기입니다.');

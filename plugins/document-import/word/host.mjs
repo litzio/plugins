@@ -13,6 +13,8 @@ import { prepareSource } from "./source.mjs";
 import { structureOf, sameStructure, savedStructure, topsOf } from "../shared/follow.mjs";
 import { outlineHeadings } from "../shared/outline.mjs";
 import { invalidateReview, pagesForPaths, reviewProgress, reviewSignatures, updatedReviewSignatures } from "../shared/review-progress.mjs";
+import { correctionHandler } from "../pdf/correct-host.mjs";
+import { references, snapshotNodes } from "../pdf/corrections.mjs";
 
 const fail = message => new PluginPublicError("word_import_failed", message);
 const STALE = "변환한 뒤 문서가 바뀌어 확인할 곳으로 이동할 수 없습니다. 다시 변환하면 새로 연결합니다.";
@@ -29,7 +31,46 @@ const writeSide = async (side, data) => {
 };
 const optional = async promise => { try { return await promise; } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
 
-export function activate() {
+function correctionMapping(side, snapshot) {
+  if (!side.source?.blocks || side.source.revision !== side.revision) throw fail(STALE);
+  const nodes = snapshotNodes(snapshot);
+  const places = new Map(side.source.blocks.map(block => [block.path.join("."), block]));
+  const warnings = new Map();
+  side.warnings.forEach((warning, index) => {
+    const at = warning.path?.[0];
+    if (!warnings.has(at)) warnings.set(at, []);
+    warnings.get(at).push({ ...warning, index });
+  });
+  const blocks = nodes.filter(n => n.type !== "target").map(n => {
+    const place = places.get(n.path.join("."));
+    return { ...place, id: place ? (place.id ?? n.path.join(".")) : "unplaced:" + n.path.join("."), path: n.path,
+      kind: place?.kind ?? n.type, documentKind: n.type, boxes: place?.boxes ?? [], lines: [],
+      wordWarnings: warnings.get(n.path[0]) ?? [] };
+  });
+  const paths = new Set(blocks.map(block => block.path[0]));
+  return {
+    revision: side.revision, pages: side.source.pages, blocks, excluded: side.source.excluded ?? [],
+    snapshotNodes: nodes, word: side.word, convertedAt: side.convertedAt,
+    otherWarnings: [...warnings].flatMap(([at, entries]) => paths.has(at) ? [] : entries),
+  };
+}
+
+function correctedWordSide(side, mapping, snapshot) {
+  const warnings = mapping.blocks.flatMap(block => block.wordWarnings
+    .map(warning => ({ ...warning, path: [...block.path, ...warning.path.slice(1)] })));
+  warnings.push(...mapping.otherWarnings);
+  warnings.sort((a,b) => a.index - b.index);
+  return {
+    ...side, revision: mapping.revision, structure: structureOf(snapshot.nodes),
+    tops: topsOf(snapshot.nodes), reviewSignatures: reviewSignatures(snapshot.nodes),
+    warnings: warnings.map(({ index, ...warning }) => warning),
+    source: { ...side.source, revision: mapping.revision, excluded: mapping.excluded,
+      blocks: mapping.blocks.filter(block => block.boxes.length)
+        .map(({ wordWarnings, lines, documentKind, edited, ...block }) => block) },
+  };
+}
+
+export function activate(context = {}) {
   const sessions = new Map();
   const session = id => {
     const s = sessions.get(id);
@@ -86,6 +127,7 @@ export function activate() {
         await drop(s);
         await stopSource(s.side);
         s.converted = null;
+        s.correct = null;
         const started = performance.now();
         let word;
         try {
@@ -187,14 +229,53 @@ export function activate() {
           sources.set(s.side, job);
         }
         if (job.state !== "ready") return { state: job.state, reason: job.reason };
-        if (job.headings === undefined) {
+        if (job.headings === undefined || job.paragraphs === undefined) {
           // DocumentView already reports read failures. Keep the source available in that case.
           try {
             const snapshot = readDocument(s.doc);
-            if (snapshot.revision === job.source.revision) job.headings = outlineHeadings(nodesOf(snapshot));
+            if (snapshot.revision === job.source.revision) {
+              const nodes = nodesOf(snapshot);
+              job.headings = outlineHeadings(nodes);
+              job.paragraphs = nodes.filter(n => n.type === "paragraph" && n.path.length === 1);
+            }
           } catch {}
         }
-        return { state: "ready", source: job.source, headings: job.headings };
+        return { state: "ready", source: job.source, headings: job.headings, paragraphs: job.paragraphs };
+      },
+      correct: async ({ id, revision, blockId, action, confirmed }) => {
+        const s = session(id), job = sources.get(s.side);
+        if (job?.state !== "ready" || !["footnote", "remove", "undo"].includes(action)) throw fail(STALE);
+        if (s.following) throw fail("문서의 저장 상태를 확인하는 중입니다.");
+        if (action !== "undo" && !job.source.blocks.some(b => (b.id ?? b.path.join(".")) === blockId))
+          throw fail("고칠 본문을 다시 골라 주세요.");
+        if (action === "remove" && !job.paragraphs?.some(n => references(n).length && job.source.blocks.some(
+          b => (b.id ?? b.path.join(".")) === blockId && b.path[0] === n.path[0],
+        ))) throw fail("미주 호출이 있는 본문을 골라 주세요.");
+        s.following = true;
+        try {
+          s.correct ??= correctionHandler({
+            cli: context.cli,
+            sideSuffix: ".word-source.json",
+            readMapping: async (side, snapshot) => correctionMapping(JSON.parse(await readFile(side, "utf8")), snapshot),
+            async persistMapping(side, mapping, snapshot, before) {
+              const original = JSON.parse(await readFile(side, "utf8"));
+              if (mapping.stale || original.revision !== before.revision) throw fail(STALE);
+              const next = correctedWordSide(original, mapping, snapshot);
+              await writeSide(side, next);
+              job.source = next.source;
+              job.warnings = next.warnings;
+              job.headings = outlineHeadings(snapshot.nodes);
+              job.paragraphs = snapshot.nodes.filter(n => n.type === "paragraph" && n.path.length === 1);
+              if (s.converted) s.converted.revision = next.revision;
+            },
+          });
+          const result = await s.correct({ document: s.doc, revision, ids: blockId ? [blockId] : [],
+            action, confirmed, historyId: "word" });
+          const { mapping, ...receipt } = result;
+          return mapping ? { ...receipt, source: job.source, headings: job.headings,
+            paragraphs: job.paragraphs, warnings: job.warnings } : receipt;
+        } catch (e) { throw fail(e.code ? STALE : e.message); }
+        finally { s.following = false; }
       },
       // The comparison view saved content edits, or the file may have changed elsewhere. The places
       // to check and the source places stay with the file when its blocks keep their number and
@@ -227,16 +308,19 @@ export function activate() {
           let structure = saved?.revision === disk ? savedStructure(side.structure, side.tops, saved.blocks) : null, current = disk, tops = side.tops;
           let signatures, edited;
           const job = sources.get(s.side);
-          let headings;
+          let headings, paragraphs;
           if (structure && (job?.state !== "ready" || job.headings)) {
             signatures = updatedReviewSignatures(side.reviewSignatures, saved.blocks);
             edited = (saved.blocks ?? []).map(block => block.path[0]);
             if (job?.headings) {
               const changed = new Set(edited);
+              const updatedNodes = (saved.blocks ?? []).flatMap(block => block.nodes);
               headings = outlineHeadings([
                 ...job.headings.filter(heading => !changed.has(heading.path[0])),
-                ...(saved.blocks ?? []).flatMap(block => block.nodes),
+                ...updatedNodes,
               ]);
+              if (job.paragraphs) paragraphs = [...job.paragraphs.filter(n => !changed.has(n.path[0])),
+                ...updatedNodes.filter(n => n.type === "paragraph" && n.path.length === 1)];
             }
             timings.blocksMs = performance.now() - started;
           }
@@ -248,6 +332,7 @@ export function activate() {
             const nodes = nodesOf(snapshot);
             structure = structureOf(nodes);
             headings = outlineHeadings(nodes);
+            paragraphs = nodes.filter(n => n.type === "paragraph" && n.path.length === 1);
             current = snapshot.revision;
             tops = topsOf(nodes);
             signatures = reviewSignatures(nodes);
@@ -263,11 +348,16 @@ export function activate() {
           await writeSide(s.side, next);
           const reviewChange = await invalidateReview(s.side, next, pagesForPaths(side.source?.blocks ?? [], edited));
           timings.writeMs = performance.now() - started;
-          if (job?.source) { job.source = next.source; job.headings = headings; }
+          if (job?.source) {
+            job.source = next.source;
+            job.headings = headings;
+            job.paragraphs = paragraphs;
+          }
           if (s.converted) s.converted.revision = current;
           s.structureKnown = true;
           timings.totalMs = performance.now() - t;
-          return { revision: current, timings, reviewChange, headings };
+          const undoCount = s.correct?.followHistory(s.doc, revision, current, edited, "word") ?? 0;
+          return { revision: current, timings, reviewChange, headings, paragraphs, undoCount };
         } finally { s.following = false; }
       },
       sourcePdf: async ({ id }) => {

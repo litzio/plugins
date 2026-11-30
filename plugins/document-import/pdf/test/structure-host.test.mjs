@@ -16,13 +16,14 @@ const order=[['b1',1],['b2',2],['b3',3],['b4',4],['b5',5],['t1',6],['n1',6],['t2
 const fragments={0:[{text:'Alex Rowan',x0:0,x1:60,top:0,bottom:10},{text:'Indigo Reed',x0:150,x1:210,top:0,bottom:10},
   {text:'Casey Marlow',x0:0,x1:62,top:20,bottom:30},{text:'1',x0:62,x1:65,top:19,bottom:25},{text:'Jordan Wren',x0:150,x1:205,top:20,bottom:30}]};
 
-async function sample(dir, run, inspectDocument) {
-  const doc=path.join(dir,'structure.md'),side=path.join(dir,'structure.pdf-source.json'),input=path.join(dir,'input.json');
+async function sample(dir, run, inspectDocument, noteLabel = '18') {
+  const name='structure-'+noteLabel;
+  const doc=path.join(dir,name+'.md'),side=path.join(dir,name+'.pdf-source.json'),input=path.join(dir,name+'.json');
   await writeFile(input,JSON.stringify({authoring:{endnoteNumbering:'label',inputs:[{key:'sample',blocks:[
     {kind:'paragraph',content:[t('Alex Rowan Indigo '),{kind:'strong',children:[t('Reed')]}]},
     {kind:'paragraph',content:[t('Casey Marlow'),{kind:'footnote',label:'1'},t(' Jordan Wren')]},
     {kind:'paragraph',text:'Body text that ends here.'},
-    {kind:'paragraph',content:[t('[18] A page note '),{kind:'emphasis',children:[t('text')]},t('.')]},
+    {kind:'paragraph',content:[t(`[${noteLabel}] A page note `),{kind:'emphasis',children:[t('text')]},t('.')]},
     {kind:'admonition',variant:'note',content:[t('NOTE—A '),{kind:'strong',children:[t('remark')]},t('.')]},
     {kind:'table',label:'tab-1',enumerator:'1',caption:'Readings',rows:[['A','B'],['1','2']],notes:['First table note.']},
     {kind:'table',enumerated:false,caption:'',rows:[['A','B'],['3','4']],notes:['Second table note.']},
@@ -34,7 +35,7 @@ async function sample(dir, run, inspectDocument) {
     block('b1',1,'paragraph','paragraph',[line('Alex Rowan Indigo Reed',0,0)]),
     block('b2',2,'paragraph','paragraph',[line('Casey Marlow[^1] Jordan Wren',0,20)]),
     block('b3',3,'paragraph','paragraph',[line('Body text that ends here.',1,0)]),
-    block('b4',4,'footnote','paragraph',[line('[18] A page note text.',1,300)]),
+    block('b4',4,'footnote','paragraph',[line(`[${noteLabel}] A page note text.`,1,300)]),
     block('b5',5,'note','admonition',[line('NOTE—A remark.',1,320)]),
     block('t1',6,'table','table',[],2),{...block('n1',6,'footnote','table',[line('First table note.',2,340)]),noteIndex:0},
     block('t2',7,'table','table',[],2),{...block('n2',7,'footnote','table',[line('Second table note.',2,360)]),noteIndex:0},
@@ -50,9 +51,9 @@ test('SDK integration: L-04 F-08 P-07 T-07 T-15 table notes and other correction
   const run=async a=>JSON.parse((await exec(cli.bin,[...cli.args,...a],{windowsHide:true})).stdout || 'null');
   const dir=await mkdtemp(path.join(os.tmpdir(),'pdf-import-structure-'));
   try {
-    const {doc,side,initial}=await sample(dir,run,inspectDocument);
+    let {doc,side,initial}=await sample(dir,run,inspectDocument);
     let m=JSON.parse(await readFile(side,'utf8'));
-    const correct=correctionHandler({cli});
+    let correct=correctionHandler({cli});
     const act=async(action,extra)=>{
       const r=await correct({document:doc,revision:m.revision,historyId:'screen',action,...extra});
       assert.ok(r.mapping,JSON.stringify(r));assert.equal(r.mapping.stale,false,JSON.stringify(r));
@@ -91,7 +92,9 @@ test('SDK integration: L-04 F-08 P-07 T-07 T-15 table notes and other correction
     // F-08: a page note without a call becomes the endnote of the last paragraph of its page.
     const noted=await act('footnote',{ids:['b4']});
     const nodes=top(), def=nodes.find(n=>n.type==='footnote'&&n.label!=='1');
-    assert.deepEqual([def.label,def.displayNumber],['2','2']);
+    assert.deepEqual([def.label,def.displayNumber],['18','18']);
+    assert.equal(noted.endnoteNotice,undefined);
+    assert.equal(noted.timings.cliMs,undefined);
     assert.match(await readFile(doc,'utf8'),/numbering:\n  endnotes: label\n/);
     assert.deepEqual(nodes[2].content.at(-1),{kind:'footnote',label:def.label});
     assert.deepEqual(def.content,[t('A page note '),{kind:'emphasis',children:[t('text')]},t('.')]);
@@ -132,6 +135,20 @@ test('SDK integration: L-04 F-08 P-07 T-07 T-15 table notes and other correction
     assert.deepEqual(m.blocks.filter(b=>b.path[0]===6).map(b=>[b.id,b.noteIndex]),
       [['t1',undefined],['n1',0],['t2',undefined],['n2',1]]);
     assert.equal(joined.undoCount,1);await valid();await back('t1');
+    // A Host without both SDK operations still uses the existing CLI batch.
+    correct=correctionHandler({cli,footnoteEdits:false});
+    const legacy=await act('footnote',{ids:['b4']});
+    assert.ok(legacy.timings.cliMs>=0);
+    assert.match(legacy.endnoteNotice,/원문 번호 18 대신 미주 2번/);
+    await back('b3');
+    // An occupied source number produces an automatic label and reports both numbers.
+    ({doc,side,initial}=await sample(dir,run,inspectDocument,'1'));
+    m=JSON.parse(await readFile(side,'utf8'));
+    correct=correctionHandler();
+    const fallback=await act('footnote',{ids:['b4']});
+    assert.match(fallback.endnoteNotice,/원문 번호 1이 이미 쓰여 미주 2번/);
+    assert.equal(top().filter(n=>n.type==='footnote').at(-1).label,'2');
+    await back('b3');
   } finally {await rm(dir,{recursive:true,force:true});}
 });
 
@@ -153,12 +170,13 @@ test('SDK integration: 7 the remembered document is used only while the file kee
     // Undo uses it too and gives back the original bytes.
     await act('undo');await act('undo');
     assert.equal(await readFile(doc,'utf8'),initial);
-    // Removing the only call of an endnote: the write drops the definition. The document the write
-    // read back has it gone too, so the file is not read again and the mapping stays in step.
-    const dropped=await correct({document:doc,revision:m.revision,historyId:'screen',action:'remove',ids:['b2'],confirmed:true});
+    // Removing the only call removes the definition, and undo returns its label and original bytes.
+    const dropped=await act('remove',{ids:['b2']});
     assert.equal(dropped.mapping.stale,false,JSON.stringify(dropped));assert.equal(dropped.timings.reread,undefined);
     assert.ok(!inspectDocument(doc).nodes.some(n=>n.type==='footnote'));
-    m=JSON.parse(await readFile(side,'utf8'));
+    assert.equal(dropped.undoCount,1);
+    await act('undo');
+    assert.equal(await readFile(doc,'utf8'),initial);
     assert.equal((await act('kind',{kind:'heading',level:2})).timings.remembered,true);
     await writeFile(doc,initial);await writeFile(side,initialSide);m=JSON.parse(initialSide);
     // Another document forgets it; so does the screen closing.

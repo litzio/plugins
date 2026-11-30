@@ -11,7 +11,6 @@ import { useReview } from "../shared/review-state.jsx";
 import { remainingChecks } from "../shared/review-navigation.mjs";
 import { togglePageRange, readPageTitles, applyPageSuggestion } from "./page-selection.mjs";
 import { authoring } from "./authoring.mjs";
-import { references } from "./corrections.mjs";
 import { lineFragments, pageFragments } from "./source-cells.mjs";
 import { useContentEdit } from "../shared/content-edit.mjs";
 import { useFileHandoff } from "../shared/file-handoff.mjs";
@@ -284,14 +283,13 @@ function Screen({
         historyId:historyId.current,...extra};
       // Lists and tables take the columns of the source lines from the fragments of their pages.
       if(action==='list'||action==='table') input.fragments=Object.fromEntries(blocks.flatMap(b=>(b.lines||[]).map(l=>[l.page,fragments[l.page]])));
-      const irreversible=action==='remove' && before.snapshotNodes?.some(n=>blocks.some(b=>b.path[0]===n.path[0]) && references(n).length);
-      if(irreversible) {
+      let r=previewStep ? await invoke('correct',input) : await runCorrection(input,show);
+      if(r.requiresConfirm&&action==='remove') {
         if(!await confirm({title:'문서에서 빼기',message:'각주 호출이 들어 있어 이 동작은 되돌릴 수 없습니다. 문서에서 뺄까요?',confirmLabel:'문서에서 빼기'})) {
           setStatus('취소됨');return;
         }
-        input.confirmed=true;started=performance.now();
+        started=performance.now();r=await runCorrection({...input,confirmed:true},show);
       }
-      let r=previewStep ? await invoke('correct',input) : await runCorrection(input,show);
       if(r.requiresConfirm&&action==='merge') {
         if(!await confirm({title:'표 잇기',message:joinMessage(r),confirmLabel:'표 잇기'})) {setStatus('취소됨');return;}
         started=performance.now();r=await runCorrection({...input,confirmed:true},show);
@@ -328,7 +326,8 @@ function Screen({
         performance.measure('pdf-import-correction',{start:started,detail:{...r.timings,action,applied:end.state,
           ...(previewStep ? {} : {visibleMs:step.shownAt-started}),savedMs:performance.now()-started}});
       } else metrics.current.correction={started,timings:r.timings,action};
-      setStatus(r.mapping.stale?'문서가 바뀜':r.brokenLinks?'저장됨 · 이 제목을 가리키는 링크 '+r.brokenLinks+'개가 끊깁니다.':'저장됨');
+      const notice=r.endnoteNotice || (r.brokenLinks ? '이 제목을 가리키는 링크 '+r.brokenLinks+'개가 끊깁니다.' : '');
+      setStatus(r.mapping.stale?'문서가 바뀜':['저장됨',notice].filter(Boolean).join(' · '));
     } catch(e) {
       // The view shows why the write failed and goes back to the saved file.
       const shown=await kept();
@@ -693,7 +692,7 @@ function Screen({
           aria-describedby={picking&&pickerHelp?'pdf-picker-status-help':undefined} style={{position:'relative',display:'inline-flex',gap:'var(--space-2)',alignItems:'center'}}>
           {mapping&&!picking&&!error&&!equation&&content.status
             ? <ui.Status tone={content.status.tone} label={content.status.label}/>
-            : <ui.Status tone={error||status==="저장 실패"?"error":busy||(picking&&status==="뺄 쪽 제안 확인 중")?"progress":missingMapping&&!picking?"warning":mapping?"ok":"neutral"} label={mapping && review.data && !busy && !error && !stale ? `검수 ${review.data.pages.length} / ${review.data.total}쪽` : status}/>}
+            : <ui.Status tone={error||status==="저장 실패"?"error":busy||(picking&&status==="뺄 쪽 제안 확인 중")?"progress":missingMapping&&!picking?"warning":mapping?"ok":"neutral"} label={mapping && review.data && !busy && !error && !stale && !status.startsWith("저장됨 · ") ? `검수 ${review.data.pages.length} / ${review.data.total}쪽` : status}/>}
           {mapping&&!picking&&statusLabel(documentStatus)&&<ui.Status tone={documentStatus==='approved'?'ok':'neutral'} label={statusLabel(documentStatus)}/>}
           {picking&&pickerHelp&&<span id="pdf-picker-status-help" role="tooltip" className="type-helper" style={{position:'absolute',left:'50%',transform:'translateX(-50%)',top:'100%',width:300,maxWidth:'80vw',padding:'var(--space-2)',background:'var(--id-color-surface)',color:'var(--id-color-text)',border:'1px solid var(--id-color-border)',boxShadow:'var(--shadow-overlay)',zIndex:2}}>누르면 포함·제외가 바뀝니다. Shift와 함께 누르면 범위를 고릅니다.</span>}
         </span>

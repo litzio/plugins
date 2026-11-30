@@ -10,7 +10,7 @@ import CompareOutline from "./compare-outline.jsx";
 import { outlineHeadings } from "./outline.mjs";
 
 // One comparison screen for PDF and Word: source pages on the left, the converted document on the
-// right, joined by ui.LinkedDocumentView. Correcting (PDF only) comes in through `edit`.
+// right, joined by ui.LinkedDocumentView. Structural corrections come in through `edit`.
 export { LABELS };
 export const COLORS = {
   heading: "accent",
@@ -683,9 +683,9 @@ export default function Compare({
     {review?.error && <ui.Notice tone="error">{review.error}</ui.Notice>}
     <ui.Toolbar><div data-comparison-tools className="compare-review-tools">
       <div data-block-tools style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-2)", minHeight: 32 }}>
-        {edit?.tools || (!edit && selected ? <><span>1개 선택</span><span className="type-helper">{kindName(selected)}</span></> : <div className="compare-legend">
+        {edit?.tools || (selected ? <><span>1개 선택</span><span className="type-helper">{kindName(selected)}</span></> : <div className="compare-legend">
           {legend.map(k => <span key={k} className="type-helper"><span aria-hidden="true" className={"compare-key" + (k === "margin" ? " compare-excluded" : "")} style={{ "--block-color": "var(--id-color-" + COLORS[k] + ")" }} />{LABELS[k]}</span>)}
-          {edit && <span className="type-helper">고침</span>}
+          {edit?.tools && <span className="type-helper">고침</span>}
           <span className="type-helper"><span aria-hidden="true" style={{ color: "var(--id-color-warning)", marginRight: "var(--space-1)" }}>!</span>확인할 곳</span>
         </div>)}
       </div>
