@@ -493,7 +493,7 @@ export default function Compare({
         canvas = ref.current;
         // The page may have left the visible range (canvas detached) before getPage resolved.
         if (gone || !canvas) return;
-        if (await renderPage(canvas, p, p.getViewport({ scale }), () => gone) && !gone) setFailed(false);
+        if (await renderPage(canvas, p, p.getViewport({ scale }), () => gone, pdf.renderDocument) && !gone) setFailed(false);
       })().catch(e => {
         // A failure stays on this page only; it never becomes the screen's error.
         if (renderFailed(e, gone)) setFailed(true);

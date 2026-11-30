@@ -29,6 +29,31 @@ function exclusionSummary(pages) {
     : ranges.map(([a, b]) => (a === b ? a : a + "–" + b)).join(", ") +
         "쪽 제외";
 }
+function createPdfFrame() {
+  let frame;
+  try {
+    frame = document.createElement("iframe");
+    frame.hidden = true;
+    frame.setAttribute("aria-hidden", "true");
+    document.body.append(frame);
+    const renderDocument = frame.contentDocument;
+    if (renderDocument?.fonts) return { frame, renderDocument };
+  } catch {
+    // A host that restricts iframes can still draw through the app document.
+  }
+  frame?.remove();
+  return {};
+}
+
+function disposePdf(session) {
+  if (!session) return;
+  session.active = false;
+  const { loadingTask, frame } = session;
+  session.loadingTask = session.frame = null;
+  void loadingTask?.destroy().catch(() => {});
+  frame?.remove();
+}
+
 function Screen({
   React,
   ui,
@@ -72,17 +97,14 @@ function Screen({
   const [pageTitles, setPageTitles] = useState([]);
   const replacementApproved = useRef(false), pickerSession = useRef(null);
   const [pickerHelp, setPickerHelp] = useState(false);
-  useEffect(()=>()=>{if(pickerSession.current)pickerSession.current.active=false;},[]);
+  useEffect(() => () => {
+    disposePdf(pickerSession.current);
+    pickerSession.current = null;
+  }, []);
   const [picking, setPicking] = useState(false),
     [excludedPages, setExcludedPages] = useState(new Set());
   const anchor = useRef(null),
     metrics = useRef({});
-  useEffect(
-    () => () => {
-      pdf?.loadingTask.destroy();
-    },
-    [pdf],
-  );
   // The change a correction makes shows in the document view before its write (SDK 0.18.0).
   const [apply, setApply] = useState(undefined);
   const applying = useRef(null);
@@ -350,7 +372,7 @@ function Screen({
   function resetDocument() {
     setEquation(null); setEquationPreview(null);
     setConversion(null);
-    if(pickerSession.current) pickerSession.current.active=false;
+    disposePdf(pickerSession.current);
     pickerSession.current = null;
     selectionAnchor.current = null;
     replacementApproved.current=false;
@@ -385,7 +407,8 @@ function Screen({
     let f;
     try {
       f = await invoke("load", { path, cachedOnly });
-      metrics.current.loadMs=performance.now()-metrics.current.start;
+      if (pickerSession.current !== session) return;
+      loadingMetrics.loadMs=performance.now()-loadingMetrics.start;
       const suggestStarted=performance.now();
       const suggestionPromise=f.cached||f.missingMapping?null:invoke("suggest",{id:f.id}).then(
         value=>({value,ms:performance.now()-suggestStarted}),error=>({error}));
@@ -394,12 +417,17 @@ function Screen({
       setFile(f);
       const binary=atob(f.base64), bytes=new Uint8Array(binary.length);
       for(let i=0;i<binary.length;i++) bytes[i]=binary.charCodeAt(i);
-      const loadingTask = pdfjs.getDocument({
+      // Register embedded fonts outside the document that lays out the comparison.
+      const { frame, renderDocument } = createPdfFrame();
+      session.frame = frame;
+      const loadingTask = session.loadingTask = pdfjs.getDocument({
         data: bytes,
+        ownerDocument: renderDocument,
         verbosity: 0,
         enableScripting: false,
       });
       const doc = await loadingTask.promise;
+      doc.renderDocument = renderDocument;
       doc.pageSizes = await Promise.all(
         Array.from({ length: doc.numPages }, async (_, i) => {
           const p = await doc.getPage(i + 1),
@@ -407,13 +435,15 @@ function Screen({
           return { width: v.width, height: v.height };
         }),
       );
-      metrics.current.pdfMs=performance.now()-pdfStarted;
+      if (pickerSession.current !== session) return;
+      loadingMetrics.pdfMs=performance.now()-pdfStarted;
       const titlesStarted=performance.now();
       const titles = await readPageTitles(doc);
-      metrics.current.bookmarksMs=performance.now()-titlesStarted;
+      if (pickerSession.current !== session) return;
+      loadingMetrics.bookmarksMs=performance.now()-titlesStarted;
       setPageTitles(titles);
 
-      metrics.current.readMs = performance.now() - metrics.current.start;
+      loadingMetrics.readMs = performance.now() - loadingMetrics.start;
       setDocumentStatus(f.documentStatus);
       if (f.cached) {
         setExcludedPages(
@@ -453,12 +483,14 @@ function Screen({
         });
       }
     } catch (e) {
+      if (pickerSession.current !== session) return;
+      disposePdf(session);
       const message = e.message || "PDF 파일과 저장 위치를 확인해 주세요.";
       if (!f) { onHome(message); return; }
       setError(message);
       setStatus("PDF를 읽지 못했습니다.");
     } finally {
-      setBusy(false);
+      if (pickerSession.current === session) setBusy(false);
     }
   }
   async function run(f, doc, stage) {
@@ -481,7 +513,7 @@ function Screen({
         box = b.boxes[0],
         p = await doc.getPage(box.page + 1),
         v = p.getViewport({ scale: 2.5 }),
-        canvas = document.createElement("canvas");
+        canvas = (doc.renderDocument ?? document).createElement("canvas");
       canvas.width = Math.ceil((box.x1 - box.x0) * 2.5);
       canvas.height = Math.ceil((box.bottom - box.top) * 2.5);
       await p.render({

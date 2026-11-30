@@ -31,7 +31,7 @@ function Thumbnail({React, pdf, index, root, enqueue}) {
       c = canvas.current;
       if (cancelled || !c) return;
       const viewport = page.getViewport({scale:thumbnailWidth / pdf.pageSizes[index].width});
-      if (await renderPage(c, page, viewport, () => cancelled) && !cancelled) {
+      if (await renderPage(c, page, viewport, () => cancelled, pdf.renderDocument) && !cancelled) {
         finished.current = true; setReady(true); setFailed(false);
       }
     }, e => {if (renderFailed(e, cancelled)) setFailed(true);});
@@ -57,7 +57,7 @@ function LargePage({React, ui, pdf, index}) {
     let gone=false, c=null;
     (async()=>{
       const page=await pdf.getPage(index+1);c=canvas.current;if(gone||!c)return;
-      if(await renderPage(c,page,page.getViewport({scale:width/pdf.pageSizes[index].width}),()=>gone)&&!gone)setFailed(false);
+      if(await renderPage(c,page,page.getViewport({scale:width/pdf.pageSizes[index].width}),()=>gone,pdf.renderDocument)&&!gone)setFailed(false);
     })().catch(e=>{if(renderFailed(e,gone))setFailed(true);});
     return ()=>{gone=true;cancelRender(c);};
   },[pdf,index,width,attempt]);
