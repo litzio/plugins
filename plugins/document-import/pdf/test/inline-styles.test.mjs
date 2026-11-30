@@ -5,7 +5,7 @@ import { extract } from "../extract.mjs";
 import { convert, footnoteContent } from "../rules.mjs";
 import { authoring } from "../authoring.mjs";
 import { splitOffset } from "../corrections.mjs";
-import { decorate } from "../inline-styles.mjs";
+import { decorate, joinedSubscriptTokens } from "../inline-styles.mjs";
 
 const file = fileURLToPath(new URL("./fixtures/inline-styles.pdf",import.meta.url));
 const result = convert(await extract(file));
@@ -44,4 +44,16 @@ test("S-04 a matching definition keeps an ambiguous raised number as a footnote 
   assert.ok(withNote.some(n=>n.kind==="footnote" && n.label==="2"));
   const unit=withNote.find(b=>b.content?.[0]?.text?.startsWith("Surface area"));
   assert.deepEqual(unit.content[1],mark("superscript","2"));
+});
+
+test("S-04 an independently drawn subscript can be separated from a joined text item", () => {
+  const base = { text: "V", font: "Times-Italic", size: 10, base: 250, x1: 100, upright: true };
+  const item = { text: "N). Continue.", font: "Times-Roman", size: 6.5, base: 251, x0: 100, upright: true };
+  const confirmed = (word, prefix) => word === item && prefix === "N";
+  const tokens = joinedSubscriptTokens(base, item, confirmed);
+  assert.deepEqual(decorate([text("VN). Continue.")], [{ text: "V", italic: true }, ...tokens], n => n.text),
+    [math("V_N"), text("). Continue.")]);
+  assert.equal(joinedSubscriptTokens(base, item, () => false), undefined);
+  assert.equal(joinedSubscriptTokens(base, { ...item, size: 10 }, () => true), undefined);
+  assert.equal(joinedSubscriptTokens({ ...base, font: "Times-Roman" }, item, () => true), undefined);
 });

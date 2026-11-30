@@ -182,3 +182,20 @@ test("S-02 page-only destinations stay plain and labels avoid another heading ID
   assert.equal(ieee.linkedNumber("Annex B.1"), "B.1");
   assert.equal(ieee.linkedNumber("see 6.4.1"), "6.4.1");
 });
+
+test("S-02 annotation padding beside a clause number leaves adjacent punctuation unlinked", () => {
+  const body = textBlock("p", "paragraph", 0, 100, "Use 2.1, then check 2.2.");
+  const heading = textBlock("h", "heading", 1, 100, "2.1 Inspection");
+  const destination = { page: 1, top: 80 };
+  const link = linkOver(body, "2.1", destination);
+  link.box.x1 += 2.5;
+  const word = (text, start) => ({ text, top: 100, bottom: 110,
+    x0: 60 + start * 5, x1: 60 + (start + text.length) * 5 });
+  const words = [word("Use ", 0), word("2.1", 4), word(", then check 2.2.", 7)];
+  const raw = { pages: [{ words, links: [link] }, {}] };
+  findReferences(raw, [body, heading], ieee);
+  assert.deepEqual(body.refs?.map(r => r.text), ["2.1"]);
+  link.box.x1 += 2;
+  findReferences(raw, [body, heading], ieee);
+  assert.equal(body.refs, undefined);
+});
