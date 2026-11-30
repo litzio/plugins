@@ -685,6 +685,7 @@ function convert(raw, excludedPages = [], profileName) {
           else blocks.splice(at, 0, b);
         }
   const merged = mergeRegions(blocks, profile);
+  splitSideTables(merged, pages, all, profile, body, footnoteLabels);
   for(let i=0;i<merged.length;i++) {
     const b=merged[i];if(b.kind!=="table")continue;
     const x=b.boxes[0],p=pages[b.page];
@@ -699,6 +700,7 @@ function convert(raw, excludedPages = [], profileName) {
   blocks.splice(0, blocks.length, ...merged);
   for (let i=0;i<blocks.length;i++) {
     const b=blocks[i]; if(b.kind!=="table") continue;
+    if(b.sideTableFallback) continue;
     if(b.stackFallback){b.warning={code:"table-as-image",reason:"세로 묶음의 일부 영역을 글자로 옮길 수 없음"};continue;}
     const p=pages[b.page], x=b.boxes[0];
     const words=(p.words||[]).map((w,id)=>({...w,id}));
@@ -749,7 +751,7 @@ function convert(raw, excludedPages = [], profileName) {
     for (let j=i+1;j<blocks.length;j++) {
       const n=blocks[j], q=n.boxes?.[0], m=tableNoteMarker(n.text);
       if(n.tableNote && n.page===table.page && q) { bottom=Math.max(bottom,q.bottom); continue; }
-      if (n.page!==table.page || n.kind!=="para" || !m || !q || q.top<bottom-2 || q.top-bottom>body*8) break;
+      if (table.sideBySide || n.page!==table.page || n.kind!=="para" || !m || !q || q.top<bottom-2 || q.top-bottom>body*8) break;
       candidates.push({n,marker:m}); bottom=q.bottom;
     }
     const sequence=candidates.length>=2 && candidates.every((c,j)=>c.marker===String.fromCharCode(97+j));
@@ -1092,6 +1094,108 @@ export {
   mergeRegions,
   reconcileFootnotes,
 };
+
+// T-05: continuous-object assembly can enclose two independent side-by-side grids.
+function splitSideTables(blocks, pages, lines, profile, body, footnoteLabels) {
+  for (let i = 0; i < blocks.length; i++) {
+    const table = blocks[i];
+    if (table.kind !== "table") continue;
+    const q = table.boxes[0], page = pages[table.page];
+    // Consecutive caption blocks immediately above the region.
+    const captions = [];
+    for (let j = i - 1; blocks[j]?.kind === "caption" && blocks[j].page === table.page; j--) {
+      const cap = blocks[j], b = cap.boxes[0];
+      if (profile.captionKind(cap.text) !== "table" || !profile.caption.test(cap.text) ||
+          b.x0 < q.x0 - 2 || b.x1 > q.x1 + 2 || q.top - b.bottom < 0 || q.top - b.bottom > body * 4) break;
+      captions.push(cap);
+    }
+    if (captions.length !== 2) continue;
+    captions.sort((a, b) => a.boxes[0].x0 - b.boxes[0].x0);
+    const [left, right] = captions.map(cap => cap.boxes[0]);
+    if (left.x1 >= right.x0 || Math.abs(left.top - right.top) > body / 2 ||
+        captions[0].text.match(profile.caption)[2] === captions[1].text.match(profile.caption)[2]) continue;
+
+    const parts = sideTableBoxes(q, page, left, right);
+    const grids = parts?.map(r => buildGrid(r, page.rulings || [], page.words || [], page.graphics || [], footnoteLabels));
+    const readable = grids?.map(g => !g.reason && g.cols <= 32 && flattenGrid(g).rows.length <= 100);
+    if (!grids?.every(g => g.colEdges.length >= 2 && g.rowEdges.length >= 2) || !readable.includes(true)) {
+      table.sideTableFallback = true;
+      table.warning = { code: "table-as-image", reason: "나란한 표를 독립된 글자 표로 나눌 수 없어 한 그림으로 둠" };
+      continue;
+    }
+    for (const cap of captions) cap.sideTableCaption = true;
+    const notes = [[], []];
+    let after = i + 1;
+    for (; after < blocks.length; after++) {
+      const found = sideTableNotes(blocks[after], table, parts, lines[table.page], body);
+      if (!found) break;
+      found.forEach((side, n) => notes[n].push(...side));
+    }
+    const replacement = parts.flatMap((r, n) => {
+      const part = { kind: "table", page: table.page, text: "", boxes: [box(table.page, r)], sideBySide: true };
+      for (const line of lines[table.page].filter(l => l.kind === "table" &&
+        l.x0 >= r[0] - 2 && l.x1 <= r[2] + 2 && inside(l, r))) {
+        addBox(part, line);
+        part.text = part.text ? joinText(part.text, line.text()) : line.text();
+      }
+      const owned = notes[n].map(note => {
+        if (readable[n]) note.tableNote = true;
+        else note.warning = { code: "table-note-owner", reason: "그림으로 둔 표의 주석을 본문에 둠" };
+        return note;
+      });
+      return [part, ...owned];
+    });
+    blocks.splice(i, after - i, ...replacement);
+    i += replacement.length - 1;
+  }
+}
+
+function sideTableBoxes(q, page, left, right) {
+  // Project every ruling and word in the region onto the horizontal axis.
+  // Only a gutter at least 8pt wide, clear at every height, can divide the tables.
+  const spans = [];
+  for (const r of page.rulings || []) {
+    if (r.axis === "h" && r.pos >= q.top - 2 && r.pos <= q.bottom + 2) spans.push([r.a, r.b]);
+    if (r.axis === "v" && r.a <= q.bottom + 2 && r.b >= q.top - 2) spans.push([r.pos, r.pos]);
+  }
+  for (const w of page.words || []) {
+    if (w.top < q.bottom && w.bottom > q.top) spans.push([w.x0, w.x1]);
+  }
+  let edge = q.x0;
+  const gaps = [];
+  for (const [a, b] of spans.filter(([a, b]) => b >= q.x0 && a <= q.x1).sort((a, b) => a[0] - b[0])) {
+    if (a - edge >= 8 && left.x1 <= edge + 2 && right.x0 >= a - 2) gaps.push([edge, a]);
+    edge = Math.max(edge, b);
+  }
+  if (gaps.length !== 1) return null;
+  const [[l, r]] = gaps;
+  return [[q.x0, q.top, l, q.bottom], [r, q.top, q.x1, q.bottom]];
+}
+
+function sideTableNotes(next, table, parts, lines, body) {
+  if (next?.kind !== "para" || next.page !== table.page || !tableNoteMarker(next.text)) return null;
+  const bounds = next.boxes[0], distance = bounds.top - table.boxes[0].bottom;
+  if (distance < -2 || distance > body * 3) return null;
+  const source = lines.filter(l => l.kind === "body" && inside(l, [bounds.x0, bounds.top, bounds.x1, bounds.bottom]));
+  if (!source.some(l => l.main_size < body && tableNoteMarker(l.plain))) return null;
+  const notes = [[], []];
+  const compact = text => text.replace(/\s/g, "");
+  const ambiguous = () => {
+    next.warning = { code: "table-note-owner", reason: "나란한 표 중 어느 표의 주석인지 확인 필요" };
+    return null;
+  };
+  if (compact(source.map(l => l.text()).join("")) !== compact(next.text)) return ambiguous();
+  for (const l of source) {
+    const side = parts.findIndex(([x0, , x1]) => l.x0 >= x0 - 2 && l.x1 <= x1 + 2);
+    if (side < 0 || l.main_size >= body) return ambiguous();
+    if (tableNoteMarker(l.plain)) notes[side].push({ kind: "para", text: "", page: table.page, boxes: [] });
+    const note = notes[side].at(-1);
+    if (!note) return ambiguous();
+    addBox(note, l);
+    note.text = note.text ? joinText(note.text, l.text()) : l.text();
+  }
+  return notes;
+}
 
 function coalesceOverlaps(blocks) {
   const out = [];

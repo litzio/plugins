@@ -18,7 +18,89 @@ test('T-08 T-11 F-05 original sample grids, strict values and source word conser
  assert.notEqual(tableNorm('0.73'),tableNorm('073'));assert.notEqual(tableNorm('≥ 1'),tableNorm('> 1'));
  assert.ok(result.blocks.filter(b=>b.kind==='table').every(b=>b.table||b.warning?.code==='table-as-image'));
 });
-test('T-05 separated side-by-side tables stay one image with a reason',()=>{assert.ok(result.blocks.some(b=>b.page===10&&b.warning?.reason==='서로 닿지 않는 격자가 둘 이상임'));});
+
+const routeBlocks = r => r.blocks.filter(b => b.page === 10 && b.kind === 'table' && b.boxes[0].top >= 570);
+test('T-05 LSR 11 writes the left table first with its own caption, number, and source note', async () => {
+  const {authoring} = await import('../authoring.mjs');
+  const {authoring: input, units} = authoring(result);
+  const regions = routeBlocks(result);
+  assert.deepEqual(regions.map(b => [b.boxes[0].x0, b.boxes[0].x1]), [[54, 299], [313, 558]]);
+  const blocks = input.inputs[0].blocks;
+  const first = blocks.findIndex(b => b.label === 'tab-L.2');
+  const routes = blocks.slice(first, first + 2);
+  assert.deepEqual(routes.map(b => [b.kind, b.enumerator, b.caption[0].text]),
+    [['table', 'L.2', 'Route A'], ['table', 'L.3', 'Route B']]);
+  assert.deepEqual(routes.map(b => b.notes[0][1].text),
+    [' This marker belongs only to Route A.', ' This marker belongs only to Route B.']);
+  for (const [i, region] of regions.entries()) {
+    const unit = units[first + i];
+    const q = region.boxes[0];
+    assert.ok(unit.sources.includes(region.id));
+    assert.equal(unit.tableNotes.length, 1);
+    const note = result.blocks.find(b => b.id === unit.tableNotes[0]);
+    assert.equal(note.tableNoteFor, region.id);
+    assert.ok(note.boxes[0].x0 >= q.x0 && note.boxes[0].x1 <= q.x1);
+    assert.equal(routes[i].rows[1][1][1].kind, 'superscript');
+  }
+  assert.ok(!result.blocks.some(b => b.page === 10 && b.sideTableFallback));
+});
+
+test('T-05 a ruling or a word bridging a wide column gap keeps one warned image', () => {
+  for (const bridge of [
+    p => p.rulings.push({ axis: 'h', pos: 578, a: 299, b: 313 }),
+    p => p.words.push({ ...p.words.find(w => w.top > 580), x0: 297, x1: 315, top: 585, bottom: 595 }),
+  ]) {
+    const sample = structuredClone(raw);
+    bridge(sample.pages[10]);
+    const [region, duplicate] = routeBlocks(convert(sample, suggestExcludedPages(sample)));
+    assert.equal(duplicate, undefined);
+    assert.equal(region.table, undefined);
+    assert.equal(region.warning?.code, 'table-as-image');
+    assert.match(region.warning.reason, /나란한 표/);
+  }
+});
+
+test('T-05 writes the readable side and crops only the side with text outside its grid', async () => {
+  const {authoring} = await import('../authoring.mjs');
+  const sample = structuredClone(raw), p = sample.pages[10];
+  p.words.push({ ...p.words.find(w => w.top > 580), x0: 300, x1: 302, top: 585, bottom: 595 });
+  const converted = convert(sample, suggestExcludedPages(sample));
+  const [left, right] = routeBlocks(converted);
+  assert.equal(left.table, undefined);
+  assert.match(left.warning.reason, /어느 칸/);
+  assert.equal(left.boxes[0].x1, 302);
+  assert.ok(right.table);
+  const {authoring: input, units} = authoring(converted);
+  const ix = units.findIndex(u => u.sources.includes(left.id));
+  assert.equal(input.inputs[0].blocks[ix].kind, 'figure');
+  assert.equal(input.inputs[0].blocks[ix].caption[0].text, 'Table L.2. Route A');
+  assert.equal(input.inputs[0].blocks.find(b => b.label === 'tab-L.3').notes.length, 1);
+});
+
+test('T-05 a note whose source crosses the gutter keeps its text and gets a check', () => {
+  const sample = structuredClone(raw);
+  const source = sample.pages[10].raw.find(l => l.spans.map(s => s.text).join('').includes('belongs only to Route A'));
+  source.bbox[2] = 309;
+  const converted = convert(sample, suggestExcludedPages(sample));
+  assert.equal(routeBlocks(converted).filter(b => b.table).length, 2);
+  const note = converted.blocks.find(b => b.page === 10 && b.text.includes('belongs only to Route A'));
+  assert.match(note.text, /belongs only to Route B/);
+  assert.equal(note.warning?.code, 'table-note-owner');
+  assert.equal(note.tableNoteFor, undefined);
+});
+
+test('T-05 keeps one warned crop if neither side can become a text table', () => {
+  const sample = structuredClone(raw), p = sample.pages[10];
+  const word = p.words.find(w => w.top > 580);
+  p.words.push({ ...word, x0: 300, x1: 301, top: 585, bottom: 595 },
+    { ...word, x0: 311, x1: 312, top: 585, bottom: 595 });
+  const converted = convert(sample, suggestExcludedPages(sample));
+  const regions = routeBlocks(converted);
+  assert.equal(regions.length, 1);
+  assert.equal(regions[0].sideTableFallback, true);
+  assert.equal(regions[0].warning.code, 'table-as-image');
+});
+
 test('T-10 vector formula cells warn while retaining the text table',()=>{assert.ok(result.blocks.some(b=>b.page===4&&b.table&&b.warning?.code==='table-cell-graphic'));});
 
 test('T-08 F-03 exported full width notes retain separate correction source lines',async()=>{
@@ -63,7 +145,7 @@ test('F-03 table note marker is superscript without changing ordinary paragraphs
 test('F-03 T-15 LSR local table notes share the table path and retain individual boxes and superscript labels',async()=>{
  const {authoring}=await import('../authoring.mjs');
  const notes=result.blocks.filter(b=>b.tableNote);
- assert.deepEqual(notes.map(b=>b.page+1),[4,4,5,6,7]);
+ assert.deepEqual(notes.map(b=>b.page+1),[4,4,5,6,7,11,11]);
  const output=authoring(result);
  const pair=notes.filter(n=>n.page===3);
  assert.equal(pair.length,2);

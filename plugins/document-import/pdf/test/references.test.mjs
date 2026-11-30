@@ -137,7 +137,7 @@ test("S-02 a reference counts as one position when a paragraph is split", () => 
   assert.throws(() => splitOffset(lines, 1, [{ kind: "text", text: "Limits are in " }, { kind: "reference", role: "numref", label: "other" }, { kind: "text", text: ". The next line." }]));
 });
 
-test("S-02 public sample: five references by the text rule, the pictured table stays text", async () => {
+test("S-02 T-05 public sample: existing references and the two side-by-side table labels", async () => {
   const pdf = fileURLToPath(new URL("./fixtures/LSR-1.1-standards.pdf", import.meta.url));
   const r = convert(await extract(pdf));
   assert.equal(r.stats.references.method, "text");
@@ -145,10 +145,13 @@ test("S-02 public sample: five references by the text rule, the pictured table s
   assert.deepEqual(found, ["Table 1→tab-1", "Table 3→tab-3", "Table 3→tab-3", "Figure K.1→fig-K.1", "Figure K.2→fig-K.2"]);
   const out = authoring(structuredClone(r)).authoring.inputs[0].blocks;
   const numbered = out.filter((b) => b.label && b.enumerator).map((b) => b.kind + " " + b.enumerator);
-  assert.deepEqual(numbered, ["table 1", "table 2", "table 3", "table 4", "figure K.1", "figure K.2", "table L.1"]);
-  // Table L.2 is cropped as a picture and keeps its caption words.
-  const pictured = out.filter((b) => b.enumerated === false && /^Table/.test(b.caption?.[0]?.text || ""));
-  assert.deepEqual(pictured.map(b => b.kind), ["figure"]);
+  assert.deepEqual(numbered, ["table 1", "table 2", "table 3", "table 4", "figure K.1", "figure K.2", "table L.1", "table L.2", "table L.3"]);
+
+  // The public fixture has captions for these tables and no running reference to either.
+  r.blocks.push(textBlock("new-ref", "paragraph", 10, 720, "See Table L.2 and Table L.3."));
+  findReferences({ pages: [] }, r.blocks, generic);
+  const added = authoring(r).authoring.inputs[0].blocks.find(b => b.content?.[0]?.text === "See ");
+  assert.deepEqual(added.content.filter(c => c.kind === "reference").map(c => c.label), ["tab-L.2", "tab-L.3"]);
 });
 
 test("S-02 PDF annotation spans keep their words and only label included matching headings", async () => {

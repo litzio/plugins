@@ -7,18 +7,18 @@
     "paragraph": 37,
     "section_header": 15,
     "toc_entry": 0,
-    "footnote": 10,
+    "footnote": 12,
     "list_item": 0,
     "caption": 10,
-    "table": 6,
+    "table": 8,
     "formula": 0,
     "picture": 0
   },
   "tables": {
-    "text": 6,
-    "same_grid": 6,
-    "matched_spans": 131,
-    "matched_text": 127
+    "text": 8,
+    "same_grid": 8,
+    "matched_spans": 139,
+    "matched_text": 135
   },
   "formulas": {
     "own_image": 3
