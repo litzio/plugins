@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { readDocx } from "../docx.mjs";
+import { withSourceEndnotes } from "../../shared/endnote-numbering.mjs";
 import { convert as convertWith, withImages, textOf } from "../rules.mjs";
 // The SDK's DOCUMENT_AUTHORING_LIMITS; the Host passes the real value.
 const limits = { tableRows: 500, tableColumns: 32, tableCells: 8000 };
@@ -270,6 +271,11 @@ test("Word note calls retain displayed labels and a multi-paragraph definition r
   });
   assert.equal(imported.warnings.filter(w => w.kind === "note").length, 0);
   assert.equal(imported.warnings.length, result.warnings.length);
+  const input = { status: "draft", inputs: [{ key: "word", blocks: imported.blocks }] };
+  assert.deepEqual(withSourceEndnotes(input, true), { ...input, endnoteNumbering: "label" });
+  assert.equal(withSourceEndnotes(input, false), input);
+  const withoutNotes = { status: "draft", inputs: [{ key: "word", blocks }] };
+  assert.equal(withSourceEndnotes(withoutNotes, true), withoutNotes);
   const xml = readZip(readFileSync(new URL("./fixtures/notes.docx", import.meta.url)));
   const content = defs.map(text).join(" ");
   for (const part of ["footnotes", "endnotes"]) {
@@ -288,12 +294,12 @@ test("a shared displayed label, missing definition, link call and orphan definit
   const definitions = new Map([[first.key, "First"], [duplicate.key, "Duplicate"], [inLink.key, "Link note"], ["endnote:9", "Orphan"]]
     .map(([key, text]) => [key, { type: key.split(":")[0], items: [p([{ text }])] }]));
   const imported = convert({ items, definitions, noteRefs: [first, duplicate, missing, inLink] });
-  assert.deepEqual(imported.blocks[0].content.slice(1, 3).map(n => n.label), ["1", "1-word-endnote-7"]);
+  assert.deepEqual(imported.blocks[0].content.slice(1, 3).map(n => n.label), ["1", "1-2"]);
   assert.match(text(imported.blocks[0]), /\[2\]\[†\]/u);
-  assert.deepEqual(imported.blocks.filter(b => b.kind === "footnote").map(b => b.label), ["1", "1-word-endnote-7"]);
+  assert.deepEqual(imported.blocks.filter(b => b.kind === "footnote").map(b => b.label), ["1", "1-2"]);
   assert.deepEqual(imported.blocks.filter(b => b.kind === "paragraph").slice(1).map(text), ["[†] Link note", "[미주] Orphan"]);
   assert.equal(imported.warnings.filter(w => w.kind === "note").length, 3);
-  const nodes = [{ path: [1], type: "paragraph" }, { path: [2], type: "footnote", label: "1-word-endnote-7" },
+  const nodes = [{ path: [1], type: "paragraph" }, { path: [2], type: "footnote", label: "1-2" },
     { path: [3], type: "footnote", label: "1" }];
   assert.deepEqual(blockPaths(nodes, imported.blocks.slice(0, 3)), [[1], [3], [2]]);
 });
