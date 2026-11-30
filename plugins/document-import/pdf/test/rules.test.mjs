@@ -373,11 +373,22 @@ test("post-assembly footnote pairing uses only remaining blocks of every authore
   );
 });
 
+test("source endnotes keep their labels after earlier PDF pages are excluded, where supported", async () => {
+  const { authoring } = await import("../authoring.mjs");
+  const sample = convert(raw, [1, 2]);
+  const original = authoring(structuredClone(sample), undefined, false).authoring;
+  const labeled = authoring(sample, undefined, true).authoring;
+  assert.deepEqual(labeled, { ...original, endnoteNumbering: "label" });
+  const labels = labeled.inputs[0].blocks.filter(b => b.kind === "footnote").map(b => b.label);
+  assert.deepEqual(labels, ["121", "107"]);
+});
+
 test("F-07 repeated footnote definitions preserve both texts and ambiguous calls without duplicate labels",async()=>{
   const {authoring}=await import('../authoring.mjs');
   const sample=structuredClone(result),definition=sample.blocks.find(b=>b.kind==='footnote'&&b.text.startsWith('[^17]:'));
   sample.blocks.push({...structuredClone(definition),id:'duplicate-public-note',text:'[^17]: Another public definition.'});
-  const plan=authoring(sample),output=JSON.stringify(plan.authoring);
+  const plan=authoring(sample,undefined,true),output=JSON.stringify(plan.authoring);
+  assert.equal(plan.authoring.endnoteNumbering,"label");
   assert.deepEqual(sample.stats.footnotes.duplicate_definitions,['17']);
   for(const b of sample.blocks.filter(b=>b.text.includes('[^17]')))assert.match(b.warning.reason,/각주 짝 불일치/);
   assert.ok(output.includes('[17] A page note'));

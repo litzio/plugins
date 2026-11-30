@@ -18,11 +18,11 @@ const fragments={0:[{text:'Alex Rowan',x0:0,x1:60,top:0,bottom:10},{text:'Indigo
 
 async function sample(dir, run, inspectDocument) {
   const doc=path.join(dir,'structure.md'),side=path.join(dir,'structure.pdf-source.json'),input=path.join(dir,'input.json');
-  await writeFile(input,JSON.stringify({authoring:{inputs:[{key:'sample',blocks:[
+  await writeFile(input,JSON.stringify({authoring:{endnoteNumbering:'label',inputs:[{key:'sample',blocks:[
     {kind:'paragraph',content:[t('Alex Rowan Indigo '),{kind:'strong',children:[t('Reed')]}]},
     {kind:'paragraph',content:[t('Casey Marlow'),{kind:'footnote',label:'1'},t(' Jordan Wren')]},
     {kind:'paragraph',text:'Body text that ends here.'},
-    {kind:'paragraph',content:[t('[2] A page note '),{kind:'emphasis',children:[t('text')]},t('.')]},
+    {kind:'paragraph',content:[t('[18] A page note '),{kind:'emphasis',children:[t('text')]},t('.')]},
     {kind:'admonition',variant:'note',content:[t('NOTE—A '),{kind:'strong',children:[t('remark')]},t('.')]},
     {kind:'table',label:'tab-1',enumerator:'1',caption:'Readings',rows:[['A','B'],['1','2']],notes:['First table note.']},
     {kind:'table',enumerated:false,caption:'',rows:[['A','B'],['3','4']],notes:['Second table note.']},
@@ -34,7 +34,7 @@ async function sample(dir, run, inspectDocument) {
     block('b1',1,'paragraph','paragraph',[line('Alex Rowan Indigo Reed',0,0)]),
     block('b2',2,'paragraph','paragraph',[line('Casey Marlow[^1] Jordan Wren',0,20)]),
     block('b3',3,'paragraph','paragraph',[line('Body text that ends here.',1,0)]),
-    block('b4',4,'footnote','paragraph',[line('[2] A page note text.',1,300)]),
+    block('b4',4,'footnote','paragraph',[line('[18] A page note text.',1,300)]),
     block('b5',5,'note','admonition',[line('NOTE—A remark.',1,320)]),
     block('t1',6,'table','table',[],2),{...block('n1',6,'footnote','table',[line('First table note.',2,340)]),noteIndex:0},
     block('t2',7,'table','table',[],2),{...block('n2',7,'footnote','table',[line('Second table note.',2,360)]),noteIndex:0},
@@ -91,6 +91,8 @@ test('SDK integration: L-04 F-08 P-07 T-07 T-15 table notes and other correction
     // F-08: a page note without a call becomes the endnote of the last paragraph of its page.
     const noted=await act('footnote',{ids:['b4']});
     const nodes=top(), def=nodes.find(n=>n.type==='footnote'&&n.label!=='1');
+    assert.deepEqual([def.label,def.displayNumber],['2','2']);
+    assert.match(await readFile(doc,'utf8'),/numbering:\n  endnotes: label\n/);
     assert.deepEqual(nodes[2].content.at(-1),{kind:'footnote',label:def.label});
     assert.deepEqual(def.content,[t('A page note '),{kind:'emphasis',children:[t('text')]},t('.')]);
     assert.equal(nodes.length,9);assert.equal(noted.targetId,'b3');assert.equal(noted.undoCount,1);
