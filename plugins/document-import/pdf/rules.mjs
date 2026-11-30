@@ -859,6 +859,39 @@ function convert(raw, excludedPages = [], profileName) {
     profile: selectedProfile.name,
   };
 }
+// Keep each page's grid and boxes intact for scoring and source mapping. The
+// writer uses these candidate pairs to assemble the logical table.
+export function tablePagePairs({ pages, blocks }, captions) {
+  const pairs = new Map();
+  if (!pages || pages.length < 2) return pairs;
+  const onPage = pages.map(() => []);
+  for (const b of blocks) {
+    for (const page of new Set(b.boxes?.map(q => q.page))) onPage[page].push(b);
+  }
+  const isRegion = b => b.kind === "table" || b.kind === "figure";
+  for (let page = 0; page + 1 < pages.length; page++) {
+    const left = onPage[page], right = onPage[page + 1];
+    const first = left.findLast(isRegion), next = right.find(isRegion);
+    if (!first?.grid || !next?.grid || !sameTableColumns(first, next)) continue;
+
+    const tail = left.slice(left.indexOf(first) + 1);
+    const head = right.slice(0, right.indexOf(next));
+    // In the unmarked case, require both physical edges as well as the
+    // absence of intervening body content.
+    const atEdges = first.boxes[0].bottom >= pages[page].height * 0.85 &&
+      next.boxes[0].top <= pages[page + 1].height * 0.15 &&
+      tail.every(b => b.kind === "footnote" || b.tableNoteFor === first.id) &&
+      head.every(b => b.kind === "footnote" || b === captions.get(next.id));
+    pairs.set(next.id, { previous: first, atEdges });
+  }
+  return pairs;
+}
+
+export function sameTableColumns(a, b) {
+  const left = a.grid.colEdges, right = b.grid.colEdges;
+  return left.length === right.length && left.every((x, i) => Math.abs(x - right[i]) <= 2);
+}
+
 function measure(pages, toc, all, blocks, start, body, joins, profile) {
   const headings = blocks.filter((b) => b.kind === "heading"),
     truth = toc.filter(([, t]) => profile.heading(t)),

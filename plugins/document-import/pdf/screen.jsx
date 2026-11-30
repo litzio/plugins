@@ -425,7 +425,7 @@ function Screen({
       0,
     );
     stage("문서 저장 중", "문서를 저장하지 못했습니다.");
-    const plan = authoring(r);
+    const plan = authoring(r, file.limits);
     at = performance.now();
     const request = {
       name: f.name.replace(/\.pdf$/i, ".md"),

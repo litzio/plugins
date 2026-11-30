@@ -146,9 +146,9 @@ test("S-02 public sample: five references by the text rule, the pictured table s
   const out = authoring(structuredClone(r)).authoring.inputs[0].blocks;
   const numbered = out.filter((b) => b.label && b.enumerator).map((b) => b.kind + " " + b.enumerator);
   assert.deepEqual(numbered, ["table 1", "table 2", "table 3", "table 4", "figure K.1", "figure K.2", "table L.1"]);
-  // Table L.2 is cropped as a picture and Table 3 continues: both keep their own caption words.
+  // Table L.2 is cropped as a picture and keeps its caption words.
   const pictured = out.filter((b) => b.enumerated === false && /^Table/.test(b.caption?.[0]?.text || ""));
-  assert.equal(pictured.length, 2);
+  assert.deepEqual(pictured.map(b => b.kind), ["figure"]);
 });
 
 test("S-02 PDF annotation spans keep their words and only label included matching headings", async () => {
