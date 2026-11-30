@@ -5,6 +5,7 @@ import { renderPage, cancelRender, renderFailed } from "./page-render.mjs";
 import { LABELS, kindName } from "./block-kind.mjs";
 import { blocksInRect, dragStarted } from "./marquee.mjs";
 import { POLL_MS } from "./content-edit.mjs";
+import { checkKey, checkPage, remainingChecks, reviewStep, reviewTargets, reviewThrough } from "./review-navigation.mjs";
 
 // One comparison screen for PDF and Word: source pages on the left, the converted document on the
 // right, joined by ui.LinkedDocumentView. Correcting (PDF only) comes in through `edit`.
@@ -25,8 +26,13 @@ export const COLORS = {
 const SCALE_KEY = "document-import-browse-scale";
 const excludedLabel = e => e.kind === "title" ? "문서 제목으로 쓰임" : e.kind === "removed" ? "제외 · 문서에서 뺌" : "제외 · 머리글·바닥글";
 const boxLabel = b => LABELS[b.kind] + (b.warning ? " · 확인할 곳: " + b.warning.reason : "");
+const navigation = [
+  { value: "checks", label: "확인할 곳" },
+  { value: "tables", label: "표" },
+  { value: "figures", label: "수식·그림" },
+  { value: "pages", label: "안 본 쪽" },
+];
 const helpStyle = { position: "absolute", top: "100%", right: 0, width: 300, padding: "var(--space-2)", background: "var(--id-color-surface)", border: "1px solid var(--id-color-border)", zIndex: 1 };
-
 // pdf: the pdf.js document of the source pages; pages: their sizes [{width, height}].
 // blocks: [{id, path?, kind, boxes: [{page, x0, top, x1, bottom}], warning?: {reason}, level?, edited?, documentKind?}].
 // excluded: regions drawn hatched, [{page, kind, box}] (kind "title": the document title's source).
@@ -43,7 +49,7 @@ const helpStyle = { position: "absolute", top: "100%", right: 0, width: 300, pad
 export default function Compare({
   React, ui, pdf, pages, blocks, excluded = [], excludedPages, document, revision, reloadKey,
   checks = [], legend, sourceLabel, busy = false, stale = false, guide, edit, handle, onViewState, onCheckViewed, contentEdit,
-  apply, onApplyStateChange,
+  apply, onApplyStateChange, review,
 }) {
   const { useState, useRef, useEffect, useMemo, useLayoutEffect, useCallback } = React;
   const followId = React.useId();
@@ -61,6 +67,8 @@ export default function Compare({
   const [target, setTarget] = useState(null);
   const [tip, setTip] = useState(null);
   const [checkAt, setCheckAt] = useState(-1);
+  const [navigationMode, setNavigationMode] = useState("checks");
+  const [reviewUndo, setReviewUndo] = useState(null);
   const pane = useRef(null), scrollTimer = useRef(null), scrollOwner = useRef(null), sourceAuto = useRef(null);
   const documentLayout = useRef(null), alignRequest = useRef(0), pairHeld = useRef(false);
   const content = useRef(null), drag = useRef(null), [band, setBand] = useState(null);
@@ -112,6 +120,16 @@ export default function Compare({
   const positions = useMemo(() => sourcePagePositions(pages, pageWidth, pageGap, pageGap), [pages, pageWidth, pageGap]);
   const locations = useMemo(() => sourceLocations(blocks, positions), [blocks, positions]);
   const byId = useMemo(() => new Map(blocks.map(b => [b.id, b])), [blocks]);
+  const reviewed = useMemo(() => new Set(review?.data?.pages), [review?.data]);
+  const cleared = useMemo(() => new Set(review?.data?.checks), [review?.data]);
+  const pendingChecks = useMemo(() => remainingChecks(checks, byId, reviewed, cleared), [checks, reviewed, cleared, byId]);
+  const warningByBlock = useMemo(() => {
+    const warnings = new Map();
+    for (const c of pendingChecks) if (c.blockId && !warnings.has(c.blockId)) warnings.set(c.blockId, c);
+    return warnings;
+  }, [pendingChecks]);
+  const hasReview = !!review;
+  const reviewDisabled = busy || stale || contentEdit?.held || !review?.data || review.pending;
   const overlays = useMemo(() => sourceOverlays(excluded), [excluded]);
   const selection = edit?.selection ?? (selected ? [selected.id] : []);
   const linkedSelection = stale || selected?.documentTitle ? undefined : selected?.id;
@@ -251,7 +269,56 @@ export default function Compare({
     setTarget({ id: null, path: c.path, highlight: true });
   }
   const checkText = c => c.reason + (c.path && !c.blockId ? " · 원본 위치 없음" : "");
-
+  const unreadPages = useMemo(() => reviewTargets("pages", blocks, pendingChecks, pages.length, reviewed), [pages.length, reviewed]);
+  const visiblePage = pageNo - 1;
+  const navigationTargets = useMemo(() => navigationMode === "pages" ? unreadPages
+    : reviewTargets(navigationMode, blocks, pendingChecks, pages.length, reviewed), [navigationMode, unreadPages, blocks, pendingChecks]);
+  const targetIndex = navigationMode === "checks" ? pendingChecks.indexOf(visibleCheck)
+    : navigationMode === "pages" ? unreadPages.indexOf(visiblePage) : navigationTargets.findIndex(b => b.id === selected?.id);
+  const targetPage = item => navigationMode === "pages" ? item
+    : navigationMode === "checks" ? checkPage(item, byId) ?? visiblePage : item.boxes[0].page;
+  function moveToPage(index) {
+    if (!pane.current || !positions[index]) return;
+    clearTimeout(scrollTimer.current);
+    scrollOwner.current = null;
+    setSelected(null); setFollowed(null); setCheckAt(-1);
+    edit?.onClear?.();
+    const block = blocks.find(b => b.path && b.boxes[0]?.page === index);
+    setTarget(block ? { ...block, highlight: false, request: ++alignRequest.current } : null);
+    pane.current.scrollTop = Math.max(0, positions[index].top - pageGap);
+    sourceAuto.current = pane.current.scrollTop;
+  }
+  function navigate(direction) {
+    const index = reviewStep(navigationTargets, targetIndex, direction, visiblePage, targetPage);
+    if (index < 0 || busy || stale || editing()) return;
+    const item = navigationTargets[index];
+    if (navigationMode === "checks") moveToCheck(checks.indexOf(item));
+    else if (navigationMode === "pages") moveToPage(item);
+    else { scrollOwner.current = null; setCheckAt(-1); select(item, true); }
+  }
+  async function saveReview(nextPages, nextChecks, recordUndo = true) {
+    if (reviewDisabled || editing()) return;
+    const previous = review.data;
+    if (await review.save(nextPages, nextChecks)) setReviewUndo(recordUndo ? { ...previous, revision } : null);
+  }
+  function togglePage(index) {
+    if (reviewDisabled || editing()) return;
+    const pages = new Set(reviewed);
+    if (pages.has(index)) pages.delete(index);
+    else pages.add(index);
+    void saveReview([...pages], [...cleared]);
+  }
+  function markThrough() {
+    void saveReview(reviewThrough(reviewed, visiblePage), [...cleared]);
+  }
+  function toggleCheck() {
+    if (!visibleCheck) return;
+    const key = checkKey(visibleCheck, byId);
+    const keys = new Set(cleared);
+    if (keys.has(key)) keys.delete(key);
+    else keys.add(key);
+    void review.save([...reviewed], [...keys]);
+  }
   reshow.current = () => {
     const el = pane.current, scrollTop = shown.current;
     if (!el || scrollTop == null) return;
@@ -267,7 +334,7 @@ export default function Compare({
   }
   function dragStart(e) {
     if (!edit?.onSelectMany || e.button !== 0 || e.pointerType === "touch" || busy || stale || editing() ||
-      e.target.closest(".compare-box,[data-page-render-failed]")) return;
+      e.target.closest(".compare-box,[data-page-render-failed],[data-review-page-header]")) return;
     const p = point(e.clientX, e.clientY);
     drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, cx: e.clientX, cy: e.clientY, x0: p.x, y0: p.y, add: e.shiftKey, started: false };
   }
@@ -363,8 +430,9 @@ export default function Compare({
     if (s.state === "stale-target") setSelected(null);
     onViewState?.(s);
   }, [onViewState]);
-  const items = useMemo(() => linkedItems(blocks.map(b => b.warning ? { ...b, warning: { reason: "확인할 곳: " + b.warning.reason } } : b),
-    positions, pageWidth, pageLeft + pageWidth, LABELS, COLORS), [blocks, positions, pageWidth, pageLeft]);
+  const items = useMemo(() => linkedItems(blocks.map(b => ({
+    ...b, warning: warningByBlock.has(b.id) ? { reason: "확인할 곳: " + warningByBlock.get(b.id).reason } : undefined,
+  })), positions, pageWidth, pageLeft + pageWidth, LABELS, COLORS), [blocks, positions, pageWidth, pageLeft, warningByBlock]);
   function ownComparisonScroll(event) {
     const side = pane.current?.contains(event.target) ? "source" : "document";
     ownScroll(side, event.type === "keydown" && event.key === "Enter" ? undefined : event);
@@ -373,10 +441,20 @@ export default function Compare({
   const lastPage = positions.at(-1);
   const sourcePages = (
     <div ref={measurePageGap} onPointerDown={dragStart} onPointerMove={dragMove} onPointerUp={dragEnd} onPointerCancel={dragEnd}
-      style={{ position: "relative", rowGap: "var(--space-2)", minHeight: "100%", height: lastPage ? lastPage.top + lastPage.height + pageGap : 0, background: "var(--id-color-surface-subtle)", userSelect: "none" }}>
+      style={{ position: "relative", rowGap: "calc(var(--size-control) + var(--space-2))", minHeight: "100%", height: lastPage ? lastPage.top + lastPage.height + pageGap : 0, background: "var(--id-color-surface-subtle)", userSelect: "none" }}>
       {positions.map((pos, i) => (
-        <div data-source-page={i + 1} key={i} style={{ height: pos.height, position: "absolute", top: pos.top, width: pageWidth, left: pageLeft, background: "var(--id-color-pdf-paper)", boxShadow: "0 0 0 var(--border-width) var(--id-color-border)" }}>
+        <div data-source-page={i + 1} data-reviewed={reviewed.has(i)} key={i} style={{ height: pos.height, position: "absolute", top: pos.top, width: pageWidth, left: pageLeft, background: "var(--id-color-pdf-paper)", boxShadow: "0 0 0 var(--border-width) var(--id-color-border)" }}>
           {i + 1 >= pageNo - 2 && i + 1 <= pageLast + 2 && (
+            <>
+            <div data-review-page-header className="compare-page-header">
+              <span className="type-helper">{i + 1}쪽</span>
+              {reviewed.has(i) ? <>
+                <ui.Status tone="ok" variant="plain" label="✓ 검수함" />
+                <ui.Button size="sm" variant="ghost" disabled={reviewDisabled} aria-label={`${i + 1}쪽 검수 표시 취소`}
+                  onClick={() => togglePage(i)}>취소</ui.Button>
+              </> : <ui.Button size="sm" disabled={reviewDisabled} aria-label={`${i + 1}쪽 검수함으로 표시`}
+                  title="원본 안에서 Shift+R" onClick={() => togglePage(i)}>검수함으로 표시</ui.Button>}
+            </div>
             <div style={{ position: "relative", outline: excludedPages?.has(i) ? "3px solid var(--id-color-danger)" : undefined, outlineOffset: -3 }}>
               <div style={{ opacity: excludedPages?.has(i) ? 0.4 : 1 }}>
                 <Page index={i} scale={pos.scale} />
@@ -389,8 +467,10 @@ export default function Compare({
                 </svg>
               )}
               <div style={{ position: "absolute", inset: 0, mixBlendMode: "multiply", pointerEvents: "none" }}>
-                {blocks.flatMap(b => b.boxes.filter(x => x.page === i).map((x, j) => {
-                  const menu = edit?.menu(b);
+                {blocks.flatMap(block => block.boxes.filter(x => x.page === i).map((x, j) => {
+                  const warning = warningByBlock.get(block.id);
+                  const b = { ...block, warning };
+                  const menu = edit?.menu(block);
                   const trigger = <ui.Button
                     className="compare-box"
                     data-selected={selection.includes(b.id) && b.id !== linkedSelection}
@@ -403,11 +483,11 @@ export default function Compare({
                     onBlur={() => setTip(null)}
                     onContextMenu={e => {
                       if (!menu) { e.preventDefault(); return; }
-                      if (!busy && !stale && !editing() && !selection.includes(b.id)) select(b);
+                      if (!busy && !stale && !editing() && !selection.includes(b.id)) select(block);
                     }}
                     onClick={e => {
                       ownScroll("source");
-                      if (e.shiftKey && edit) { e.stopPropagation(); select(b, false, true); }
+                      if (e.shiftKey && edit) { e.stopPropagation(); select(block, false, true); }
                     }}
                     style={{
                       pointerEvents: "auto",
@@ -459,6 +539,7 @@ export default function Compare({
                 ))}
               </div>
             </div>
+            </>
           )}
         </div>
       ))}
@@ -466,10 +547,20 @@ export default function Compare({
     </div>
   );
 
+  const checkOnReviewedPage = visibleCheck && reviewed.has(checkPage(visibleCheck, byId));
+  const checkCleared = visibleCheck && cleared.has(checkKey(visibleCheck, byId));
+  const hasPageUndo = reviewUndo && reviewUndo.generation === review?.data?.generation && reviewUndo.revision === revision;
   return <>
     <style>{`
-@container compare-tools (max-width:940px){[data-comparison-navigation]{flex-basis:100%;justify-content:flex-end}}
 .compare-pane-labels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.compare-review-tools{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);width:100%;container-type:inline-size;container-name:compare-tools}
+.compare-review-tools [data-comparison-navigation]{margin-left:auto;display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2)}
+.compare-review-tools .compare-legend{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2)}
+@container compare-tools (max-width:1280px){.compare-review-tools .compare-legend{display:none}}
+.compare-page-header>span:first-child{margin-right:auto}
+.compare-page-header{position:absolute;inset:auto 0 100%;height:var(--size-control);display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);padding-inline:var(--space-2);background:var(--id-color-surface);color:var(--id-color-text);box-shadow:inset 0 -1px var(--id-color-border)}
+[data-reviewed=true] .compare-page-header{box-shadow:inset 0 -2px var(--id-color-success)}
+[data-reviewed=true]::before{content:"";position:absolute;inset:0 100% 0 auto;width:var(--space-1);background:var(--id-color-success)}
 .compare-narrow{display:none}
 .compare-box{position:absolute!important;min-height:0!important;padding:0!important;border-radius:0!important;border:0!important;box-shadow:none!important;background:transparent!important;color:inherit!important}
 .compare-box::before{content:"";position:absolute;inset:0;background:color-mix(in srgb,var(--block-color) 12%,transparent);pointer-events:none}
@@ -493,18 +584,22 @@ export default function Compare({
     <div className="compare-narrow">
       <ui.Notice>넓은 창에서 보기</ui.Notice>
     </div>
-    <ui.Toolbar><div data-comparison-tools style={{ containerType: "inline-size", containerName: "compare-tools", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-2)", width: "100%" }}>
+    {review?.error && <ui.Notice tone="error">{review.error}</ui.Notice>}
+    <ui.Toolbar><div data-comparison-tools className="compare-review-tools">
       <div data-block-tools style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-2)", minHeight: 32 }}>
-        {edit?.tools || (!edit && selected ? <><span>1개 선택</span><span className="type-helper">{kindName(selected)}</span></> : <>
+        {edit?.tools || (!edit && selected ? <><span>1개 선택</span><span className="type-helper">{kindName(selected)}</span></> : <div className="compare-legend">
           {legend.map(k => <span key={k} className="type-helper"><span aria-hidden="true" className={"compare-key" + (k === "margin" ? " compare-excluded" : "")} style={{ "--block-color": "var(--id-color-" + COLORS[k] + ")" }} />{LABELS[k]}</span>)}
           {edit && <span className="type-helper">고침</span>}
           <span className="type-helper"><span aria-hidden="true" style={{ color: "var(--id-color-warning)", marginRight: "var(--space-1)" }}>!</span>확인할 곳</span>
-        </>)}
+        </div>)}
       </div>
-      <div data-comparison-navigation style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: "var(--space-2)", minHeight: 32, flexShrink: 0 }}>
-        {checks.length > 0 && <><span className="type-helper">확인할 곳 {checkIndex < 0 ? 0 : checkIndex + 1} / {checks.length}</span>
-          <ui.Button disabled={busy || stale || checkIndex === 0} onClick={() => moveToCheck(Math.max(0, checkIndex - 1))}>이전</ui.Button>
-          <ui.Button disabled={busy || stale || checkIndex === checks.length - 1} onClick={() => moveToCheck(checkIndex + 1)}>다음</ui.Button></>}
+      <div data-comparison-navigation>
+        <span className="type-helper" aria-live="polite">확인할 곳 {pendingChecks.length}곳 남음</span>
+        <ui.Select label="넘기기 대상" hideLabel options={navigation} value={navigationMode} onValueChange={setNavigationMode} />
+        {navigationMode !== "checks" && <span className="type-helper">{navigationTargets.length ? `${navigationTargets.length}${navigationMode === "pages" ? "쪽" : "개"}` : "대상 없음"}</span>}
+        <ui.Button disabled={busy || stale || !navigationTargets.length} onClick={() => navigate(-1)}>이전</ui.Button>
+        <ui.Button disabled={busy || stale || !navigationTargets.length} onClick={() => navigate(1)}>다음</ui.Button>
+        {visibleCheck && !checkOnReviewedPage && <ui.Button disabled={reviewDisabled} onClick={toggleCheck}>{checkCleared ? "확인할 곳으로 되돌리기" : "이상 없음"}</ui.Button>}
         <label className="compare-follow" style={{ display: "inline-flex", alignItems: "center", gap: "var(--space-2)", position: "relative" }}>
           <input type="checkbox" checked={follow} aria-labelledby={followId} aria-describedby={followId + "-help"} onChange={e => { clearTimeout(scrollTimer.current); setFollow(e.target.checked); }} />
           <span id={followId}>함께 스크롤</span>
@@ -514,11 +609,19 @@ export default function Compare({
         {edit?.extraTools}
       </div>
     </div></ui.Toolbar>
-    <div data-comparison-guide className="type-helper" style={{ height: 24, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", textAlign: !guide && checkIndex >= 0 ? "right" : undefined }}>
-      {guide ? <span role="status">{guide}</span> : checkIndex >= 0 ? <span title={checkText(checks[checkIndex])}>{checkText(checks[checkIndex])}</span> : tip?.page >= 0 && <span role="tooltip">{tip.text}</span>}
+    <div data-comparison-guide className="type-helper" style={{ height: 24, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", textAlign: !guide && !review?.notice && checkIndex >= 0 ? "right" : undefined }}>
+      {guide || review?.notice ? <span role="status">{guide || review.notice}</span> : tip?.page >= 0 ? <span role="tooltip">{tip.text}</span> : visibleCheck && <span title={checkText(visibleCheck)}>
+        {checkCleared || checkOnReviewedPage ? "처리됨 · " : ""}{checkText(visibleCheck)}
+      </span>}
     </div>
     <div className="compare-pane-labels">
-      <div className="type-item-name">원본 · {pageNo} / {pages.length}쪽</div>
+      <div className="type-item-name" style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+        <span>원본 · {pageNo} / {pages.length}쪽</span>
+        {hasReview && <ui.Button variant="ghost" title={`1~${pageNo}쪽을 검수함으로 표시`}
+          disabled={reviewDisabled || !unreadPages.some(index => index <= visiblePage)} onClick={markThrough}>여기까지 검수함</ui.Button>}
+        {hasPageUndo && <ui.Button variant="ghost" disabled={reviewDisabled}
+          onClick={() => saveReview(reviewUndo.pages, [...cleared], false)}>검수 표시 되돌리기</ui.Button>}
+      </div>
       <div className="type-item-name">변환된 문서</div>
     </div>
     <div style={{ display: "contents" }} ref={comparisonPair}
@@ -526,6 +629,13 @@ export default function Compare({
       onPointerDownCapture={ownComparisonScroll}
       onKeyDownCapture={ownComparisonScroll}
       onKeyDown={event => {
+        if (event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !event.repeat && event.code === "KeyR"
+          && pane.current?.contains(event.target) && !reviewDisabled) {
+          event.preventDefault();
+          const page = Number(event.target.closest("[data-source-page]")?.dataset.sourcePage);
+          togglePage(page ? page - 1 : visiblePage);
+          return;
+        }
         // Delete on the source pages removes what is picked, like the remove action.
         if (event.key !== "Delete" || event.defaultPrevented || !edit?.onDelete || !pane.current?.contains(event.target) || busy || stale || editing()) return;
         event.preventDefault(); edit.onDelete();

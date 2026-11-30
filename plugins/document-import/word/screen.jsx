@@ -2,6 +2,8 @@ import { WARNING_KINDS } from "./rules.mjs";
 import * as pdfjs from "pdfjs-dist/build/pdf.mjs";
 import Flow, { FlowToggle } from "../shared/flow.jsx";
 import Compare from "../shared/compare.jsx";
+import { useReview } from "../shared/review-state.jsx";
+import { remainingChecks } from "../shared/review-navigation.mjs";
 import { useContentEdit } from "../shared/content-edit.mjs";
 import { useFileHandoff } from "../shared/file-handoff.mjs";
 
@@ -9,7 +11,7 @@ const STEPS = ["구조 읽기", "그림 만들기", "문서 저장"];
 const GROUPS = WARNING_KINDS.map(([id, title]) => ({ id, title, tone: "warning" }));
 const REPLACE = {
   title: "다시 변환",
-  message: "워드 문서를 다시 변환해 지금 문서를 바꿉니다. 문서에서 고친 내용은 사라집니다. 새 문서를 저장하면 이전 문서를 지우고, 실패하면 이전 문서를 남깁니다.",
+  message: "워드 문서를 다시 변환해 지금 문서를 바꿉니다. 문서에서 고친 내용과 검수 기록은 사라집니다. 새 문서를 저장하면 이전 문서를 지우고, 실패하면 이전 문서를 남깁니다.",
   confirmLabel: "다시 변환",
 };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -52,6 +54,11 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
     const ids = new Set(blocks.map(b => b.id));
     return warnings.map((w,flowId) => ({ flowId, blockId: w.path && ids.has(key(w.path)) ? key(w.path) : null, path: w.path, reason: w.label + " · " + w.detail }));
   }, [blocks]);
+  const comparing = !!pdf && source?.state === "ready";
+  const review = useReview(React, invoke, file?.id, saved?.convertedAt, source?.source?.revision, comparing);
+  const reviewBlocks = useMemo(() => new Map(blocks.map(b => [b.id, b])), [blocks]);
+  const remaining = review.data ? remainingChecks(checks, reviewBlocks, new Set(review.data.pages), new Set(review.data.checks)).length
+    : warnings.filter((_, i) => !seen.has(i)).length;
   // Content edits in the compared document. The view saves them; the handler checks the saved file
   // and moves the places to its revision. The same check follows the file changed elsewhere.
   const content = useContentEdit(React, {
@@ -61,6 +68,7 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
     apply(outcome, r, trigger) {
       if (outcome.kind === "error") { setError(outcome.message); return; }
       if (outcome.kind === "stale") { setFollowStale(true); setFollowNote(""); return; }
+      review.afterEdit(r.reviewChange);
       setSource(old => old?.source ? { ...old, source: { ...old.source, revision: r.revision } } : old);
       if (outcome.reload) { setReloadKey(k => k + 1); compare.current?.keepPlace(); }
       setFollowNote(trigger === "save" ? "저장됨" : "밖에서 고친 내용을 반영함");
@@ -227,8 +235,7 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
     );
   }
 
-  const flow = {kind:"word", documentOnly:!saved, source:source?.state === "ready" && !pdf ? "preparing" : source?.state, viewed:seen.size > 0, remaining:warnings.filter((_,i)=>!seen.has(i)).length};
-  const comparing = !!pdf && source?.state === "ready";
+  const flow = {kind:"word", documentOnly:!saved, source:source?.state === "ready" && !pdf ? "preparing" : source?.state, viewed:seen.size > 0 || (review.data?.pages.length ?? 0) > 0, remaining, progressInToolbar:comparing};
   const items = warnings.map((w, i) => ({ id: String(i), label: w.label, details: [w.detail], group: w.kind }));
   const notice = !saved ? "확인할 곳 목록이 없습니다. 다시 변환하면 목록을 만듭니다."
     : saved.sourceMissing ? "원본 워드 문서가 없습니다. 저장된 문서와 확인할 곳만 볼 수 있습니다."
@@ -238,7 +245,7 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
   return (
     <ui.ScreenLayout fillHeight back={{ label: "변환한 문서", onBack: home, disabled: busy }} details={file.name} description={description}
       status={<span style={{ display: "inline-flex", gap: "var(--space-2)", alignItems: "center" }}>
-        <ui.Status tone={saved ? (warnings.length ? "warning" : "ok") : "neutral"} label={saved ? "변환 완료 · 확인할 곳 " + warnings.length : "확인할 곳 목록 없음"} />
+        <ui.Status tone={review.data ? "neutral" : saved ? (warnings.length ? "warning" : "ok") : "neutral"} label={review.data ? `검수 ${review.data.pages.length} / ${review.data.total}쪽` : saved ? "변환 완료 · 확인할 곳 " + warnings.length : "확인할 곳 목록 없음"} />
         {comparing && (content.status ? <ui.Status tone={content.status.tone} label={content.status.label} /> : followNote && <ui.Status tone="ok" label={followNote} />)}
       </span>}
       actions={<>
@@ -258,6 +265,7 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
       {error && <ui.Notice tone="error">{error}</ui.Notice>}
       {notice && <ui.Notice tone="warning">{notice}</ui.Notice>}
       {comparing ? <Compare onCheckViewed={markSeen} React={React} ui={ui} pdf={pdf} pages={source.source.pages} blocks={blocks}
+        review={review}
         excluded={source.source.excluded} document={file.document} revision={source.source.revision} reloadKey={reloadKey}
         handle={compare} contentEdit={content} stale={followStale}
         checks={checks} legend={blocks.some(b => b.kind === "note") ? NOTE_LEGEND : LEGEND} sourceLabel="원본 쪽" onViewState={compareState} /> : <>

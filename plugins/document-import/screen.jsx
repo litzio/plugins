@@ -147,8 +147,8 @@ export default function Screen(props) {
       details: [
         pdf ? "PDF" : "워드",
         recentDate(row.convertedAt, now),
-        pdf ? `${row.pages}쪽` : null,
-        pdf ? (review !== "검토 완료" && row.warnings > 0 ? `확인할 곳 ${row.warnings}` : null) : `확인할 곳 ${row.warnings}`,
+        row.reviewProgress ? `검수 ${row.reviewProgress}` : pdf ? `${row.pages}쪽` : null,
+        row.reviewProgress ? null : pdf ? (review !== "검토 완료" && row.warnings > 0 ? `확인할 곳 ${row.warnings}` : null) : `확인할 곳 ${row.warnings}`,
         row.state || null,
       ],
     };

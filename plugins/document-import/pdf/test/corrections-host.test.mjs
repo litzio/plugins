@@ -6,6 +6,7 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {boxesFor} from '../corrections.mjs';
+import {reviewProgress} from '../../shared/review-progress.mjs';
 const args=process.env.PDF_IMPORT_TEST_CLI_ARGS;
 test('SDK integration: corrections, repeated undo, saved-only reopening and revision refusal', {skip:!args},async()=>{
   const {inspectDocument,applyCorrections}=await import('../document-io.mjs');
@@ -21,8 +22,8 @@ test('SDK integration: corrections, repeated undo, saved-only reopening and revi
     await run(['create',doc,'--input',input,'--format','json']);
     const initial=await readFile(doc,'utf8'), snapshot=inspectDocument(doc);
     const texts=[['First line.','Next line.'],['Second paragraph.'],['Final paragraph.']];
-    const mapping={convertedAt:"2026-11-23T00:00:00.123Z",snapshotNodes:snapshot.nodes,revision:snapshot.revision,excluded:[],blocks:texts.map((text,i)=>{
-      const lines=text.map((text,j)=>({page:0,text,box:{page:0,x0:0,x1:100,top:i*50+j*12,bottom:i*50+j*12+10}}));
+    const mapping={pages:[{},{},{}],convertedAt:"2026-11-23T00:00:00.123Z",snapshotNodes:snapshot.nodes,revision:snapshot.revision,excluded:[],blocks:texts.map((text,i)=>{
+      const lines=text.map((text,j)=>({page:i,text,box:{page:i,x0:0,x1:100,top:i*50+j*12,bottom:i*50+j*12+10}}));
       return {id:'b'+i,path:[i+1],kind:'paragraph',documentKind:'paragraph',lines,boxes:boxesFor(lines)};
     })};
     await writeFile(side,JSON.stringify(mapping));
@@ -36,7 +37,14 @@ test('SDK integration: corrections, repeated undo, saved-only reopening and revi
       assert.equal(m.convertedAt,mapping.convertedAt);
       return r;
     };
-    await act('merge',{ids:['b0','b1']});await act('undo');assert.equal(await readFile(doc,'utf8'),initial);
+    // V-07: both starting pages lose their review marks. Undo edits the document again.
+    const progress=await reviewProgress(side);
+    await reviewProgress(side,{token:progress.token,revision:m.revision,pages:[0,1,2],checks:[]});
+    const merged=await act('merge',{ids:['b0','b1']});
+    assert.deepEqual(merged.reviewChange.removedPages,[0,1]);
+    assert.deepEqual((await reviewProgress(side)).pages,[2]);
+    await act('undo');assert.equal(await readFile(doc,'utf8'),initial);
+    assert.deepEqual((await reviewProgress(side)).pages,[2]);
     await act('merge',{ids:['b0','b1']});
     const historyLength=m.history.length, blocks=structuredClone(m.blocks);
     const approved=await act('status',{status:'approved'});

@@ -8,6 +8,8 @@ import { readDocument, writeDocument, FileChangedError } from '@litzio/plugin-sd
 import { inspectDocument, applyCorrections, fileRevision, documentRevision, snapshotOf } from './document-io.mjs';
 import { listPlan, tablePlan, unlistPlan, joinPlan, relabel, footnotePlan, tableRows, tableShapes, tableFits } from './structure.mjs';
 import { changedRange, editedBlocks, keepHistory, savedNodes } from '../shared/follow.mjs';
+import { invalidateReview, pagesForPaths } from '../shared/review-progress.mjs';
+import { startingPage } from '../shared/review-navigation.mjs';
 const STALE = '문서가 바뀌어 대응을 표시할 수 없음';
 const topNodes = snapshotNodes;
 const listOf = (n, items = n.items) => ({ordered:n.ordered,...(n.checklist?{checklist:true}:{}),...(n.ordered?{start:n.start,style:n.style,delimiter:n.delimiter}:{}),items});
@@ -126,11 +128,12 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
         }
         return {mapping:{...next,tables:tableShapes(result.snapshot.nodes)},status:result.snapshot.status,undoCount:stack.length};
       }
-      let next, ops, inverse, targetId, irreversible = false, brokenLinks = 0, forward, endnote;
+      let next, ops, inverse, targetId, irreversible = false, brokenLinks = 0, forward, endnote, reviewPages;
       const undo = action === 'undo', prior = stack.at(-1);
       if (undo) {
         if (!prior || prior.revision !== current.revision) throw Error('되돌릴 동작이 없습니다.');
         ops = prior.inverse; inverse = prior.forward;
+        reviewPages = prior.reviewPages ?? [];
         targetId = prior.targetId;
         next = restoreMapping(prior.before,before,targetId,time);
       } else {
@@ -142,6 +145,7 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
         const joiningTables = action === 'merge' && nodes.every(n=>n.type==='table');
         if (joiningTables)
           ids = [...ids, ...before.blocks.filter(x=>x.noteIndex !== undefined && selectedPaths.includes(x.path[0]) && !ids.includes(x.id)).map(x=>x.id)];
+        reviewPages = before.blocks.filter(block => ids.includes(block.id)).map(startingPage);
         if (action !== 'table-note-to-body' && before.blocks.some(x => selectedPaths.includes(x.path[0]) && !ids.includes(x.id)))
           throw Error('같은 문서 블록에 속한 원본 상자를 모두 골라 주세요.');
         const neighbours = type => nodes.length === selected.length && nodes.every((n,i)=>n.type === type && n.path[0] === at+i);
@@ -345,13 +349,20 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
       memory = invalid ? null : {doc,snapshot};
       try { await persist(side,next); }
       catch { memory = null; return {stale:true,written:receipt.revision,message:'문서는 고쳤지만 대응 자료를 기록하지 못했습니다. 문서를 다시 열어 주세요.'}; }
+      if (!undo) {
+        const kept = new Set(next.blocks.map(block => block.id));
+        const original = new Set(before.blocks.map(block => block.id));
+        reviewPages.push(...before.blocks.filter(block => !kept.has(block.id)).map(startingPage));
+        reviewPages.push(...next.blocks.filter(block => !original.has(block.id)).map(startingPage));
+      }
+      const reviewChange = written ? await invalidateReview(side, next, reviewPages) : undefined;
       if (undo) {stack.pop(); if(stack.length) stack.at(-1).revision = receipt.revision;}
       else if (irreversible || (endnote && !inverse.length)) stack.length = 0;
       else stack.push({before,forward:ops,inverse,revision:receipt.revision,targetId:before.blocks.find(b=>ids.includes(b.id))?.id,
-        range:changedRange(current.nodes,snapshot.nodes)});
+        range:changedRange(current.nodes,snapshot.nodes),reviewPages});
       histories.set(key,stack);
       timings.totalMs = performance.now()-t;
-      return {mapping:{...next,tables:tableShapes(snapshot.nodes)},targetId,undoCount:stack.length,timings,brokenLinks,
+      return {mapping:{...next,tables:tableShapes(snapshot.nodes)},targetId,undoCount:stack.length,timings,brokenLinks,reviewChange,
         message:invalid?'저장 뒤 대응이 문서와 달라 대응 표시를 멈췄습니다. 되돌리기는 사용할 수 있습니다.':''};
     } finally {locks.delete(doc);}
   };
@@ -404,6 +415,10 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
       started = performance.now();
       const next = {...before,revision:snapshot.revision,snapshotNodes:snapshotNodes(snapshot)};
       await persist(side,next);
+      const edited = nodes && saved?.blocks?.length ? saved.blocks.map(block => block.path[0])
+        : old ? editedBlocks(old.nodes, snapshot.nodes)
+        : editedBlocks(before.snapshotNodes ?? next.snapshotNodes, next.snapshotNodes);
+      const reviewChange = await invalidateReview(side, next, pagesForPaths(before.blocks, edited));
       timings.writeMs = performance.now()-started;
       memory = {doc,snapshot};
       started = performance.now();
@@ -416,7 +431,7 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
       timings.historyMs = performance.now()-started;
       timings.totalMs = performance.now()-t;
       return {revision:snapshot.revision,status:snapshot.status,mapping:{...next,tables:tableShapes(snapshot.nodes)},
-        undoCount:histories.get(doc+':'+historyId)?.length ?? 0,timings};
+        undoCount:histories.get(doc+':'+historyId)?.length ?? 0,timings,reviewChange};
     } finally {locks.delete(doc);}
   };
   // Another document opened, or the screen closed: what was remembered goes.

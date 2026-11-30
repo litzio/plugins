@@ -27,7 +27,7 @@ export const edges = [
   ["compare","approved","M359 184 V193 H66 V184"], ["compare","checks"], ["checks","approved"], ["checks","assistant","M213 184 V199"],
 ];
 const phases = {"구조 분석":"analysis","이전 문서 정리":"analysis","그림 만들기":"images","문서 저장":"save","원본 연결":"link","구조 읽기":"structure"};
-export function flowState({kind, profile, phase, failed, source, remaining = 0, viewed = false, approved, documentOnly} = {}) {
+export function flowState({kind, profile, phase, failed, source, remaining = 0, viewed = false, approved, documentOnly, progressInToolbar} = {}) {
   if (!kind) return {path: [], current: null};
   const pdf = kind === "pdf";
   const family = ["generic","ieee","sheet"].includes(profile) ? profile : null;
@@ -44,7 +44,7 @@ export function flowState({kind, profile, phase, failed, source, remaining = 0, 
   if (viewed || current === "checks") path.push("checks");
   if (current === "approved") path.push(current);
   const at = path.indexOf(current);
-  const label = phase || nodes[current][2] + (current === "checks" ? " " + remaining : "");
-  return {path: phase ? path.slice(0, at + 1) : path, current, label, remaining,
+  const label = phase || nodes[current][2] + (current === "checks" && !progressInToolbar ? " " + remaining : "");
+  return {path: phase ? path.slice(0, at + 1) : path, current, label, remaining: progressInToolbar ? 0 : remaining,
     failure: failed ? current : source === "failed" ? "source" : null};
 }

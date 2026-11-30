@@ -1,6 +1,7 @@
 import { activate as activatePdf } from "./pdf/host.mjs";
 import { activate as activateWord } from "./word/host.mjs";
 import { mergeRecentRows } from "./shared/recent.mjs";
+import { reviewProgress } from "./shared/review-progress.mjs";
 
 export function activate(context) {
   const pdf = activatePdf(context);
@@ -17,6 +18,7 @@ export function activate(context) {
       "pdf-correctionResult": input => pdf.operations.correctionResult(input),
       "pdf-forget": input => pdf.operations.forget(input),
       "pdf-follow": input => pdf.operations.follow(input),
+      "pdf-review-progress": input => pdf.operations["review-progress"](input),
       "word-load": input => word.operations.load(input),
       "word-convert": input => word.operations.convert(input),
       "word-progress": input => word.operations.progress(input),
@@ -27,13 +29,18 @@ export function activate(context) {
       "word-source": input => word.operations.source(input),
       "word-sourcePdf": input => word.operations.sourcePdf(input),
       "word-follow": input => word.operations.follow(input),
+      "word-review-progress": input => word.operations["review-progress"](input),
       async recent({ folders = [] }) {
         const [pdfList, wordList] = await Promise.allSettled([
           pdf.operations.recent({ folders }),
           word.operations.recent({ folders }),
         ]);
+        const rows = mergeRecentRows(pdfList.value?.rows ?? [], wordList.value?.rows ?? []);
         return {
-          rows: mergeRecentRows(pdfList.value?.rows ?? [], wordList.value?.rows ?? []),
+          rows: await Promise.all(rows.map(async row => {
+            const progress = await reviewProgress(row.id).catch(() => null);
+            return progress?.total ? { ...row, reviewProgress: `${progress.pages.length} / ${progress.total}쪽` } : row;
+          })),
           folders: pdfList.value?.folders ?? wordList.value?.folders ?? folders,
           incomplete: pdfList.status === "rejected" || wordList.status === "rejected",
         };
