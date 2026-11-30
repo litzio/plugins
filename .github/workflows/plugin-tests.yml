@@ -55,6 +55,9 @@ jobs:
       - name: Install Litzio dependencies
         working-directory: litzio
         run: pnpm install --frozen-lockfile
+      - name: Install document import dependencies
+        working-directory: plugins/document-import
+        run: npm ci
       - name: Run all SDK integration tests
         working-directory: plugins/document-import
         shell: bash
