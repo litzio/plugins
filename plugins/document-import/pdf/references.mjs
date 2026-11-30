@@ -117,11 +117,23 @@ function pickOccurrence(b, candidates, link) {
 
 // Match complete PDF text items under the annotation to their offsets in one source line.
 // Partially covered items and ambiguous line reconstructions stay plain text.
-function coveredWords(link, words) {
+function coveredWords(link, words, number, profile) {
   const q = link.box;
-  const hits = words.filter(w => w.top < q.bottom && w.bottom > q.top &&
+  let hits = words.filter(w => w.top < q.bottom && w.bottom > q.top &&
     w.x0 < q.x1 - 1 && w.x1 > q.x0 + 1);
-  if (!hits.length || hits.some(w => w.x0 < q.x0 - 2 || w.x1 > q.x1 + 3)) return null;
+  const partial = w => w.x0 < q.x0 - 2 || w.x1 > q.x1 + 3;
+  if (hits.some(partial)) {
+    // Annotation padding can clip the edge of the neighboring text item.
+    // Only accept the reduced range when it still names the numbered destination.
+    hits = hits.filter(w => {
+      if (!partial(w)) return true;
+      const overlap = Math.min(q.x1, w.x1) - Math.max(q.x0, w.x0);
+      const center = (w.x0 + w.x1) / 2;
+      return overlap > 3 || (center >= q.x0 && center <= q.x1);
+    });
+    if (!number || profile.linkedNumber(hits.map(w => w.text).join(" ").trim()) !== number) return null;
+  }
+  if (!hits.length || hits.some(partial)) return null;
   return hits.sort((a,b)=>a.x0-b.x0);
 }
 
@@ -210,7 +222,8 @@ export function findReferences(raw, blocks, profile) {
       if (heading) {
         if (!source || /\.{3,}\s*\d+\s*$/.test(source.text)) { sections.unsupportedSource++; continue; }
         const words = raw.pages[link.page].words || [];
-        const hits = coveredWords(link,words);
+        const number = profile.sectionNumber(target.text);
+        const hits = coveredWords(link, words, number, profile);
         const cell = source.table && gridCell(source,cx,cy);
         if (source.table && (!cell || cell.graphic || !source.table.tokenRows.some(row=>row.some(cells=>cells.includes(cell))))) {
           sections.unsupportedSource++; continue;
@@ -226,7 +239,7 @@ export function findReferences(raw, blocks, profile) {
           sections.uncertainRange++; continue;
         }
         const text = owner.text.slice(range.at,range.at+range.length);
-        const number = profile.sectionNumber(target.text), shown = profile.linkedNumber(text);
+        const shown = profile.linkedNumber(text);
         if (referenceMatches(text, profile).length || (number && shown && number !== shown)) { sections.mismatch++; continue; }
         if (!target.sectionLabel) {
           const base = (/^[A-Z]/.test(number || "") ? "annex-" : "sec-") +

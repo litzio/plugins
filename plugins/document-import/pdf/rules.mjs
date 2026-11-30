@@ -715,7 +715,6 @@ function convert(raw, excludedPages = [], profileName) {
     if(rec.headerRows>1) reasons.push(`머리글 ${rec.headerRows}줄 합침`);
     if(rec.repeated) reasons.push(`값 반복 ${rec.repeated}칸`);
     if(rec.sections) reasons.push(`구역 제목 ${rec.sections}행`);
-    if(rec.exportedRows) reasons.push(`주석 ${rec.exportedRows}행 분리`);
     if(reasons.length) b.warning={code:"table-unmerged",reason:"병합 칸을 풀어 적음: "+reasons.join(", ")};
     const suspicious=grid.cells.filter(c=>c.graphic);
     if(suspicious.length) b.warning={code:"table-cell-graphic",reason:"글자가 아닌 내용 의심: "+suspicious.map(c=>`${c.r0+1}행 ${c.c0+1}열`).join(", ")+(b.warning?" · "+b.warning.reason:"")};
