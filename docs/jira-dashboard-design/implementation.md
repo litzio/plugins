@@ -4,17 +4,9 @@
 
 [설치 및 사용자 가이드](../../plugins/jira-dashboard/README.md) · [승인된 A안과 비교 시안](README.md) · [API 조사와 사전 호출 예산](technical-review.md)
 
-| 실제 리치오 화면 | 파일 |
+| 주요 인터랙션 | 시연 |
 | --- | --- |
-| A안 대시보드, 데모 | [Overview](implementation/overview.png) |
-| 리치오의 어두운 테마 | [Dark Overview](implementation/overview-dark.png) |
-| 기한 초과 KPI에서 이동 | [Issues](implementation/overdue.png) |
-| 동명이인 자동완성 | [Picker](implementation/user-picker.png) |
-| 필터를 공유하는 상태 보드 | [Board](implementation/board.png) |
-| 이슈 상세 패널 | [Details](implementation/issue-detail.png) |
-| 공식 플러그인 설정 | [Settings](implementation/settings.png) |
-| 별도 Jira 합성 HTTP 서버에 연결한 화면 | [Connected Overview](implementation/live-fixture.png) |
-| 주요 인터랙션 소개 | [GIF](implementation/jira-dashboard-flow.gif) |
+| 대시보드 사용 흐름 | [GIF](implementation/jira-dashboard-flow.gif) |
 
 이미지는 격리한 리치오 브라우저의 플러그인 화면을 캡처했다. 프로젝트와 사용자, 연결 대상은 합성 자료다.
 
