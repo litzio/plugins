@@ -5,7 +5,7 @@ import { reviewProgress } from "./shared/review-progress.mjs";
 
 export function activate(context) {
   const pdf = activatePdf(context);
-  const word = activateWord();
+  const word = activateWord(context);
   return {
     status: () => pdf.status(),
     operations: {
@@ -28,6 +28,7 @@ export function activate(context) {
       "word-mapping": input => word.operations.mapping(input),
       "word-source": input => word.operations.source(input),
       "word-sourcePdf": input => word.operations.sourcePdf(input),
+      "word-correct": input => word.operations.correct(input),
       "word-follow": input => word.operations.follow(input),
       "word-review-progress": input => word.operations["review-progress"](input),
       async recent({ folders = [] }) {

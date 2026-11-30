@@ -122,6 +122,7 @@ test('T-07 joining keeps the first header, drops a repeated one and reports capt
 test('F-08 the page note without a call goes to the last paragraph of its page, without its mark', () => {
   const note = lsr.find(b => b.kind === 'footnote' && b.boxes[0].page === 3);
   const plan = footnotePlan([note], lsr, lsrNodes);
+  assert.equal(plan.sourceLabel, '18');
   assert.equal(plan.target.lines[0].text, 'The observation matrix is retained with its notes.');
   assert.deepEqual(plan.content, [t('The page note belongs to this page, not to a table column or a numerical range.')]);
   // Chosen together, the first chosen paragraph gets the note.

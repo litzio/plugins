@@ -1,18 +1,21 @@
 import { updateDocumentStatus, DOCUMENT_AUTHORING_LIMITS, documentViewChange } from '@litzio/plugin-sdk';
+import * as sdk from '@litzio/plugin-sdk';
 import { koreanTime } from "../shared/time.mjs";
 import { readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { detachedTarget, assertMapping, previewCorrection, restoreMapping, splitOffset, splitContent, inlineLength, snapshotNodes, references, titleText, tableNotePlan } from './corrections.mjs';
 import { readDocument, writeDocument, FileChangedError } from '@litzio/plugin-sdk/node';
-import { inspectDocument, applyCorrections, fileRevision, documentRevision, snapshotOf } from './document-io.mjs';
+import { inspectDocument, applyCorrections, fileRevision, documentRevision, snapshotOf, documentNodes } from './document-io.mjs';
 import { listPlan, tablePlan, unlistPlan, joinPlan, relabel, footnotePlan, tableRows, tableShapes, tableFits } from './structure.mjs';
 import { changedRange, editedBlocks, keepHistory, savedNodes } from '../shared/follow.mjs';
 import { invalidateReview, pagesForPaths } from '../shared/review-progress.mjs';
 import { startingPage } from '../shared/review-navigation.mjs';
+import { supportsFootnoteEdits } from '../shared/endnote-numbering.mjs';
 const STALE = '문서가 바뀌어 대응을 표시할 수 없음';
 const topNodes = snapshotNodes;
-const listOf = (n, items = n.items) => ({ordered:n.ordered,...(n.checklist?{checklist:true}:{}),...(n.ordered?{start:n.start,style:n.style,delimiter:n.delimiter}:{}),items});
+const listOf = (n, items = n.items) => ({ordered:n.ordered,...(n.checklist?{checklist:true}:{}),
+  ...(n.loose?{loose:true}:{}),...(n.ordered?{start:n.start,style:n.style,delimiter:n.delimiter}:{}),items});
 const insert = (n, at) => n.type === 'paragraph'
   ? {command:'insert-block',at,content:n.content}
   : n.type === 'heading' ? {command:'insert-heading',at,level:n.level,content:n.content}
@@ -28,9 +31,20 @@ const tableOps = (t, cells, at) => [{command:'insert-table',at,cells},
   ...insertNotes(String(at),0,t.notes || [])];
 const contentUpdate = (n, content) => ({command:{paragraph:'update-paragraph',heading:'update-heading-content',admonition:'update-admonition-content'}[n.type],path:String(n.path[0]),content});
 const cellsOf = (nodes, p) => tableRows(nodes, p).map(r => r.map(c => c?.content || []));
-// Operations missing from the SDK use one official, revision-checked CLI batch.
-const CLI_ONLY = ['insert-target','insert-footnote','remove-footnote'];
-const needsCli = ops => ops.some(op => CLI_ONLY.includes(op.command));
+const footnoteDefinitions = nodes => nodes.filter(node => node.type === 'footnote');
+const footnoteInverse = (definition, endnote) => [
+  {command:'remove-footnote',path:String(definition.path[0])},
+  insert(endnote.node,endnote.at),
+  ...(endnote.setLabelMode ? [{command:'update-endnote-numbering',mode:'automatic'}] : []),
+];
+// The SDK puts a definition in with a call. Stage those calls in one temporary paragraph
+// before restoring the original blocks, whose calls may sit in lists or other containers.
+function restoreFootnotes(definitions, blocks) {
+  return [{command:'insert-block',at:1,content:[{kind:'text',text:'x'}]},
+    ...definitions.map((note,i)=>({command:'insert-footnote',path:'1',offset:i+1,label:note.label,content:note.content})),
+    ...blocks.map(op=>({...op,at:op.at+1})),
+    {command:'remove-block',at:1}];
+}
 function applyWithCli(cli, doc, ops, revision) {
   return new Promise((resolve, reject) => {
     const child = execFile(cli.bin, [...cli.args, 'apply-batch', doc, '--operations', '-', '--if-revision', revision, '--format', 'json'],
@@ -87,17 +101,29 @@ function equationCorrection(snapshot, drawing, captionBoxes, figure, latex, sour
   return {ops,inverse,plan};
 }
 // write: the official revision-checked write; tests replace it to leave other content behind.
-export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT_AUTHORING_LIMITS} = {}) {
+export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT_AUTHORING_LIMITS,
+  footnoteEdits = supportsFootnoteEdits(sdk), sideSuffix = '.pdf-source.json',
+  readMapping = async side => JSON.parse(await readFile(side,'utf8')), persistMapping} = {}) {
+  const needsCli = ops => ops.some(op => op.command === 'insert-target' ||
+    (!footnoteEdits && ['insert-footnote','remove-footnote'].includes(op.command)));
   const histories = new Map(), locks = new Set();
   // The document as this handler last read or wrote it, for one document at a time. It stands in
   // for reading the file again only while the file on disk still has exactly that revision. After
   // a save of the view it holds the nodes only (document null), and a correction reads the file.
   let memory = null, refused = null;
-  const persist = async (side, m) => {
+  const persist = persistMapping ?? (async (side, m) => {
     const tmp = side + '.pending';
     try {await writeFile(tmp,JSON.stringify(m));await rename(tmp,side);}
     finally {await rm(tmp,{force:true});}
-  };
+  });
+  function followHistory(doc, revision, nextRevision, edited) {
+    for (const [key,stack] of histories) {
+      if (!key.startsWith(doc+':') || !stack.length) continue;
+      const kept = edited ? keepHistory(stack,edited) : [];
+      if (kept.at(-1)?.revision === revision) kept.at(-1).revision = nextRevision;
+      histories.set(key,kept);
+    }
+  }
   function read(doc, timings) {
     const started = performance.now();
     if (memory?.doc === doc && memory.snapshot.document && fileRevision(doc) === memory.snapshot.revision) {
@@ -135,9 +161,9 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
     locks.add(doc);
     const t = performance.now(), timings = {};
     try {
-      const side = doc.replace(/\.md$/,'.pdf-source.json');
-      const before = JSON.parse(await readFile(side,'utf8'));
+      const side = doc.replace(/\.md$/,sideSuffix);
       const current = read(doc, timings);
+      const before = await readMapping(side,current);
       if (revision !== before.revision || current.revision !== before.revision)
         return {stale:true,message:'문서가 바뀌어 대응을 표시할 수 없음'};
       if(action!=='undo') assertMapping(before,current);
@@ -157,7 +183,7 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
         }
         return {mapping:{...next,tables:tableShapes(result.snapshot.nodes)},status:result.snapshot.status,undoCount:stack.length};
       }
-      let next, ops, inverse, targetId, irreversible = false, brokenLinks = 0, forward, endnote, reviewPages;
+      let next, ops, inverse, targetId, irreversible = false, brokenLinks = 0, forward, endnote, endnoteNotice, reviewPages;
       const undo = action === 'undo', prior = stack.at(-1);
       if (undo) {
         if (!prior || prior.revision !== current.revision) throw Error('되돌릴 동작이 없습니다.');
@@ -261,10 +287,15 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
           const note = footnotePlan(selected,before.blocks,topNodes(current));
           if (note.reason) throw Error(note.reason);
           const noteAt = note.note.path[0];
+          const labels = new Set(footnoteDefinitions(current.nodes).map(n=>n.label));
+          const label = footnoteEdits && !labels.has(note.sourceLabel) ? note.sourceLabel : undefined;
+          const setLabelMode = !!label && !labels.size && current.endnoteNumbering !== 'label';
           ops = [{command:'remove-block',at:noteAt},{command:'insert-footnote',path:String(note.host.path[0]),
-            offset:note.host.content.reduce((sum,c)=>sum+inlineLength(c),0),content:note.content}];
+            offset:note.host.content.reduce((sum,c)=>sum+inlineLength(c),0),content:note.content,
+            ...(label ? {label} : {})}];
+          if (setLabelMode) ops.unshift({command:'update-endnote-numbering',mode:'label'});
           endnote = {at:noteAt,node:topNodes(current).find(n=>n.path[0]===noteAt),
-            labels:new Set(current.nodes.filter(n=>n.type==='footnote').map(n=>n.label)),target:note.target.id};
+            labels,target:note.target.id,sourceLabel:note.sourceLabel,setLabelMode};
         } else if (action === 'split') {
           if (nodes.length !== 1 || first.type !== 'paragraph') throw Error('문단 하나를 골라야 합니다.');
           const offset = splitOffset(b.lines,line,first.content);
@@ -299,7 +330,7 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
         } else if (action === 'remove') {
           if (nodes.length !== selectedPaths.length || nodes.some(n => !['paragraph','heading','list','admonition'].includes(n.type)))
             throw Error('본문·제목·목록·참고 블록만 뺄 수 있습니다.');
-          irreversible = nodes.some(n => references(n).length > 0);
+          irreversible = !footnoteEdits && nodes.some(n => references(n).length > 0);
           if (irreversible && !confirmed) return {requiresConfirm:true};
           // Blocks and the link targets of removed headings go from the last, and come back from the first.
           const all = topNodes(current), targets = nodes.map(n => detachedTarget(all,n,action)).filter(Boolean);
@@ -310,6 +341,16 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
           inverse = gone.map(n => n.type === 'target' ? {command:'insert-target',at:n.path[0],label:n.label} : insert(n,n.path[0]));
           const removed = new Set(gone.map(n => n.path[0]));
           brokenLinks = targets.reduce((sum,target) => sum + linksTo(current,target.label,n => !removed.has(n.path[0])),0);
+          if (footnoteEdits && nodes.some(n=>references(n).length)) {
+            const labels = new Set(nodes.flatMap(references));
+            const remaining = new Set(current.nodes.filter(n=>!removed.has(n.path[0])).flatMap(references));
+            const orphans = footnoteDefinitions(current.nodes).filter(n=>labels.has(n.label) && !remaining.has(n.label));
+            if (orphans.length) {
+              // Delete orphan definitions after their blocks, so no nested calls are edited.
+              ops.push(...orphans.map(n=>({command:'remove-footnote',path:String(n.path[0]-gone.length)})).reverse());
+              inverse = restoreFootnotes(orphans,inverse);
+            }
+          }
           newCount = 0;
         } else if (action === 'title') {
           if (nodes.length !== 1 || !['paragraph','heading'].includes(first.type)) throw Error('본문이나 제목 하나를 골라야 합니다.');
@@ -349,6 +390,11 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
           written = snapshot.revision === receipt.revision;
         } else {
           const document = forward || applyCorrections(current.document,ops);
+          if (endnote) {
+            const definition = footnoteDefinitions(documentNodes(document)).find(n=>!endnote.labels.has(n.label));
+            if (!definition || documentRevision(applyCorrections(document,footnoteInverse(definition,endnote))) !== current.revision)
+              throw Error('미주를 만들거나 원래 문단으로 되돌릴 수 없습니다.');
+          }
           timings.coreMs ??= performance.now()-started;
           // The screen shows the change before the write; the write waits until it is handed over.
           if (shown) {
@@ -370,18 +416,41 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
       }
       if (endnote) {
         // The endnote definition goes where Core puts it; the note's source boxes follow it there.
-        const definition = snapshot.nodes.find(n => n.type === 'footnote' && !endnote.labels.has(n.label));
+        const definitions = footnoteDefinitions(snapshot.nodes);
+        const definition = definitions.find(n => !endnote.labels.has(n.label));
         const edited = {action,at:time,who:'user'}, d = definition?.path[0] ?? Infinity;
         next = structuredClone(before);
+        next.snapshotNodes = topNodes(snapshot);
         for (const x of next.blocks) {
-          if (x.path[0] === endnote.at) Object.assign(x,{path:[d],kind:'footnote',documentKind:'footnote',edited});
+          if (x.path[0] === endnote.at) {
+            Object.assign(x,{path:[d],kind:'footnote',documentKind:'footnote',edited});
+            if (x.warning?.code === 'footnote-pair') delete x.warning;
+          }
           else { let p = x.path[0] > endnote.at ? x.path[0]-1 : x.path[0]; if (p >= d) p++; x.path = [p]; }
         }
         next.blocks.sort((a,c)=>a.path[0]-c.path[0]);
         next.history = [...(before.history || []),edited];
-        inverse = definition ? [{command:'remove-footnote',path:String(d)},insert(endnote.node,endnote.at)] : [];
+        inverse = definition ? footnoteInverse(definition,endnote) : [];
+        if (definition) {
+          const display = definition.displayNumber ?? String(definitions.indexOf(definition)+1);
+          if (!endnote.sourceLabel) endnoteNotice = '원문 번호를 확인할 수 없어 미주 '+display+'번으로 저장했습니다.';
+          else if (endnote.labels.has(endnote.sourceLabel)) endnoteNotice =
+            '원문 번호 '+endnote.sourceLabel+'이 이미 쓰여 미주 '+display+'번으로 저장했습니다.';
+          else if (display !== endnote.sourceLabel) endnoteNotice =
+            '원문 번호 '+endnote.sourceLabel+' 대신 미주 '+display+'번으로 표시됩니다.';
+        }
         if (!definition) written = false;
         targetId = endnote.target;
+      }
+      if (action === 'remove') {
+        // The first remaining call can move a shared definition among the endnotes.
+        const oldLabels = new Map(footnoteDefinitions(next.snapshotNodes).map(n=>[n.path[0],n.label]));
+        const paths = new Map(footnoteDefinitions(snapshot.nodes).map(n=>[n.label,n.path]));
+        for (const block of next.blocks) {
+          const path = paths.get(oldLabels.get(block.path[0]));
+          if (block.documentKind === 'footnote' && path) block.path = path;
+        }
+        next.blocks.sort((a,b)=>a.path[0]-b.path[0]);
       }
       next.revision = receipt.revision;
       let invalid = !written;
@@ -390,7 +459,7 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
       next.verificationPending=false;
       next.stale = invalid;
       memory = invalid ? null : {doc,snapshot};
-      try { await persist(side,next); }
+      try { await persist(side,next,snapshot,before); }
       catch { memory = null; return {stale:true,written:receipt.revision,message:'문서는 고쳤지만 대응 자료를 기록하지 못했습니다. 문서를 다시 열어 주세요.'}; }
       if (!undo) {
         const kept = new Set(next.blocks.map(block => block.id));
@@ -405,7 +474,7 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
         range:changedRange(current.nodes,snapshot.nodes),reviewPages});
       histories.set(key,stack);
       timings.totalMs = performance.now()-t;
-      return {mapping:{...next,tables:tableShapes(snapshot.nodes)},targetId,undoCount:stack.length,timings,brokenLinks,reviewChange,
+      return {mapping:{...next,tables:tableShapes(snapshot.nodes)},targetId,undoCount:stack.length,timings,brokenLinks,endnoteNotice,reviewChange,
         message:invalid?'저장 뒤 대응이 문서와 달라 대응 표시를 멈췄습니다. 되돌리기는 사용할 수 있습니다.':''};
     } finally {locks.delete(doc);}
   };
@@ -427,7 +496,7 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
     if (locks.has(doc)) return {busy:true};
     locks.add(doc);
     try {
-      const side = doc.replace(/\.md$/,'.pdf-source.json');
+    const side = doc.replace(/\.md$/,sideSuffix);
       let started = performance.now();
       const before = JSON.parse(await readFile(side,'utf8'));
       timings.sideMs = performance.now()-started;
@@ -465,12 +534,7 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
       timings.writeMs = performance.now()-started;
       memory = {doc,snapshot};
       started = performance.now();
-      for (const [key,stack] of histories) {
-        if (!key.startsWith(doc+':') || !stack.length) continue;
-        const kept = old ? keepHistory(stack,editedBlocks(old.nodes,snapshot.nodes)) : [];
-        if (kept.at(-1)?.revision === revision) kept.at(-1).revision = snapshot.revision;
-        histories.set(key,kept);
-      }
+      followHistory(doc,revision,snapshot.revision,old ? editedBlocks(old.nodes,snapshot.nodes) : null);
       timings.historyMs = performance.now()-started;
       timings.totalMs = performance.now()-t;
       return {revision:snapshot.revision,status:snapshot.status,mapping:{...next,tables:tableShapes(snapshot.nodes)},
@@ -481,5 +545,9 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
   correct.forget = () => { memory = null; refused = null; };
   // The document the screen opened, as read to check its correspondence.
   correct.remember = (doc, snapshot) => { memory = {doc,snapshot}; };
+  correct.followHistory = (doc,revision,nextRevision,edited,historyId) => {
+    followHistory(doc,revision,nextRevision,edited);
+    return histories.get(doc+':'+historyId)?.length ?? 0;
+  };
   return correct;
 }

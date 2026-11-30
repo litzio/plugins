@@ -7,6 +7,10 @@ export function supportsSourceEndnotes(schema) {
   return result.success && result.data.endnoteNumbering === "label";
 }
 
+export function supportsFootnoteEdits(sdk) {
+  return typeof sdk.insertFootnote === "function" && typeof sdk.removeFootnote === "function";
+}
+
 export function withSourceEndnotes(authoring, supported) {
   if (!supported || !authoring.inputs.some(input => input.blocks.some(block => block.kind === "footnote")))
     return authoring;

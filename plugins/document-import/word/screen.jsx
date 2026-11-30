@@ -6,6 +6,8 @@ import { useReview } from "../shared/review-state.jsx";
 import { remainingChecks } from "../shared/review-navigation.mjs";
 import { useContentEdit } from "../shared/content-edit.mjs";
 import { useFileHandoff } from "../shared/file-handoff.mjs";
+import { footnotePlan } from "../pdf/structure.mjs";
+import { references } from "../pdf/corrections.mjs";
 
 const STEPS = ["구조 읽기", "그림 만들기", "문서 저장"];
 const GROUPS = WARNING_KINDS.map(([id, title]) => ({ id, title, tone: "warning" }));
@@ -38,9 +40,11 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
   const compare = useRef(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [followStale, setFollowStale] = useState(false), [followNote, setFollowNote] = useState("");
+  const [correcting, setCorrecting] = useState(false), [undoCount, setUndoCount] = useState(0);
+  const editing = useRef(false), revision = useRef(null);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
-  const busy = loading || (!!run && !run.failed);
+  const busy = loading || correcting || (!!run && !run.failed);
   const done = !!file && !run && !!saved;
   const warnings = saved?.warnings || [];
   // Source boxes carry the first place to check of their block; every place stays in the order.
@@ -48,13 +52,15 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
     const first = new Map();
     for (const w of warnings) if (w.path && !first.has(key(w.path))) first.set(key(w.path), w);
     return (source?.source?.blocks || []).map(b => ({ ...b, kind: b.kind === "admonition" ? "note" : b.kind,
-      id: key(b.path), warning: first.has(key(b.path)) ? { reason: first.get(key(b.path)).detail } : undefined }));
+      id: b.id ?? key(b.path), documentKind: b.kind,
+      warning: first.has(key(b.path)) ? { reason: first.get(key(b.path)).detail } : undefined }));
   }, [source, saved]);
   const checks = useMemo(() => {
-    const ids = new Set(blocks.map(b => b.id));
-    return warnings.map((w,flowId) => ({ flowId, blockId: w.path && ids.has(key(w.path)) ? key(w.path) : null, path: w.path, reason: w.label + " · " + w.detail }));
+    const ids = new Map(blocks.map(b => [key(b.path), b.id]));
+    return warnings.map((w,flowId) => ({ flowId, blockId: w.path ? ids.get(key(w.path)) ?? null : null, path: w.path, reason: w.label + " · " + w.detail }));
   }, [blocks]);
   const comparing = !!pdf && source?.state === "ready";
+  revision.current = source?.source?.revision;
   const review = useReview(React, invoke, file?.id, saved?.convertedAt, source?.source?.revision, comparing);
   const reviewBlocks = useMemo(() => new Map(blocks.map(b => [b.id, b])), [blocks]);
   const remaining = review.data ? remainingChecks(checks, reviewBlocks, new Set(review.data.pages), new Set(review.data.checks)).length
@@ -64,16 +70,65 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
   const content = useContentEdit(React, {
     revision: source?.source?.revision,
     enabled: !!pdf && source?.state === "ready" && !followStale,
+    paused: () => editing.current,
     follow: (revision, trigger, saved) => invoke("follow", { id: file.id, revision, saved }),
     apply(outcome, r, trigger) {
       if (outcome.kind === "error") { setError(outcome.message); return; }
       if (outcome.kind === "stale") { setFollowStale(true); setFollowNote(""); return; }
       review.afterEdit(r.reviewChange);
-      setSource(old => old?.source ? { ...old, headings: r.headings, source: { ...old.source, revision: r.revision } } : old);
+      revision.current = r.revision;
+      setUndoCount(r.undoCount);
+      setSource(old => old?.source ? { ...old, headings: r.headings, paragraphs: r.paragraphs,
+        source: { ...old.source, revision: r.revision } } : old);
       if (outcome.reload) { setReloadKey(k => k + 1); compare.current?.keepPlace(); }
       setFollowNote(trigger === "save" ? "저장됨" : "밖에서 고친 내용을 반영함");
     },
   });
+  async function correct(action, blockId) {
+    if (editing.current || followStale || content.held) return;
+    editing.current = true;
+    setCorrecting(true); setError(""); setFollowNote("");
+    compare.current?.stopFollow();
+    try {
+      await content.settled();
+      const input = { id: file.id, revision: revision.current, action, blockId };
+      let result = await invoke("correct", input);
+      if (result.requiresConfirm) {
+        if (!await confirm({title:"문서에서 빼기",confirmLabel:"문서에서 빼기",
+          message:"각주 호출이 들어 있어 이 동작은 되돌릴 수 없습니다. 문서에서 뺄까요?"})) return;
+        result = await invoke("correct", { ...input, confirmed: true });
+      }
+      if (result.stale) { setFollowStale(true); setUndoCount(0); setError(result.message); return; }
+      setSaved(old => ({ ...old, warnings: result.warnings }));
+      setSource(old => ({ ...old, source: result.source, headings: result.headings, paragraphs: result.paragraphs }));
+      setReloadKey(k => k + 1);
+      setUndoCount(result.undoCount);
+      review.afterEdit(result.reviewChange);
+      const selected = result.source.blocks.find(b => b.id === result.targetId);
+      if (selected) compare.current?.show(selected, true);
+      else compare.current?.pick(null);
+      setFollowNote(["저장됨", result.endnoteNotice].filter(Boolean).join(" · "));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      editing.current = false;
+      setCorrecting(false);
+    }
+  }
+  const paragraphs = source?.paragraphs ?? [];
+  const sourceMenu = block => {
+    if (block.kind !== "paragraph") return null;
+    const node = paragraphs.find(n => n.path[0] === block.path[0]);
+    if (!node) return null;
+    const plan = footnotePlan([block], blocks, paragraphs);
+    const reason = content.reason || plan.reason;
+    return [
+      { id: "footnote", label: "미주로", disabled: !!reason, disabledReason: reason,
+        run: () => correct("footnote", block.id) },
+      ...(references(node).length ? [{ id: "remove", label: "문서에서 빼기", disabled: content.held,
+        disabledReason: content.reason, run: () => correct("remove", block.id) }] : []),
+    ];
+  };
   const compareState = useCallback(s => {
     content.onRead(s);
     setViewState(s.state);
@@ -129,6 +184,7 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
 
   async function open(path) {
     setLoading(true);
+    setUndoCount(0);
     setError(""); setTarget(null); setViewState(null); setFollowStale(false); setFollowNote("");
     let f;
     try { f = await invoke("load", { path }); }
@@ -149,6 +205,7 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
   }
 
   async function convert(f, replacing) {
+    setUndoCount(0);
     setExpanded(false);
     setSeen(new Set());
     setSaved(null); setTarget(null); setViewState(null); setError(""); setFollowStale(false); setFollowNote("");
@@ -246,12 +303,14 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
     <ui.ScreenLayout fillHeight back={{ label: "변환한 문서", onBack: home, disabled: busy }} details={file.name} description={description}
       status={<span style={{ display: "inline-flex", gap: "var(--space-2)", alignItems: "center" }}>
         <ui.Status tone={review.data ? "neutral" : saved ? (warnings.length ? "warning" : "ok") : "neutral"} label={review.data ? `검수 ${review.data.pages.length} / ${review.data.total}쪽` : saved ? "변환 완료 · 확인할 곳 " + warnings.length : "확인할 곳 목록 없음"} />
-        {comparing && (content.status ? <ui.Status tone={content.status.tone} label={content.status.label} /> : followNote && <ui.Status tone="ok" label={followNote} />)}
+        {comparing && (correcting ? <ui.Status tone="progress" label="고치는 중" /> :
+          content.status ? <ui.Status tone={content.status.tone} label={content.status.label} /> :
+            followNote && <ui.Status tone="ok" label={followNote} />)}
       </span>}
       actions={<>
         <FlowToggle React={React} ui={ui} state={flow} open={expanded} controls={flowId} toggle={()=>setExpanded(!expanded)} />
-        <ui.Button onClick={openSaved}>문서 열기</ui.Button>
-        <ui.Button variant="destructive" disabled={!!saved?.sourceMissing} onClick={() => content.afterSave(reconvert)}>다시 변환</ui.Button>
+        <ui.Button disabled={busy} onClick={openSaved}>문서 열기</ui.Button>
+        <ui.Button variant="destructive" disabled={busy || !!saved?.sourceMissing} onClick={() => content.afterSave(reconvert)}>다시 변환</ui.Button>
         {chooseButton(false)}
       </>}>
       <style>{`
@@ -268,7 +327,10 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
         headingNodes={source.headings}
         review={review}
         excluded={source.source.excluded} document={file.document} revision={source.source.revision} reloadKey={reloadKey}
-        handle={compare} contentEdit={content} stale={followStale}
+        handle={compare} contentEdit={correcting ? {...content, documentProps: {...content.documentProps, editContent:false}} : content}
+        busy={correcting} stale={followStale}
+        edit={{ menu: sourceMenu, editing, extraTools: undoCount > 0 &&
+          <ui.Button disabled={busy || followStale || content.held} title={content.reason} onClick={() => correct("undo")}>되돌리기</ui.Button> }}
         checks={checks} legend={blocks.some(b => b.kind === "note") ? NOTE_LEGEND : LEGEND} sourceLabel="원본 쪽" onViewState={compareState} /> : <>
       {(source?.state === "preparing" || source?.state === "ready") && <div><ui.Status tone="progress" label="원본 쪽 준비 중" /></div>}
       {source?.state === "failed" && <ui.Notice tone="warning">{source.reason}</ui.Notice>}
