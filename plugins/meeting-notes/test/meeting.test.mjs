@@ -1,17 +1,23 @@
 import {createHash} from "node:crypto";
-import {mkdir, mkdtemp, readFile, stat, writeFile} from "node:fs/promises";
+import {mkdir, mkdtemp, readFile, rm, stat, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import assert from "node:assert/strict";
-import {test} from "node:test";
+import {after, test} from "node:test";
 import {decodeAudio, inspectAudio, makeResampler, rate, waveBytes} from "../audio.mjs";
 import {createMeeting, makeAuthoring} from "../document.mjs";
-import {downloadAsset} from "../engine.mjs";
+import {downloadAsset, engineDirectory, MeetingError, offlineEngineHint} from "../engine.mjs";
 import {boundary, parseSpeech, stitch, windows} from "../transcribe.mjs";
 import {activate} from "../host.mjs";
 
-const temporary = () => mkdtemp(join(tmpdir(), "meeting-notes-test-"));
+const temporaryFolders = [];
+const temporary = async () => {
+  const folder = await mkdtemp(join(tmpdir(), "meeting-notes-test-"));
+  temporaryFolders.push(folder);
+  return folder;
+};
+after(() => Promise.all(temporaryFolders.map((folder) => rm(folder, {recursive: true, force: true}))));
 const signal = () => new AbortController().signal;
 const unavailableCli = {bin: process.execPath, args: []};
 
@@ -132,11 +138,16 @@ test("download resumes only matching ranges and publishes only hash-verified byt
     async () => new Response(body.subarray(4), {status: 206, headers: {"content-range": "bytes 5-13/14"}})),
   /내려받을 수 없습니다/);
   assert.equal((await stat(dest + ".part")).size, 4);
+  const cdn = "https://cdn.example.invalid/engine.bin";
+  const requested = [];
   await downloadAsset(asset, dest, signal(), () => {}, async (url, request) => {
-    assert.equal(url, asset.url);
+    requested.push(url);
     assert.equal(request.headers.Range, "bytes=4-");
+    assert.equal(request.redirect, "manual");
+    if (url === asset.url) return Response.redirect(cdn, 302);
     return new Response(body.subarray(4), {status: 206, headers: {"content-range": "bytes 4-13/14"}});
   });
+  assert.deepEqual(requested, [asset.url, cdn]);
   assert.deepEqual(await readFile(dest), body);
   await assert.rejects(downloadAsset({...asset, sha: "wrong"}, dest, signal(), () => {},
     async () => new Response(body)), /검증에 실패/);
@@ -146,6 +157,66 @@ test("download resumes only matching ranges and publishes only hash-verified byt
     async () => new Response(body.subarray(0, 3))), /다시 시도하면 이어받습니다/);
   assert.deepEqual(await readFile(dest + ".part"), body.subarray(0, 3));
   assert.deepEqual(await readFile(dest), body);
+});
+
+test("download failures identify the file, source host and HTTP or network cause", async () => {
+  const dir = await temporary();
+  const asset = {label: "음성 모델", url: "https://huggingface.co/model.bin", size: 1};
+  const dest = join(dir, "model.bin");
+  const fail = (code) => async () => {
+    throw new TypeError("fetch failed", {cause: Object.assign(new Error("connection failure"), {code})});
+  };
+  const cdn = "https://cdn.example.invalid/model.bin";
+  for (const [fakeFetch, reason, security, host = "huggingface.co"] of [
+    [async () => new Response(null, {status: 403}), /HTTP 403/, false],
+    [async () => new Response(null, {status: 407}), /프록시 인증.*HTTP 407/, true],
+    [fail("ENOTFOUND"), /서버 주소를 찾을 수 없습니다 \(ENOTFOUND\)/, false],
+    [fail("SELF_SIGNED_CERT_IN_CHAIN"), /보안 인증서.*\(SELF_SIGNED_CERT_IN_CHAIN\)/, true],
+    [async (url) => url === asset.url ? Response.redirect(cdn, 302) : fail("ETIMEDOUT")(),
+      /연결 시간이 초과됐습니다 \(ETIMEDOUT\)/, false, "cdn.example.invalid"],
+  ]) {
+    await assert.rejects(downloadAsset(asset, dest, signal(), () => {}, fakeFetch), (error) => {
+      assert.ok(error instanceof MeetingError);
+      assert.ok(error.message.startsWith(host + "에서 음성 모델을"));
+      assert.match(error.message, reason);
+      assert.equal(error.message.includes("보안 장비"), security);
+      assert.ok(error.message.endsWith(offlineEngineHint));
+      return true;
+    });
+  }
+  let requests = 0;
+  await assert.rejects(downloadAsset(asset, dest, signal(), () => {}, async () => {
+    requests++;
+    return new Response(null, {status: 302, headers: {location: "/model.bin"}});
+  }), /주소 이동이 너무 많습니다 \(HTTP 302\)/);
+  assert.equal(requests, 21);
+});
+
+test("an unexpected engine preparation failure is visible in the job status", {timeout: 5000}, async () => {
+  const root = await temporary();
+  const path = join(root, "recording.wav");
+  await writeFile(path, waveBytes(new Int16Array(rate)));
+  await writeFile(engineDirectory(root), "blocks creation of the engine directory");
+  let saved;
+  const finished = Promise.withResolvers();
+  const plugin = activate({platform: "win32", cli: unavailableCli, dataDirectory: root,
+    storage: {
+      get: async () => structuredClone(saved),
+      set: async (_key, data) => {
+        saved = structuredClone(data);
+        if (saved.job.state === "failed") finished.resolve();
+      },
+    }});
+  try {
+    const started = await plugin.operations.start({path, language: "ko"});
+    assert.ok(started.id);
+    await finished.promise;
+    const current = await plugin.operations.current({id: started.id});
+    assert.equal(current.state, "failed");
+    assert.equal(current.message, "전사 엔진을 준비하지 못했습니다. " + offlineEngineHint);
+  } finally {
+    await plugin.dispose();
+  }
 });
 
 test("official authoring launcher uses a new filename and preserves the existing document", async () => {

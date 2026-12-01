@@ -6,13 +6,20 @@
 
 1. 리치오에서 이 플러그인을 설치하고 녹음이 든 폴더를 탐색기에 엽니다. 작업 막대의 **회의록**에서 녹음 파일을 고릅니다.
 2. 파일 이름·길이를 확인하고 언어를 자동, 한국어, 영어 중에서 고른 뒤 **전사 시작**을 누릅니다. 첫 실행에서 전사 엔진 약 580 MB를 내려받습니다.
-3. 연결이 막힌 환경에서는 해당 폴더를 탐색기에 열고 **고급 → 전사 엔진 파일 위치 지정**으로 아래 세 공식 배포 파일이 든 폴더를 고릅니다. 원본 파일명 그대로 두면 내려받을 때와 같은 SHA-256 검증을 거칩니다.
+3. 인터넷 연결이 막혀 있으면 아래 **오프라인 준비** 순서를 따릅니다.
 4. 다른 탭에서 작업하거나 회의록 탭을 닫아도 전사는 이어집니다. 화면을 다시 열면 처리 분량, 예상 남은 시간과 취소 동작이 표시됩니다. 작업은 한 번에 하나씩 실행됩니다.
 5. **문서 열기**로 회의록을 엽니다. 원본 이름과 같은 회의록이 이미 있으면 번호를 붙입니다. 문서에는 비서에게 줄 요청 예시와 5분 단위 개요, 시각이 붙은 전사 단락이 들어갑니다. 이전 전사 목록은 최근 완료 결과의 문서, 녹음 길이, 전사 시간과 음성 1분당 처리 시간을 보여 줍니다.
 
-- [whisper-bin-x64.zip](https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.6/whisper-bin-x64.zip)
-- [ggml-large-v3-turbo-q5_0.bin](https://huggingface.co/ggerganov/whisper.cpp/resolve/98aa99a0a9db05ae2342309f5096248665f7cba3/ggml-large-v3-turbo-q5_0.bin)
-- [ggml-silero-v6.2.0.bin](https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin)
+### 오프라인 준비
+
+1. 인터넷에 연결된 PC에서 아래 공식 배포 파일 세 개를 받습니다.
+
+   - 실행 파일 · 4,093,849바이트 · [whisper-bin-x64.zip](https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.6/whisper-bin-x64.zip)
+   - 음성 모델 · 574,041,195바이트 · [ggml-large-v3-turbo-q5_0.bin](https://huggingface.co/ggerganov/whisper.cpp/resolve/98aa99a0a9db05ae2342309f5096248665f7cba3/ggml-large-v3-turbo-q5_0.bin)
+   - 음성 구간 모델 · 885,098바이트 · [ggml-silero-v6.2.0.bin](https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin)
+
+2. 파일 이름과 ZIP 형식을 그대로 두고 전사할 PC의 한 폴더로 옮깁니다. 리치오 탐색기에서 그 폴더를 엽니다.
+3. 회의록 화면에서 녹음 파일을 고른 뒤 **고급 → 전사 엔진 파일 위치 지정**에서 엔진 폴더를 선택하고 **전사 시작**을 누릅니다. 플러그인이 SHA-256을 검증하고 엔진을 준비합니다.
 
 ## 지원 범위
 

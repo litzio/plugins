@@ -3,7 +3,7 @@ import {mkdir, readdir, realpath, rmdir, stat, unlink} from "node:fs/promises";
 import {basename, isAbsolute, join} from "node:path";
 import {inspectAudio} from "./audio.mjs";
 import {createMeeting} from "./document.mjs";
-import {engineDirectory, engineAvailable, MeetingError, prepareEngine} from "./engine.mjs";
+import {engineDirectory, engineAvailable, MeetingError, offlineEngineHint, prepareEngine} from "./engine.mjs";
 import {transcribe} from "./transcribe.mjs";
 
 const storageKey = "meetings-v1";
@@ -37,10 +37,11 @@ function publicJob(job) {
   return view;
 }
 
-function failure(error) {
+function failure(error, phase) {
   return error instanceof MeetingError ? error.message : error?.code === "ENOSPC"
     ? "디스크 공간이 부족합니다. 공간을 확보한 뒤 다시 시도하세요."
-    : "전사를 마치지 못했습니다. 녹음 파일과 저장 폴더를 확인하세요.";
+    : phase === "setup" ? "전사 엔진을 준비하지 못했습니다. " + offlineEngineHint
+      : "전사를 마치지 못했습니다. 녹음 파일과 저장 폴더를 확인하세요.";
 }
 
 function processAlive(pid) {
@@ -100,7 +101,7 @@ export function activate(context) {
   async function state(saved, id) {
     const current = active?.job ?? saved.job;
     const job = id && current?.id !== id ? saved.history.find((item) => item.id === id) : current;
-    if (ready === undefined) ready = !unavailable && await engineAvailable(engineDir);
+    if (ready === undefined) ready = !unavailable && await engineAvailable(engineDir).catch(() => false);
     return {...(job ? publicJob(job) : {...missing, id: id ?? ""}),
       available: !unavailable, unavailable, ready, history: saved.history.map(publicJob)};
   }
@@ -134,7 +135,7 @@ export function activate(context) {
           phase: task.stopping ? "interrupted" : "cancelled",
           message: task.stopping ? interrupted : "전사를 취소했습니다."});
       } else {
-        Object.assign(job, {state: "failed", phase: "failed", message: failure(error)});
+        Object.assign(job, {state: "failed", phase: "failed", message: failure(error, job.phase)});
       }
     } finally {
       // Clear temporary audio and transcription JSON even when a partial write was aborted.
