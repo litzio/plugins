@@ -89,7 +89,7 @@ export default function Screen({React, ui, invoke, pickPath, openDocument}) {
   function start() {
     return perform(async () => {
       const input = {path: file.path, language};
-      if (folder && !job?.ready) input.sourceFolder = folder;
+      if (folder) input.sourceFolder = folder;
       request.current++;
       const reply = await invoke("start", input);
       request.current++;
@@ -192,11 +192,13 @@ export default function Screen({React, ui, invoke, pickPath, openDocument}) {
       <details>
         <summary>고급</summary>
         <section style={{...spacing, marginTop: "var(--space-4)", justifyItems: "start"}}>
-          <ui.Button disabled={waiting || job?.ready} onClick={chooseFolder}>전사 엔진 파일 위치 지정</ui.Button>
+          <ui.Button disabled={waiting} onClick={chooseFolder}>전사 엔진 파일 위치 지정</ui.Button>
           {folder && <p style={muted}>{fileName(folder)} <ui.Button variant="ghost" onClick={() => setFolder(null)}>지정 해제</ui.Button></p>}
         </section>
       </details>
-      {!job?.ready && !folder && <p style={muted}>전사를 시작하면 전사 엔진 약 580 MB를 내려받습니다.</p>}
+      {job?.downloadBytes > 0 && !folder && <p style={muted}>전사를 시작하면 전사 엔진 약 {
+        Math.ceil(job.downloadBytes / 1_000_000).toLocaleString("ko-KR")
+      } MB를 내려받습니다.</p>}
     </section>}
     {running && <section aria-label="작업 진행" style={spacing}>
       <ui.Steps steps={["전사 엔진 준비", "녹음 전사", "회의록 저장"]} current={phase === "setup" ? 0 : phase === "save" ? 2 : 1}/>
@@ -207,7 +209,8 @@ export default function Screen({React, ui, invoke, pickPath, openDocument}) {
     {!offline && !editing && job && !running && job.state !== "not_found" && <section style={spacing}>
       <h2>{job.message}</h2>
       {result && <>
-        <p style={muted}>이 PC의 속도 · {speed(result)}</p>
+        <p style={muted}>이 PC의 속도 · {result.backend && (result.backend === "gpu" ? "GPU · " : "CPU · ")}{speed(result)}</p>
+        {result.gpuWarning && <ui.Notice tone="warning">{result.gpuWarning}</ui.Notice>}
       </>}
       {(result || retryable) && <div><ui.Button onClick={chooseFile} disabled={waiting}>다른 녹음 파일 고르기</ui.Button></div>}
     </section>}

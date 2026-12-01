@@ -3,7 +3,8 @@ import {mkdir, readdir, realpath, rmdir, stat, unlink} from "node:fs/promises";
 import {basename, isAbsolute, join} from "node:path";
 import {inspectAudio} from "./audio.mjs";
 import {createMeeting} from "./document.mjs";
-import {engineDirectory, engineAvailable, MeetingError, offlineEngineHint, prepareEngine} from "./engine.mjs";
+import {engineDirectory, engineAvailable, engineDownloadBytes, MeetingError, offlineEngineHint, prepareEngine} from "./engine.mjs";
+import {hasNvidia, cpuThreads} from "./hardware.mjs";
 import {transcribe} from "./transcribe.mjs";
 
 const storageKey = "meetings-v1";
@@ -67,6 +68,7 @@ export function activate(context) {
   const engineDir = data && engineDirectory(data);
   const jobs = data && join(data, "meeting-jobs");
   const storage = context.storage;
+  const nvidia = !unavailable && hasNvidia();
   let active, disposing = false, queue = Promise.resolve();
   let ready;
   function serial(task) {
@@ -102,8 +104,9 @@ export function activate(context) {
     const current = active?.job ?? saved.job;
     const job = id && current?.id !== id ? saved.history.find((item) => item.id === id) : current;
     if (ready === undefined) ready = !unavailable && await engineAvailable(engineDir).catch(() => false);
+    const downloadBytes = !unavailable ? await engineDownloadBytes(engineDir, await nvidia).catch(() => undefined) : undefined;
     return {...(job ? publicJob(job) : {...missing, id: id ?? ""}),
-      available: !unavailable, unavailable, ready, history: saved.history.map(publicJob)};
+      available: !unavailable, unavailable, ready, downloadBytes, history: saved.history.map(publicJob)};
   }
 
   async function run(task, sourceFolder) {
@@ -111,9 +114,11 @@ export function activate(context) {
     const {signal} = controller;
     try {
       await mkdir(directory, {recursive: true});
+      const useNvidia = await nvidia;
+      await cpuThreads();
       const engine = await prepareEngine(engineDir, sourceFolder, signal, (progress, message) => {
         Object.assign(job, {phase: "setup", progress, message});
-      });
+      }, {nvidia: useNvidia});
       ready = true;
       Object.assign(job, {phase: "transcribe", progress: 0, processed: 0, message: "녹음을 전사하는 중"});
       const transcript = await transcribe(job.path, directory, engine, task.language, signal, (processed, elapsed) => {
@@ -125,10 +130,11 @@ export function activate(context) {
         task.committing = true;
         Object.assign(job, {phase: "save", message: "회의록을 저장하는 중"});
       });
-      const {seconds, elapsedSeconds, decodeMs, inferenceMs} = transcript;
+      const {seconds, elapsedSeconds, decodeMs, inferenceMs, backend} = transcript;
       Object.assign(job, {state: "succeeded", phase: "succeeded", message: "회의록을 만들었습니다.",
         result: {path, seconds, elapsedSeconds, secondsPerMinute: elapsedSeconds / seconds * 60,
-          decodeSeconds: decodeMs / 1000, inferenceSeconds: inferenceMs / 1000}});
+          decodeSeconds: decodeMs / 1000, inferenceSeconds: inferenceMs / 1000, backend,
+          ...(engine.gpuWarning ? {gpuWarning: engine.gpuWarning} : {})}});
     } catch (error) {
       if (signal.aborted) {
         Object.assign(job, {state: task.stopping ? "failed" : "cancelled",
@@ -211,7 +217,7 @@ export function activate(context) {
           return {...missing, rejected: "다시 전사할 녹음을 찾을 수 없습니다."};
         }
         const {path, language, sourceFolder} = saved.job;
-        return start(saved, {path, language, sourceFolder: ready ? undefined : sourceFolder});
+        return start(saved, {path, language, sourceFolder});
       }),
       cancel: ({id}) => serial(async () => {
         const saved = await load();

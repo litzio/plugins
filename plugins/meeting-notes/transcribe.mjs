@@ -2,6 +2,7 @@ import {readFile, unlink, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {decodeAudio, rate, waveBytes} from "./audio.mjs";
 import {MeetingError, runChild} from "./engine.mjs";
+import {cpuThreads} from "./hardware.mjs";
 
 const minimum = 45 * rate;
 const target = 60 * rate;
@@ -120,20 +121,33 @@ export function stitch(left, right, seam) {
   return joined;
 }
 
-export async function transcribe(path, directory, engine, language, signal, update, childOptions) {
+export async function transcribe(path, directory, engine, language, signal, update,
+  {run = runChild, threads = cpuThreads, ...childOptions} = {}) {
   const wav = join(directory, "chunk.wav");
   const base = join(directory, "chunk");
   const resultFile = base + ".json";
   const segments = [];
   const allStarted = performance.now();
   let detection = language, processed = 0, inferenceMs = 0, decodeMs = 0, vadMs = 0, tail = [];
+  let gpu = engine.gpuExe, usedGpu = false;
+  const options = {...childOptions, signal, belowNormal: true};
+
+  async function recognize(exe, threads, cpu) {
+    const reply = await run(exe, ["-m", engine.model, "--vad", "-vm", engine.vad,
+      "-vsd", "300", "-vmsd", "25", "-vp", "100", "-f", wav,
+      "-t", String(threads), ...(cpu ? ["-ng"] : []), "-l", detection, "-bs", "1", "-nf", "-oj", "-of", base], options);
+    if (reply.code !== 0) throw new MeetingError("전사 엔진이 녹음을 처리하지 못했습니다.");
+    const output = await readFile(resultFile, "utf8").then(JSON.parse).catch(() => null);
+    if (!Array.isArray(output?.transcription)) throw new MeetingError("전사 엔진이 녹음을 처리하지 못했습니다.");
+    return {output, usedGpu: reply.usedGpu};
+  }
+
   const iterator = windows(decodeAudio(path, signal), async (samples) => {
     signal.throwIfAborted();
     if (!samples.some((sample) => Math.abs(sample) > 15)) return [];
     const started = performance.now();
     await writeFile(wav, waveBytes(samples), {signal});
-    const reply = await runChild(engine.vadExe, ["-np", "-vm", engine.vad, "-vsd", "300", "-vp", "0", "-f", wav],
-      {...childOptions, signal});
+    const reply = await run(engine.vadExe, ["-np", "-vm", engine.vad, "-vsd", "300", "-vp", "0", "-f", wav], options);
     if (reply.code !== 0) throw new MeetingError("전사 엔진이 말 없는 구간을 확인하지 못했습니다.");
     const speech = parseSpeech(reply.stdout);
     await unlink(wav);
@@ -151,15 +165,21 @@ export async function transcribe(path, directory, engine, language, signal, upda
       if (window.samples.some((sample) => Math.abs(sample) > 15)) {
         await writeFile(wav, waveBytes(window.samples), {signal});
         const started = performance.now();
-        const reply = await runChild(engine.exe, ["-m", engine.model, "--vad", "-vm", engine.vad,
-          "-vsd", "300", "-vmsd", "25", "-vp", "100", "-f", wav,
-          "-t", "4", "-ng", "-l", detection, "-bs", "1", "-nf", "-oj", "-of", base],
-          {...childOptions, signal});
-        inferenceMs += performance.now() - started;
-        const output = await readFile(resultFile, "utf8").then(JSON.parse).catch(() => null);
-        if (reply.code !== 0 || !Array.isArray(output?.transcription)) {
-          throw new MeetingError("전사 엔진이 녹음을 처리하지 못했습니다.");
+        let recognition;
+        if (gpu) {
+          try {
+            recognition = await recognize(gpu, 4, false);
+            if (recognition.usedGpu) usedGpu = true;
+            else gpu = undefined;
+          } catch {
+            signal.throwIfAborted();
+            await unlink(resultFile).catch((error) => { if (error.code !== "ENOENT") throw error; });
+            gpu = undefined;
+          }
         }
+        recognition ??= await recognize(engine.exe, await threads(), true);
+        inferenceMs += performance.now() - started;
+        const {output} = recognition;
         entries = timestamps(output.transcription, window);
         if (detection === "auto" && entries.length && /^[a-z]{2,3}$/.test(output.result?.language)) {
           detection = output.result.language;
@@ -180,6 +200,6 @@ export async function transcribe(path, directory, engine, language, signal, upda
     }
   } finally { await iterator.return(); }
   if (!segments.length) throw new MeetingError("녹음에서 말소리를 찾지 못했습니다.");
-  return {segments, seconds: processed, language: detection, decodeMs, inferenceMs, vadMs,
+  return {segments, seconds: processed, language: detection, decodeMs, inferenceMs, vadMs, backend: usedGpu ? "gpu" : "cpu",
     elapsedSeconds: (performance.now() - allStarted) / 1000};
 }

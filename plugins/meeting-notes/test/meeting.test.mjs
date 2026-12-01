@@ -7,8 +7,9 @@ import assert from "node:assert/strict";
 import {after, test} from "node:test";
 import {decodeAudio, inspectAudio, makeResampler, rate, waveBytes} from "../audio.mjs";
 import {createMeeting, makeAuthoring} from "../document.mjs";
-import {downloadAsset, engineDirectory, MeetingError, offlineEngineHint} from "../engine.mjs";
-import {boundary, parseSpeech, stitch, windows} from "../transcribe.mjs";
+import {downloadAsset, engineAssets, engineDirectory, engineDownloadBytes, MeetingError, offlineEngineHint} from "../engine.mjs";
+import {threadsFor} from "../hardware.mjs";
+import {boundary, parseSpeech, stitch, transcribe, windows} from "../transcribe.mjs";
 import {activate} from "../host.mjs";
 
 const temporaryFolders = [];
@@ -20,6 +21,61 @@ const temporary = async () => {
 after(() => Promise.all(temporaryFolders.map((folder) => rm(folder, {recursive: true, force: true}))));
 const signal = () => new AbortController().signal;
 const unavailableCli = {bin: process.execPath, args: []};
+
+test("CPU thread budget counts physical cores, discounts E-cores and leaves logical capacity", () => {
+  assert.equal(threadsFor([0, 0, 0, 0, 0, 0], 12), 6);
+  assert.equal(threadsFor([0, 0, 0, 0, 0, 0], 6), 4);
+  assert.equal(threadsFor([3, 3, 0, 0, 0, 0, 0], 9), 4);
+  assert.equal(threadsFor([3, 3, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0], 16), 6);
+  assert.equal(threadsFor([0], 1), 1);
+});
+
+test("CUDA is additional for NVIDIA online and optional in the offline folder", async () => {
+  const dir = await temporary();
+  const base = engineAssets(false);
+  const gpu = engineAssets(true);
+  assert.deepEqual(engineAssets(true, false), base);
+  assert.deepEqual(gpu.slice(0, -1), base);
+  assert.equal(gpu.at(-1).name, "whisper-cublas-12.4.0-bin-x64.zip");
+  assert.equal(await engineDownloadBytes(dir, false), 579020142);
+  assert.equal(await engineDownloadBytes(dir, true), 1038848457);
+  await writeFile(join(dir, gpu.at(-1).name + ".part"), "123");
+  assert.equal(await engineDownloadBytes(dir, true), 1038848454);
+});
+
+for (const outcome of ["launch", "memory", "internal CPU"]) {
+  test(`CUDA ${outcome} continues on CPU with the correct chunk and engine choice`, async () => {
+    const dir = await temporary();
+    const path = join(dir, "public.wav");
+    await writeFile(path, waveBytes(new Int16Array(110 * rate).fill(1000)));
+    const inference = [];
+    const segment = (text) => ({offsets: {from: 10000, to: 12000}, text});
+    const result = await transcribe(path, dir, {exe: "cpu", gpuExe: "cuda", vadExe: "vad", model: "model", vad: "vad-model"},
+      "ko", signal(), () => {}, {threads: async () => 6, run: async (bin, args, options) => {
+        assert.equal(options.belowNormal, true);
+        if (bin === "vad") return {code: 0, stdout: "Detected 1 speech segments:\nSpeech segment 0: start = 0.00, end = 10000.00\n"};
+        inference.push(bin);
+        const json = args.at(-1) + ".json";
+        if (bin === "cuda") {
+          assert.ok(!args.includes("-ng"));
+          if (outcome === "launch") throw new Error("DLL unavailable");
+          if (outcome === "memory") {
+            await writeFile(json, JSON.stringify({transcription: [segment("discard")]}));
+            return {code: 1, usedGpu: true};
+          }
+        } else {
+          assert.ok(args.includes("-ng"));
+          assert.equal(args[args.indexOf("-t") + 1], "6");
+          await assert.rejects(stat(json), {code: "ENOENT"});
+        }
+        await writeFile(json, JSON.stringify({transcription: [segment(bin)]}));
+        return {code: 0, usedGpu: false};
+      }});
+    assert.deepEqual(inference, outcome === "internal CPU" ? ["cuda", "cpu"] : ["cuda", "cpu", "cpu"]);
+    assert.deepEqual(result.segments.map((part) => part.text), outcome === "internal CPU" ? ["cuda", "cpu"] : ["cpu", "cpu"]);
+    assert.equal(result.backend, "cpu");
+  });
+}
 
 test("44.1 kHz resampling keeps fractional phase across input packets", async () => {
   const input = new Float32Array(44100).fill(0.25);
