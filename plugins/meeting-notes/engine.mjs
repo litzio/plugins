@@ -7,11 +7,11 @@ import {pipeline} from "node:stream/promises";
 import {spawn} from "node:child_process";
 
 const assets = [
-  {name: "whisper-bin-x64.zip", size: 4093849, sha: "b07ea0b1b4115a38e1a7b07debf581f0b77d999925f8acb8f39d322b0ba0a822",
+  {name: "whisper-bin-x64.zip", label: "실행 파일", size: 4093849, sha: "b07ea0b1b4115a38e1a7b07debf581f0b77d999925f8acb8f39d322b0ba0a822",
     url: "https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.6/whisper-bin-x64.zip"},
-  {name: "ggml-large-v3-turbo-q5_0.bin", size: 574041195, sha: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+  {name: "ggml-large-v3-turbo-q5_0.bin", label: "음성 모델", size: 574041195, sha: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
     url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/98aa99a0a9db05ae2342309f5096248665f7cba3/ggml-large-v3-turbo-q5_0.bin"},
-  {name: "ggml-silero-v6.2.0.bin", size: 885098, sha: "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
+  {name: "ggml-silero-v6.2.0.bin", label: "음성 구간 모델", size: 885098, sha: "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
     url: "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin"},
 ];
 const engineFiles = ["whisper-cli.exe", "whisper-vad-speech-segments.exe",
@@ -24,6 +24,36 @@ const fileSize = async (path) => (await stat(path).catch((error) => {
 const remove = (path) => unlink(path).catch((error) => { if (error.code !== "ENOENT") throw error; });
 
 export class MeetingError extends Error {}
+export const offlineEngineHint = "다른 PC에서 받은 엔진 파일 폴더를 지정하면 인터넷 없이 준비할 수 있습니다.";
+const securityHint = "회사 네트워크의 보안 장비가 연결을 막았을 수 있습니다.";
+const redirectStatuses = new Set([301, 302, 303, 307, 308]);
+const maxRedirects = 20;
+const networkReasons = new Map([
+  ["ENOTFOUND", "서버 주소를 찾을 수 없습니다"],
+  ["EAI_AGAIN", "서버 주소를 확인할 수 없습니다"],
+  ["ECONNREFUSED", "연결이 거부됐습니다"],
+  ["ECONNRESET", "연결이 끊겼습니다"],
+  ["UND_ERR_SOCKET", "연결이 끊겼습니다"],
+  ["ETIMEDOUT", "연결 시간이 초과됐습니다"],
+  ["UND_ERR_CONNECT_TIMEOUT", "연결 시간이 초과됐습니다"],
+]);
+const certificateCode = /^(?:CERT_[A-Z0-9_]+|ERR_TLS_CERT_[A-Z0-9_]+|UNABLE_TO_(?:GET_ISSUER_CERT(?:_LOCALLY)?|VERIFY_LEAF_SIGNATURE)|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN)$/;
+
+function downloadFailure(asset, url, reason, security = false) {
+  return new MeetingError(`${url.hostname}에서 ${asset.label ?? "전사 엔진 파일"}을 내려받을 수 없습니다. ` +
+    reason + (security ? " " + securityHint : "") + " " + offlineEngineHint);
+}
+
+function networkFailure(asset, url, error) {
+  const code = error?.cause?.code ?? error?.code;
+  if (typeof code !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(code)) {
+    return downloadFailure(asset, url, "네트워크 연결에 실패했습니다.");
+  }
+  const certificate = certificateCode.test(code);
+  const reason = certificate ? "보안 인증서를 확인할 수 없습니다"
+    : networkReasons.get(code) ?? "네트워크 연결에 실패했습니다";
+  return downloadFailure(asset, url, `${reason} (${code}).`, certificate);
+}
 export const engineDirectory = (dir) => join(dir, "whisper-v1.8.6");
 export async function engineAvailable(dir) {
   if (!dir) return false;
@@ -45,12 +75,37 @@ export async function downloadAsset(asset, path, signal, progress, fetchAsset = 
   const previous = await fileSize(part);
   let offset = previous <= asset.size ? previous : 0;
   if (offset < asset.size) {
-    const response = await fetchAsset(asset.url, {signal, headers: offset ? {Range: "bytes=" + offset + "-"} : {}});
+    const headers = offset ? {Range: "bytes=" + offset + "-"} : {};
+    let url = new URL(asset.url);
+    let response;
+    for (let redirects = 0; ; redirects++) {
+      try {
+        response = await fetchAsset(url.href, {signal, headers, redirect: "manual"});
+      } catch (error) {
+        signal.throwIfAborted();
+        throw networkFailure(asset, url, error);
+      }
+      const location = response.headers.get("location");
+      if (!redirectStatuses.has(response.status) || location === null) break;
+      await response.body?.cancel().catch(() => {});
+      if (redirects === maxRedirects) {
+        throw downloadFailure(asset, url, `다운로드 주소 이동이 너무 많습니다 (HTTP ${response.status}).`);
+      }
+      const next = URL.parse(location, url);
+      if (!next || !["https:", "http:"].includes(next.protocol)) {
+        throw downloadFailure(asset, url, `이동할 다운로드 주소가 올바르지 않습니다 (HTTP ${response.status}).`);
+      }
+      url = next;
+    }
     if (response.status === 200) offset = 0;
     else if (!offset || response.status !== 206 ||
         response.headers.get("content-range") !== "bytes " + offset + "-" + (asset.size - 1) + "/" + asset.size) {
-      await response.body?.cancel();
-      throw new MeetingError("전사 엔진을 내려받을 수 없습니다. 연결을 확인하거나 엔진 파일 위치를 지정하세요.");
+      await response.body?.cancel().catch(() => {});
+      const status = response.status;
+      const reason = status === 407 ? "프록시 인증이 필요합니다 (HTTP 407)."
+        : status === 206 ? "이어받기 범위가 맞지 않습니다 (HTTP 206)."
+          : `서버가 다운로드 요청을 처리하지 못했습니다 (HTTP ${status}).`;
+      throw downloadFailure(asset, url, reason, status === 407);
     }
     let bytes = offset;
     await pipeline(Readable.fromWeb(response.body), new Transform({
