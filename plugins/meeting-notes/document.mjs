@@ -3,6 +3,7 @@ import {basename, dirname, extname, join} from "node:path";
 import {MeetingError, runChild} from "./engine.mjs";
 
 const fiveMinutes = 300000;
+const sentenceEnd = /[.!?。！？]["'”’」』)\]]*\s*$/u;
 const time = (ms, showSeconds) => {
   const seconds = Math.floor(ms / 1000);
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, ...(showSeconds ? [seconds % 60] : [])]
@@ -19,16 +20,19 @@ export function makeAuthoring(title, transcript, now = new Date()) {
       " · 언어 " + language + " · Whisper large-v3-turbo Q5_0 + Silero VAD"},
   ];
   const paragraphs = [];
+  let endsSentence = false;
   for (const segment of transcript.segments) {
     const group = Math.floor(segment.from / fiveMinutes) * fiveMinutes;
     const previous = paragraphs.at(-1);
-    if (previous && previous.group === group && segment.from - previous.to < 2000 &&
-        Math.max(segment.to, previous.to) - previous.from <= 30000) {
+    if (previous && segment.from - previous.to < 2000 &&
+        Math.max(segment.to, previous.to) - previous.from <= 60000 &&
+        !(endsSentence && (previous.to - previous.from >= 30000 || previous.group !== group))) {
       previous.to = Math.max(previous.to, segment.to);
       previous.text += " " + segment.text;
     } else {
       paragraphs.push({...segment, group});
     }
+    endsSentence = sentenceEnd.test(segment.text);
   }
   let heading;
   for (const paragraph of paragraphs) {

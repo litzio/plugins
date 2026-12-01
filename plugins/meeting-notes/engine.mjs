@@ -14,7 +14,8 @@ const assets = [
   {name: "ggml-silero-v6.2.0.bin", size: 885098, sha: "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
     url: "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin"},
 ];
-const engineFiles = ["whisper-cli.exe", "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll"];
+const engineFiles = ["whisper-cli.exe", "whisper-vad-speech-segments.exe",
+  "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll"];
 const pathOf = (dir, asset) => join(dir, asset.name);
 const totalBytes = assets.reduce((sum, asset) => sum + asset.size, 0);
 const fileSize = async (path) => (await stat(path).catch((error) => {
@@ -25,9 +26,8 @@ const remove = (path) => unlink(path).catch((error) => { if (error.code !== "ENO
 export class MeetingError extends Error {}
 export const engineDirectory = (dir) => join(dir, "whisper-v1.8.6");
 export async function engineAvailable(dir) {
-  if (!dir || !await fileSize(join(dir, "verified.json"))) return false;
+  if (!dir) return false;
   for (const asset of assets) if (await fileSize(pathOf(dir, asset)) !== asset.size) return false;
-  for (const name of engineFiles) if (!await fileSize(join(dir, "Release", name))) return false;
   return true;
 }
 
@@ -153,5 +153,6 @@ export async function prepareEngine(dir, source, signal, report, childOptions) {
     await writeFile(join(dir, "verified.json"), JSON.stringify(hashes));
   }
   report(1, "전사 엔진 준비 완료");
-  return {exe: join(release, engineFiles[0]), model: pathOf(dir, assets[1]), vad: pathOf(dir, assets[2])};
+  return {exe: join(release, engineFiles[0]), vadExe: join(release, engineFiles[1]),
+    model: pathOf(dir, assets[1]), vad: pathOf(dir, assets[2])};
 }

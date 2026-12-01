@@ -8,7 +8,7 @@ import {test} from "node:test";
 import {decodeAudio, inspectAudio, makeResampler, rate, waveBytes} from "../audio.mjs";
 import {createMeeting, makeAuthoring} from "../document.mjs";
 import {downloadAsset} from "../engine.mjs";
-import {appendWindow, boundary, windows} from "../transcribe.mjs";
+import {boundary, parseSpeech, stitch, windows} from "../transcribe.mjs";
 import {activate} from "../host.mjs";
 
 const temporary = () => mkdtemp(join(tmpdir(), "meeting-notes-test-"));
@@ -47,38 +47,64 @@ test("AAC-LC decodes while HE-AAC and ALAC are rejected during preflight", async
   }
 });
 
-test("quiet cuts and hard-cut overlap preserve the original timeline", async () => {
-  const speech = new Int16Array(130 * rate).fill(3000);
-  const quiet = speech.slice();
-  quiet.fill(0, 61 * rate, 63 * rate);
-  assert.deepEqual(boundary(speech), {at: 60 * rate, context: 3 * rate});
-  assert.equal(boundary(quiet).context, 0);
-  assert.ok(boundary(quiet).at >= 61 * rate && boundary(quiet).at < 63 * rate);
+test("Silero cuts choose the longest eligible silence, or 90 seconds with overlapping context", async () => {
+  const speech = parseSpeech("Detected 3 speech segments:\nSpeech segment 0: start = 0.00, end = 5800.00\n" +
+    "Speech segment 1: start = 6200.00, end = 7100.00\nSpeech segment 2: start = 8000.00, end = 10000.00\n");
+  assert.deepEqual(boundary(speech), {at: 75.5 * rate, context: 0});
+  assert.deepEqual(boundary([{from: 0, to: 100 * rate}]), {at: 90 * rate, context: 5 * rate});
+  assert.deepEqual(boundary([{from: 0, to: 60 * rate}, {from: 60.1 * rate, to: 100 * rate}]),
+    {at: 90 * rate, context: 5 * rate});
+  assert.throws(() => parseSpeech("Detected 1 speech segments:"), /구간을 확인하지 못했습니다/);
+
+  const audio = new Int16Array(183 * rate);
   const bounds = [];
-  const segments = [];
-  for await (const item of windows([speech.subarray(0, 22000), speech.subarray(22000)])) {
-    bounds.push([item.from / rate, item.to / rate]);
-    if (item.from === 0) appendWindow(segments, [{offsets: {from: 59000, to: 60700}, text: "one boundary word"}], item);
-    if (item.from === 60 * rate) appendWindow(segments, [{offsets: {from: 3200, to: 4500}, text: "word two"}], item);
+  for await (const item of windows([audio.subarray(0, 22000), audio.subarray(22000)],
+    async (samples) => [{from: 0, to: samples.length}])) {
+    bounds.push([item.start / rate, item.from / rate, item.to / rate, item.samples.length / rate]);
   }
-  assert.deepEqual(bounds, [[0, 60], [60, 120], [120, 130]]);
-  assert.deepEqual(segments.map((segment) => segment.text), ["one boundary word", "two"]);
+  assert.deepEqual(bounds, [[0, 0, 90, 95], [85, 90, 180, 98], [175, 180, 183, 8]]);
+});
+
+test("seam reconciliation keeps a long number whole despite different words in the alternatives", () => {
+  const earlier = [{from: 88200, to: 89800, text: "clause one point"},
+    {from: 89800, to: 90600, text: "two for"}];
+  const complete = {from: 88190, to: 91650, text: "clause 12.3456789 applies."};
+  const following = {from: 91800, to: 92500, text: "Next item."};
+  assert.deepEqual(stitch(earlier, [complete, following], 90000), [complete, following]);
+  assert.deepEqual(stitch([complete], earlier, 90000), [complete]);
+  assert.deepEqual(stitch([complete], [], 90000), [complete]);
 });
 
 test("authoring separates five-minute headings, long paragraphs and two-second pauses", () => {
   const authoring = makeAuthoring("표본 회의록", {seconds: 600, language: "ko", segments: [
     {from: 0, to: 14000, text: "첫 부분"},
-    {from: 15000, to: 30000, text: "합침"},
+    {from: 15000, to: 30000, text: "합침."},
     {from: 31200, to: 42000, text: "길이로 나눔"},
     {from: 44000, to: 49000, text: "침묵으로 나눔"},
     {from: 300200, to: 301000, text: "다음 목차"},
   ]}, new Date("2026-12-01T12:00:00Z"));
   const blocks = authoring.inputs[0].blocks.slice(2);
   assert.deepEqual(blocks.map((block) => block.text), [
-    "00:00", "[00:00:00] 첫 부분 합침", "[00:00:31] 길이로 나눔", "[00:00:44] 침묵으로 나눔",
+    "00:00", "[00:00:00] 첫 부분 합침.", "[00:00:31] 길이로 나눔", "[00:00:44] 침묵으로 나눔",
     "00:05", "[00:05:00] 다음 목차",
   ]);
   assert.ok(blocks.filter((block) => block.kind === "heading").every((block) => block.level === 2));
+});
+
+test("paragraphs pass the 30-second target until sentence end or the 60-second cap", () => {
+  const blocks = makeAuthoring("Sample", {language: "en", seconds: 440, segments: [
+    {from: 270000, to: 299000, text: "The clause,"},
+    {from: 300100, to: 309000, text: "continues here.”"},
+    {from: 309100, to: 339000, text: "Still going,"},
+    {from: 339100, to: 368000, text: "without a full stop,"},
+    {from: 368100, to: 373000, text: "past the cap"},
+    {from: 375000, to: 376000, text: "After a pause"},
+  ]}).inputs[0].blocks.slice(2);
+  assert.deepEqual(blocks.map((block) => block.text), [
+    "00:00", "[00:04:30] The clause, continues here.”",
+    "00:05", "[00:05:09] Still going, without a full stop,",
+    "[00:06:08] past the cap", "[00:06:15] After a pause",
+  ]);
 });
 
 test("silent sections have no headings and a silent recording is never published", async () => {
