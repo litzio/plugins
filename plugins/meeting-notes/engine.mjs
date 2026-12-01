@@ -5,6 +5,7 @@ import {join} from "node:path";
 import {Readable, Transform} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {spawn} from "node:child_process";
+import {constants, setPriority} from "node:os";
 
 const assets = [
   {name: "whisper-bin-x64.zip", label: "실행 파일", size: 4093849, sha: "b07ea0b1b4115a38e1a7b07debf581f0b77d999925f8acb8f39d322b0ba0a822",
@@ -14,10 +15,18 @@ const assets = [
   {name: "ggml-silero-v6.2.0.bin", label: "음성 구간 모델", size: 885098, sha: "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
     url: "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin"},
 ];
+const cuda = {
+  name: "whisper-cublas-12.4.0-bin-x64.zip", label: "그래픽 가속 파일", size: 459828315,
+  extractedSize: 680688128,
+  sha: "63b70c91fe2fd7449865c45f6422ab628439eacc6985d8309c77bfb65cc68a19",
+  url: "https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.6/whisper-cublas-12.4.0-bin-x64.zip",
+};
 const engineFiles = ["whisper-cli.exe", "whisper-vad-speech-segments.exe",
   "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll"];
+const cudaFiles = engineFiles.filter((name) => name !== "whisper-vad-speech-segments.exe")
+  .concat("ggml-cuda.dll", "cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll");
 const pathOf = (dir, asset) => join(dir, asset.name);
-const totalBytes = assets.reduce((sum, asset) => sum + asset.size, 0);
+export const engineAssets = (nvidia, allowCuda = true) => nvidia && allowCuda ? [...assets, cuda] : assets;
 const fileSize = async (path) => (await stat(path).catch((error) => {
   if (error.code !== "ENOENT") throw error;
 }))?.size ?? 0;
@@ -59,6 +68,17 @@ export async function engineAvailable(dir) {
   if (!dir) return false;
   for (const asset of assets) if (await fileSize(pathOf(dir, asset)) !== asset.size) return false;
   return true;
+}
+
+export async function engineDownloadBytes(dir, nvidia) {
+  let bytes = 0;
+  for (const asset of engineAssets(nvidia)) {
+    const path = pathOf(dir, asset);
+    if (await fileSize(path) === asset.size) continue;
+    const partial = await fileSize(path + ".part");
+    bytes += asset.size - (partial <= asset.size ? partial : 0);
+  }
+  return bytes;
 }
 
 async function digest(path, signal) {
@@ -132,33 +152,62 @@ async function publishAsset(part, path, asset, signal) {
   await rename(part, path);
 }
 
-export function runChild(bin, args, {signal, onSpawn, onExit, cancellable = true} = {}) {
+export function runChild(bin, args, {signal, onSpawn, onExit, cancellable = true, belowNormal = false} = {}) {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {windowsHide: true, stdio: ["ignore", "pipe", "pipe"]});
+    if (belowNormal && child.pid) {
+      try { setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
+    }
     const stop = () => child.kill();
     if (cancellable) signal?.addEventListener("abort", stop, {once: true});
     onSpawn?.(child.pid);
     if (cancellable && signal?.aborted) stop();
-    let stdout = "", stderr = "", spawnError;
+    let stdout = "", stderr = "", spawnError, usedGpu = false;
     child.stdout.setEncoding("utf8").on("data", (chunk) => {
       if (stdout.length <= 16 * 1024 * 1024) stdout += chunk;
     });
-    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr = (stderr + chunk).slice(-8192); });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      const combined = stderr + chunk;
+      usedGpu ||= /whisper_backend_init_gpu: using CUDA\d+ backend/.test(combined);
+      stderr = combined.slice(-8192);
+    });
     child.once("error", (error) => { spawnError = error; });
     child.once("close", (code) => {
       signal?.removeEventListener("abort", stop);
       onExit?.();
       if (cancellable && signal?.aborted) reject(signal.reason);
       else if (spawnError) reject(spawnError);
-      else resolve({code, stdout, stderr});
+      else resolve({code, stdout, stderr, usedGpu});
     });
   });
 }
 
-export async function prepareEngine(dir, source, signal, report, childOptions) {
+async function checkSpace(dir, bytes) {
+  const disk = await statfs(dir);
+  if (disk.bavail * disk.bsize < bytes) throw new MeetingError("전사 엔진을 준비할 디스크 공간이 부족합니다.");
+}
+
+async function prepareAsset(dir, asset, source, signal, progress, fetchAsset) {
+  const path = pathOf(dir, asset);
+  if (await valid(path, asset, signal)) return;
+  if (!source) return downloadAsset(asset, path, signal, progress, fetchAsset);
+  const original = join(source, asset.name);
+  if (!await valid(original, asset, signal)) throw new MeetingError("지정한 폴더에서 검증된 전사 엔진 파일을 찾을 수 없습니다.");
+  await copyFile(original, path + ".part");
+  await publishAsset(path + ".part", path, asset, signal);
+}
+
+export async function prepareEngine(dir, source, signal, report, {nvidia = false, fetchAsset, ...childOptions} = {}) {
   await mkdir(dir, {recursive: true});
   const ready = await engineAvailable(dir);
+  const allowCuda = !source || (nvidia && await stat(pathOf(source, cuda)).then(
+    (info) => info.isFile(), (error) => {
+      // Report unreadable files through the optional preparation path.
+      return error.code !== "ENOENT";
+    }));
+  const selected = engineAssets(nvidia, Boolean(allowCuda));
+  const totalBytes = selected.reduce((sum, asset) => sum + asset.size, 0);
   if (!ready) {
     let missing = 0;
     for (const asset of assets) {
@@ -167,47 +216,62 @@ export async function prepareEngine(dir, source, signal, report, childOptions) {
       const partial = source ? 0 : await fileSize(path + ".part");
       missing += asset.size - (partial < asset.size ? partial : 0);
     }
-    const disk = await statfs(dir);
-    if (disk.bavail * disk.bsize < missing + 32 * 1024 * 1024) {
-      throw new MeetingError("전사 엔진을 준비할 디스크 공간이 부족합니다.");
-    }
+    await checkSpace(dir, missing + 32 * 1024 * 1024);
   }
   let completed = 0;
   for (const asset of assets) {
     signal.throwIfAborted();
-    const path = pathOf(dir, asset);
     report(completed / totalBytes, source || ready ? "전사 엔진을 확인하는 중" : "전사 엔진을 내려받는 중");
-    if (!await valid(path, asset, signal)) {
-      if (source) {
-        const original = join(source, asset.name);
-        if (!await valid(original, asset, signal)) throw new MeetingError("지정한 폴더에서 검증된 전사 엔진 파일을 찾을 수 없습니다.");
-        await copyFile(original, path + ".part");
-        await publishAsset(path + ".part", path, asset, signal);
-      } else {
-        await downloadAsset(asset, path, signal, (bytes) => report((completed + bytes) / totalBytes, "전사 엔진을 내려받는 중"));
-      }
-    }
+    await prepareAsset(dir, asset, source, signal,
+      (bytes) => report((completed + bytes) / totalBytes, "전사 엔진을 내려받는 중"), fetchAsset);
     completed += asset.size;
   }
+  const release = await extractEngine(dir, assets[0], dir, engineFiles, signal, childOptions);
+  let gpuExe, gpuWarning;
+  if (selected.includes(cuda)) {
+    try {
+      const reading = source ? "그래픽 가속 파일을 확인하는 중" : "그래픽 가속 파일을 준비하는 중";
+      report(completed / totalBytes, reading);
+      if (await fileSize(pathOf(dir, cuda)) !== cuda.size) {
+        await checkSpace(dir, source ? cuda.size : await engineDownloadBytes(dir, true));
+      }
+      await prepareAsset(dir, cuda, source, signal,
+        (bytes) => report((completed + bytes) / totalBytes, "그래픽 가속 파일을 내려받는 중"), fetchAsset);
+      const cudaDir = join(dir, "cuda-12.4");
+      await mkdir(cudaDir, {recursive: true});
+      const gpuRelease = await extractEngine(dir, cuda, cudaDir, cudaFiles, signal, childOptions);
+      gpuExe = join(gpuRelease, cudaFiles[0]);
+    } catch (error) {
+      signal.throwIfAborted();
+      const reason = error instanceof MeetingError ? error.message : error?.code === "ENOSPC"
+        ? "디스크 공간이 부족합니다." : "그래픽 가속 파일을 준비하는 중 오류가 발생했습니다.";
+      gpuWarning = "그래픽 가속 파일을 준비하지 못해 CPU로 전사했습니다. " + reason;
+    }
+  }
+  report(1, "전사 엔진 준비 완료");
+  return {exe: join(release, engineFiles[0]), vadExe: join(release, engineFiles[1]), gpuExe, gpuWarning,
+    model: pathOf(dir, assets[1]), vad: pathOf(dir, assets[2])};
+}
+
+async function extractEngine(assetDir, asset, dir, files, signal, childOptions) {
   const release = join(dir, "Release");
   let recorded;
   try { recorded = JSON.parse(await readFile(join(dir, "verified.json"), "utf8")); } catch {}
   let intact = Boolean(recorded);
   if (intact) {
-    for (const name of engineFiles) {
+    for (const name of files) {
       const path = join(release, name);
       if (!await fileSize(path) || await digest(path, signal) !== recorded[name]) { intact = false; break; }
     }
   }
   if (!intact) {
+    if (asset.extractedSize) await checkSpace(dir, asset.extractedSize);
     const extracted = await runChild(join(process.env.SystemRoot ?? "C:/Windows", "System32", "tar.exe"),
-      ["-xf", pathOf(dir, assets[0]), "-C", dir, ...engineFiles.map((name) => "Release/" + name)], {...childOptions, signal});
+      ["-xf", pathOf(assetDir, asset), "-C", dir, ...files.map((name) => "Release/" + name)], {...childOptions, signal});
     if (extracted.code !== 0) throw new MeetingError("전사 엔진의 압축을 풀 수 없습니다.");
     const hashes = {};
-    for (const name of engineFiles) hashes[name] = await digest(join(release, name), signal);
+    for (const name of files) hashes[name] = await digest(join(release, name), signal);
     await writeFile(join(dir, "verified.json"), JSON.stringify(hashes));
   }
-  report(1, "전사 엔진 준비 완료");
-  return {exe: join(release, engineFiles[0]), vadExe: join(release, engineFiles[1]),
-    model: pathOf(dir, assets[1]), vad: pathOf(dir, assets[2])};
+  return release;
 }

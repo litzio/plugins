@@ -1,7 +1,7 @@
 {
   "id": "local.meeting-notes",
   "name": "회의록",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "repository": "https://github.com/litzio/plugins",
   "description": "Windows x64에서 녹음을 전사해 회의록을 만듭니다. 플러그인 SDK 0.31.0 이상이 필요합니다.",
   "icon": "FileText",
