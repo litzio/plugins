@@ -1,0 +1,158 @@
+import {createHash} from "node:crypto";
+import {createReadStream, createWriteStream} from "node:fs";
+import {copyFile, mkdir, readFile, rename, stat, statfs, unlink, writeFile} from "node:fs/promises";
+import {join} from "node:path";
+import {Readable, Transform} from "node:stream";
+import {pipeline} from "node:stream/promises";
+import {spawn} from "node:child_process";
+
+const assets = [
+  {name: "whisper-bin-x64.zip", size: 4093849, sha: "b07ea0b1b4115a38e1a7b07debf581f0b77d999925f8acb8f39d322b0ba0a822",
+    url: "https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.6/whisper-bin-x64.zip"},
+  {name: "ggml-large-v3-turbo-q5_0.bin", size: 574041195, sha: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/98aa99a0a9db05ae2342309f5096248665f7cba3/ggml-large-v3-turbo-q5_0.bin"},
+  {name: "ggml-silero-v6.2.0.bin", size: 885098, sha: "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
+    url: "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin"},
+];
+const engineFiles = ["whisper-cli.exe", "whisper-vad-speech-segments.exe",
+  "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll"];
+const pathOf = (dir, asset) => join(dir, asset.name);
+const totalBytes = assets.reduce((sum, asset) => sum + asset.size, 0);
+const fileSize = async (path) => (await stat(path).catch((error) => {
+  if (error.code !== "ENOENT") throw error;
+}))?.size ?? 0;
+const remove = (path) => unlink(path).catch((error) => { if (error.code !== "ENOENT") throw error; });
+
+export class MeetingError extends Error {}
+export const engineDirectory = (dir) => join(dir, "whisper-v1.8.6");
+export async function engineAvailable(dir) {
+  if (!dir) return false;
+  for (const asset of assets) if (await fileSize(pathOf(dir, asset)) !== asset.size) return false;
+  return true;
+}
+
+async function digest(path, signal) {
+  const hash = createHash("sha256");
+  for await (const bytes of createReadStream(path, {signal})) hash.update(bytes);
+  return hash.digest("hex");
+}
+async function valid(path, asset, signal) {
+  return await fileSize(path) === asset.size && await digest(path, signal) === asset.sha;
+}
+
+export async function downloadAsset(asset, path, signal, progress, fetchAsset = fetch) {
+  const part = path + ".part";
+  const previous = await fileSize(part);
+  let offset = previous <= asset.size ? previous : 0;
+  if (offset < asset.size) {
+    const response = await fetchAsset(asset.url, {signal, headers: offset ? {Range: "bytes=" + offset + "-"} : {}});
+    if (response.status === 200) offset = 0;
+    else if (!offset || response.status !== 206 ||
+        response.headers.get("content-range") !== "bytes " + offset + "-" + (asset.size - 1) + "/" + asset.size) {
+      await response.body?.cancel();
+      throw new MeetingError("전사 엔진을 내려받을 수 없습니다. 연결을 확인하거나 엔진 파일 위치를 지정하세요.");
+    }
+    let bytes = offset;
+    await pipeline(Readable.fromWeb(response.body), new Transform({
+      transform(chunk, _encoding, callback) {
+        bytes += chunk.length;
+        if (bytes > asset.size) return callback(new MeetingError("전사 엔진 파일 크기가 배포 정보와 다릅니다."));
+        progress(bytes);
+        callback(null, chunk);
+      },
+    }), createWriteStream(part, {flags: offset ? "a" : "w"}), {signal});
+  }
+  await publishAsset(part, path, asset, signal);
+}
+
+async function publishAsset(part, path, asset, signal) {
+  if (await fileSize(part) < asset.size) {
+    throw new MeetingError("전사 엔진 다운로드가 중단됐습니다. 다시 시도하면 이어받습니다.");
+  }
+  if (!await valid(part, asset, signal)) {
+    await remove(part);
+    throw new MeetingError("전사 엔진 파일의 검증에 실패했습니다. 공식 배포 파일을 사용하세요.");
+  }
+  signal.throwIfAborted();
+  await rename(part, path);
+}
+
+export function runChild(bin, args, {signal, onSpawn, onExit, cancellable = true} = {}) {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, {windowsHide: true, stdio: ["ignore", "pipe", "pipe"]});
+    const stop = () => child.kill();
+    if (cancellable) signal?.addEventListener("abort", stop, {once: true});
+    onSpawn?.(child.pid);
+    if (cancellable && signal?.aborted) stop();
+    let stdout = "", stderr = "", spawnError;
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      if (stdout.length <= 16 * 1024 * 1024) stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr = (stderr + chunk).slice(-8192); });
+    child.once("error", (error) => { spawnError = error; });
+    child.once("close", (code) => {
+      signal?.removeEventListener("abort", stop);
+      onExit?.();
+      if (cancellable && signal?.aborted) reject(signal.reason);
+      else if (spawnError) reject(spawnError);
+      else resolve({code, stdout, stderr});
+    });
+  });
+}
+
+export async function prepareEngine(dir, source, signal, report, childOptions) {
+  await mkdir(dir, {recursive: true});
+  const ready = await engineAvailable(dir);
+  if (!ready) {
+    let missing = 0;
+    for (const asset of assets) {
+      const path = pathOf(dir, asset);
+      if (await valid(path, asset, signal)) continue;
+      const partial = source ? 0 : await fileSize(path + ".part");
+      missing += asset.size - (partial < asset.size ? partial : 0);
+    }
+    const disk = await statfs(dir);
+    if (disk.bavail * disk.bsize < missing + 32 * 1024 * 1024) {
+      throw new MeetingError("전사 엔진을 준비할 디스크 공간이 부족합니다.");
+    }
+  }
+  let completed = 0;
+  for (const asset of assets) {
+    signal.throwIfAborted();
+    const path = pathOf(dir, asset);
+    report(completed / totalBytes, source || ready ? "전사 엔진을 확인하는 중" : "전사 엔진을 내려받는 중");
+    if (!await valid(path, asset, signal)) {
+      if (source) {
+        const original = join(source, asset.name);
+        if (!await valid(original, asset, signal)) throw new MeetingError("지정한 폴더에서 검증된 전사 엔진 파일을 찾을 수 없습니다.");
+        await copyFile(original, path + ".part");
+        await publishAsset(path + ".part", path, asset, signal);
+      } else {
+        await downloadAsset(asset, path, signal, (bytes) => report((completed + bytes) / totalBytes, "전사 엔진을 내려받는 중"));
+      }
+    }
+    completed += asset.size;
+  }
+  const release = join(dir, "Release");
+  let recorded;
+  try { recorded = JSON.parse(await readFile(join(dir, "verified.json"), "utf8")); } catch {}
+  let intact = Boolean(recorded);
+  if (intact) {
+    for (const name of engineFiles) {
+      const path = join(release, name);
+      if (!await fileSize(path) || await digest(path, signal) !== recorded[name]) { intact = false; break; }
+    }
+  }
+  if (!intact) {
+    const extracted = await runChild(join(process.env.SystemRoot ?? "C:/Windows", "System32", "tar.exe"),
+      ["-xf", pathOf(dir, assets[0]), "-C", dir, ...engineFiles.map((name) => "Release/" + name)], {...childOptions, signal});
+    if (extracted.code !== 0) throw new MeetingError("전사 엔진의 압축을 풀 수 없습니다.");
+    const hashes = {};
+    for (const name of engineFiles) hashes[name] = await digest(join(release, name), signal);
+    await writeFile(join(dir, "verified.json"), JSON.stringify(hashes));
+  }
+  report(1, "전사 엔진 준비 완료");
+  return {exe: join(release, engineFiles[0]), vadExe: join(release, engineFiles[1]),
+    model: pathOf(dir, assets[1]), vad: pathOf(dir, assets[2])};
+}
