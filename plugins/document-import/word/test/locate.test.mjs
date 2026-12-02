@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, copyFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { fillFigurePlaces, locate, locateStats, normalize } from "../locate.mjs";
+import { fillFigurePlaces, locate, locateStats, normalize, textStream } from "../locate.mjs";
 import { readDocx } from "../docx.mjs";
 import { convert } from "../rules.mjs";
 
@@ -41,6 +41,22 @@ test("M7 non-BMP letters and the following blocks match their own page and box",
     { page: 0, boxes: [{ page: 0, x0: 72, top: 90, x1: 87, bottom: 100 }] },
     { page: 1, boxes: [{ page: 1, x0: 72, top: 100, x1: 77, bottom: 110 }] },
     { page: 2, boxes: [{ page: 2, x0: 72, top: 120, x1: 77, bottom: 130 }] },
+  ]);
+});
+
+test("M7 ASCII, Korean, combining marks and compatibility characters keep source offsets", () => {
+  const str = "한A\u0301ﬃ𠮷Z";
+  const pages = [{ width: 600, height: 800, items: [{ str, x0: 60, x1: 120, top: 90, bottom: 100 }] },
+    page(["다음 B", 120])];
+  const stream = textStream(pages);
+  assert.equal(stream.text, "한affi𠮷z다음b");
+  assert.equal(normalize(str), "한affi𠮷z");
+  assert.deepEqual(stream.pageStart, [0, 8, 11]);
+  assert.deepEqual(stream.x0.slice(0, 8), [60, 70, 90, 90, 90, 100, 100, 110]);
+  assert.deepEqual(stream.x1.slice(0, 8), [70, 80, 100, 100, 100, 110, 110, 120]);
+  assert.deepEqual(locate([para("한AFFI𠮷z"), para("다음 b")], { pages }), [
+    { page: 0, boxes: [{ page: 0, x0: 60, top: 90, x1: 120, bottom: 100 }] },
+    { page: 1, boxes: [{ page: 1, x0: 72, top: 120, x1: 92, bottom: 130 }] },
   ]);
 });
 

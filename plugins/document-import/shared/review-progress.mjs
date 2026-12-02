@@ -27,9 +27,14 @@ function serialize(file, operation) {
   return result.finally(() => { if (writes.get(file) === result) writes.delete(file); });
 }
 
-async function readProgress(file, source) {
-  const total = source.pages?.length ?? source.source?.pages?.length ?? 0;
-  const generation = JSON.stringify([source.convertedAt ?? null, (source.pdf ?? source.word)?.sha256]);
+export function reviewSource(source) {
+  return {
+    total: source.pages?.length ?? source.source?.pages?.length ?? 0,
+    generation: JSON.stringify([source.convertedAt ?? null, (source.pdf ?? source.word)?.sha256]),
+  };
+}
+
+async function readProgress(file, {total, generation}) {
   let pages = [], checks = [];
   try {
     const saved = JSON.parse(await readFile(file, "utf8"));
@@ -56,13 +61,13 @@ async function writeProgress(file, progress, pages, checks) {
   return { ...progress, pages, checks, token: digest([generation, pages, checks]) };
 }
 
-export async function reviewProgress(side, update) {
+export async function reviewProgress(side, update, knownSource) {
   const file = side.replace(/-source\.json$/, "-review.json");
   const source = async () => JSON.parse(await readFile(side, "utf8"));
-  if (!update) return readProgress(file, await source());
+  if (!update) return readProgress(file, knownSource ?? reviewSource(await source()));
   return serialize(file, async () => {
     const current = await source();
-    const progress = await readProgress(file, current);
+    const progress = await readProgress(file, reviewSource(current));
     if (update.token !== progress.token || update.revision !== current.revision) return { ...progress, conflict: true };
     const pages = [...new Set(update.pages)].filter(page => Number.isInteger(page) && page >= 0 && page < progress.total).sort((a, b) => a - b);
     const checks = [...new Set(update.checks)].filter(id => typeof id === "string");
@@ -79,7 +84,7 @@ export async function invalidateReview(side, source, affected) {
     return await serialize(file, async () => {
       const current = JSON.parse(await readFile(side, "utf8"));
       if (current.revision !== source.revision) return undefined;
-      const progress = await readProgress(file, current);
+      const progress = await readProgress(file, reviewSource(current));
       const pages = progress.pages.filter(page => !changed.has(page));
       const removedPages = progress.pages.filter(page => changed.has(page));
       if (!removedPages.length) return { data: progress };

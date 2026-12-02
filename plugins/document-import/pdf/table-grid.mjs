@@ -105,9 +105,10 @@ export function buildGrid(box, rulings, words, graphics = [], footnoteLabels) {
     const i=ys.findIndex((a,k)=>k<R && y>=a-0.5 && y<=ys[k+1]+0.5),j=xs.findIndex((a,k)=>k<C && x>=a-0.5 && x<=xs[k+1]+0.5);
     if(i<0||j<0) grid.outside.push(w.id);else cells.get(root(i*C+j)).words.push(w);
   }
+  const interiorRules = rulings.filter(s=>s.axis==='h'&&!ys.some(y=>Math.abs(y-s.pos)<2));
   grid.cells=[...cells.values()].map(({words,slots,...c})=>{
     const l=xs[c.c0],r=xs[c.c1],t=ys[c.r0],bottom=ys[c.r1];
-    const graphic=rulings.some(s=>s.axis==='h'&&!ys.some(y=>Math.abs(y-s.pos)<2)&&s.pos>t+2&&s.pos<bottom-2&&s.a>l+2&&s.b<r-2)
+    const graphic=interiorRules.some(s=>s.pos>t+2&&s.pos<bottom-2&&s.a>l+2&&s.b<r-2)
       || graphics.some(g=>(g.image||(!g.rectangle&&(g.box[2]-g.box[0])*(g.box[3]-g.box[1])<(r-l)*(bottom-t)*0.5))&&g.box[0]>l+1&&g.box[2]<r-1&&g.box[1]>t+1&&g.box[3]<bottom-1);
     return {...c,graphic,...cellText(words,graphic,footnoteLabels),wordIds:words.map(w=>w.id)};
   }).sort((a,b)=>a.r0-b.r0||a.c0-b.c0);

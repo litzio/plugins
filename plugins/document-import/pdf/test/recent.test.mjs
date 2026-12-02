@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { listConverted } from "../recent.mjs";
+import { reviewProgress } from "../../shared/review-progress.mjs";
 import { recentDate } from "../../shared/time.mjs";
 
 test("recent dates use Korean midnight and keep the year on older dates", () => {
@@ -71,6 +72,40 @@ test("recent folders scan PDF output folders, keep readable rows (M2 / V-10), an
     assert.equal((await listConverted([root],async()=>({status:"approved"}))).rows[0].state, "원본 없음");
     await rm(path.join(output, "sample.md"));
     assert.equal((await listConverted([root],async()=>({status:"approved"}))).rows.length, 0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a recent PDF row keeps its own review generation when the source is reconverted during inspection", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "pdf-recent-generation-"));
+  try {
+    const output = path.join(root, "sample");
+    await mkdir(output);
+    const side = path.join(output, "sample.pdf-source.json");
+    const bytes = Buffer.from("public fixture");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const first = { pdf: { name: "sample.pdf", sha256 }, pages: [{}], blocks: [],
+      convertedAt: "2026-11-23T00:00:00.123Z", revision: "first" };
+    await writeFile(path.join(root, "sample.pdf"), bytes);
+    await writeFile(path.join(output, "sample.md"), "saved");
+    await writeFile(side, JSON.stringify(first));
+    const sources = new WeakMap();
+    const inspect = async () => {
+      const next = { ...first, convertedAt: "2026-11-24T00:00:00.123Z", pages: [{}, {}], revision: "next" };
+      await writeFile(side, JSON.stringify(next));
+      const { token } = await reviewProgress(side);
+      await reviewProgress(side, { token, revision: next.revision, pages: [0, 1], checks: [] });
+      return { status: "draft" };
+    };
+    const { rows: [row], incomplete } = await listConverted([root], inspect, sources);
+    assert.equal(incomplete, false);
+    assert.equal(row.pages, 1);
+    const progress = await reviewProgress(row.id, undefined, sources.get(row));
+    assert.deepEqual([progress.total, progress.pages], [1, []]);
+    const { rows: [updated] } = await listConverted([root], async () => ({ status: "draft" }), sources);
+    const current = await reviewProgress(updated.id, undefined, sources.get(updated));
+    assert.deepEqual([updated.pages, current.total, current.pages], [2, 2, [0, 1]]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
