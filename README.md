@@ -6,6 +6,8 @@
 
 [메일 열람](plugins/mail-viewer/README.md)은 메일 파일(.eml)을 열어 제목, 사람, 날짜, 본문과 첨부 목록을 보여 주는 파일럿이다.
 
+[Excalidraw](plugins/excalidraw/README.md)는 탐색기에서 Excalidraw SVG 그림을 열고 같은 파일에 저장한다.
+
 [회의록](plugins/meeting-notes/README.md)은 Windows x64에서 녹음을 전사해 원본 옆에 시각별 회의록을 만든다.
 
 작업 규칙은 [AGENTS.md](AGENTS.md)에 있다.
