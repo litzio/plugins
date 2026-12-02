@@ -14,7 +14,17 @@ const BULLET = /^[—–•\-]\s*/;
 const END = /[.:;?!)\]”"]$|\[\^\w+\]$/;
 // L-05: a list item continues the previous page's list when it has the same marker
 // shape and the next number (or the same bullet) at the same indentation.
-const romans = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"];
+const romanDigits = { i: 1, v: 5, x: 10, l: 50, c: 100, d: 500, m: 1000 };
+export function romanValue(marker) {
+  const text = marker.toLowerCase();
+  if (!text || (marker !== text && marker !== marker.toUpperCase()) ||
+      !/^m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$/.test(text))
+    return 0;
+  return [...text].reduce((total, digit, i) => {
+    const value = romanDigits[digit];
+    return total + (value < romanDigits[text[i + 1]] ? -value : value);
+  }, 0);
+}
 function nextMarker(a, b) {
   const ordered = /^(\(?)([a-z]+|\d+)\)$/i,
     x = a.match(ordered),
@@ -25,8 +35,8 @@ function nextMarker(a, b) {
   if (/^\d+$/.test(u) || /^\d+$/.test(v))
     return /^\d+$/.test(u) && /^\d+$/.test(v) && +v === +u + 1;
   if ((u === u.toLowerCase()) !== (v === v.toLowerCase())) return false;
-  const r = romans.indexOf(u.toLowerCase());
-  if (r >= 0 && romans[r + 1] === v.toLowerCase()) return true;
+  const r = romanValue(u);
+  if (r && romanValue(v) === r + 1) return true;
   return u.length === 1 && v.length === 1 && v.charCodeAt(0) === u.charCodeAt(0) + 1;
 }
 const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, ""),
@@ -141,7 +151,7 @@ function classifyLines(pages, profile, sheetPages = new Map()) {
     for (const l of ls)
       if (
         (pages[i].footerTop != null ? l.y0 >= pages[i].footerTop : margin(l, i)) &&
-        (pages[i].footerTop != null || (seen.get(key(l)) || 0) >= pages.length * 0.3 ||
+        (pages[i].footerTop != null || (seen.get(key(l)) || 0) >= Math.max(2, pages.length * 0.3) ||
           /^[ivxlc\d]+$/.test(l.plain))
       )
         l.kind = "margin";
@@ -280,6 +290,8 @@ function classifyLines(pages, profile, sheetPages = new Map()) {
   });
   return { pages, all, body };
 }
+export class RotatedPageError extends Error {}
+
 function convert(raw, excludedPages = [], profileName) {
   const selectedProfile = profileOf(raw, profileName);
   const profile = selectedProfile.name === "sheet" ? profiles.generic : selectedProfile;
@@ -291,6 +303,9 @@ function convert(raw, excludedPages = [], profileName) {
   )
     throw new Error("제외할 쪽 번호가 올바르지 않습니다.");
   const omitted = new Set(excludedPages);
+  const rotated = pages.findIndex((p, i) => p.rotation && !omitted.has(i + 1));
+  if (rotated !== -1)
+    throw new RotatedPageError(`PDF ${rotated + 1}쪽이 ${pages[rotated].rotation}° 회전되어 변환할 수 없습니다. 이 쪽을 제외하고 다시 변환해 주세요.`);
   const sheetPages = new Map();
   if (selectedProfile.name === "sheet") {
     pages.forEach((p,i)=>{
