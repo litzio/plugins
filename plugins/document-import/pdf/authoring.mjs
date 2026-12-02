@@ -1,12 +1,44 @@
 import { decorate } from "./inline-styles.mjs";
 import { imageKeys } from "./output.mjs";
 import { withSourceEndnotes } from "../shared/endnote-numbering.mjs";
-import { footnoteContent, BULLET, reconcileFootnotes, sameTableColumns, tablePagePairs } from "./rules.mjs";
+import { footnoteContent, BULLET, reconcileFootnotes, romanValue, sameTableColumns, tablePagePairs } from "./rules.mjs";
 import { profiles } from "./profiles/index.mjs";
 import { captionTargets, figureTableLabels, referenceText, refsFor, cellReferences } from "./references.mjs";
 import { references } from "./corrections.mjs";
 import { tableFits, tableHeader } from "./structure.mjs";
 import { complexTable, complexTableWarning } from "./complex-table.mjs";
+
+const orderedMarker = /^([a-z]+|\d+)\)$/i;
+const upper = text => text === text.toUpperCase();
+
+function romanItems(blocks) {
+  const confirmed = new Set();
+  const peers = [];
+  let lastPage;
+  for (const b of blocks) {
+    if (b.kind === "footnote") continue;
+    if (b.kind !== "list") {
+      peers.length = 0;
+      continue;
+    }
+    if (b.page !== lastPage && !b.continuesList) peers.length = 0;
+    lastPage = b.page;
+    const level = b.level ?? 1;
+    const prior = peers[level - 1];
+    const previous = prior?.marker?.match(orderedMarker)?.[1];
+    const current = b.marker?.match(orderedMarker)?.[1];
+    if (previous && current && upper(previous) === upper(current)) {
+      const value = romanValue(previous);
+      if (value && romanValue(current) === value + 1) {
+        confirmed.add(prior);
+        confirmed.add(b);
+      }
+    }
+    peers.length = level;
+    peers[level - 1] = b;
+  }
+  return confirmed;
+}
 
 function authoring(result, limits = { tableRows: 500, tableColumns: 32, tableCells: 8000, blocks: 5000 }, sourceEndnotes = false) {
   reconcileFootnotes(result);
@@ -43,6 +75,7 @@ function authoring(result, limits = { tableRows: 500, tableColumns: 32, tableCel
   };
   let listRun = [],
     lastList = null;
+  const roman = romanItems(blocks);
   const tables = new Set(blocks.filter(b => b.kind === "table" && b.table).map(b => b.id));
   const notesByTable = new Map(), keptNotes = new Set();
   for (const b of blocks) {
@@ -87,48 +120,19 @@ function authoring(result, limits = { tableRows: 500, tableColumns: 32, tableCel
         : { kind: "footnote", label: m[1], ...(rich ? { content: body } : { text: m[2] }) };
     } else if (b.kind === "list") {
       const marker = b.marker || b.text.match(BULLET)?.[0]?.trim() || "";
-      const m = marker.match(/^([a-z]+|\d+)\)$/i);
-      const roman =
-        m &&
-        /^(?:i|ii|iii|iv|v|vi|vii|viii|ix|x)$/i.test(m[1]) &&
-        (m[1].length > 1 ||
-          blocks.some(
-            (x) =>
-              x.kind === "list" &&
-              x.level === b.level &&
-              /^ii\)$/i.test(x.marker || ""),
-          ));
-      const style = m
-        ? /^\d+$/.test(m[1])
-          ? "decimal"
-          : roman
-            ? m[1] === m[1].toUpperCase()
-              ? "upper-roman"
-              : "lower-roman"
-            : m[1] === m[1].toUpperCase()
-              ? "upper-alpha"
-              : "lower-alpha"
-        : null;
-      const romans = [
-        "i",
-        "ii",
-        "iii",
-        "iv",
-        "v",
-        "vi",
-        "vii",
-        "viii",
-        "ix",
-        "x",
-      ];
-      const start = m
-        ? style === "decimal"
-          ? +m[1]
-          : roman
-            ? romans.indexOf(m[1].toLowerCase()) + 1
-            : m[1].toLowerCase().charCodeAt(0) - 96
-        : 1;
-      const ordered = !!m && start > 0;
+      const value = marker.match(orderedMarker)?.[1];
+      let style, start;
+      if (value && /^\d+$/.test(value)) {
+        style = "decimal";
+        start = Number(value);
+      } else if (roman.has(b)) {
+        style = upper(value) ? "upper-roman" : "lower-roman";
+        start = romanValue(value);
+      } else if (value?.length === 1) {
+        style = upper(value) ? "upper-alpha" : "lower-alpha";
+        start = value.toLowerCase().charCodeAt(0) - 96;
+      }
+      const ordered = start > 0;
       const list = {
         kind: "list",
         ordered,

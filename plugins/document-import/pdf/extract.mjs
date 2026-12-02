@@ -75,6 +75,13 @@ export async function extractBytes(bytes) {
   const pages = [];
   for (let pno = 1; pno <= doc.numPages; pno++) {
     const page = await doc.getPage(pno);
+    if (page.rotate) {
+      const { width, height } = page.getViewport({ scale: 1 });
+      pages.push({ width, height, rotation: page.rotate, raw: [], nchars: 0,
+        shapes: [], images: [], figures: [], tables: [], rulings: [], links: [], graphics: [] });
+      page.cleanup();
+      continue;
+    }
     const [vx0, vy0, vx1, vy1] = page.view;
     const H = vy1 - vy0, W = vx1 - vx0;
     const top = (y) => H - (y - vy0);

@@ -8,7 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { inspectDocument } from "./document-io.mjs";
 import { extractBytes } from "./extract.mjs";
 import { createExtractionCache } from "./extraction-cache.mjs";
-import { convert, suggestExcludedPages } from "./rules.mjs";
+import { convert, RotatedPageError, suggestExcludedPages } from "./rules.mjs";
 import { listConverted } from "./recent.mjs";
 import { correctionHandler } from "./correct-host.mjs";
 import { snapshotNodes, assertMapping } from "./corrections.mjs";
@@ -202,8 +202,13 @@ export function activate(context = {}) {
         const t = performance.now(),
           extraction = extractedFile(await verifiedPdf(s), s.digest),
           raw = await extraction.promise,
-          extracted = performance.now(),
-          result = convert(raw, excludedPages);
+          extracted = performance.now();
+        let result;
+        try { result = convert(raw, excludedPages); }
+        catch (e) {
+          if (e instanceof RotatedPageError) throw new PluginPublicError("pdf_import_failed", e.message);
+          throw e;
+        }
         s.result = result;
         s.assetsBefore = new Set(await readdir(path.join(path.dirname(s.doc), "assets")).catch(e => { if(e.code === "ENOENT") return []; throw e; }));
         return {

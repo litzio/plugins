@@ -619,10 +619,12 @@ function Screen({
     setPickerHelp(false);
     const replacing = hasDocument;
     let failure = "PDF 구조를 분석하지 못했습니다.";
+    let phase;
     function stage(label, failureLabel, progress) {
       failure = failureLabel;
       setStatus(label);
       const key = label.startsWith("이전 문서") ? "이전 문서 정리" : label.startsWith("구조") ? "구조 분석" : label.startsWith("그림") ? "그림 만들기" : label.startsWith("문서") ? "문서 저장" : "원본 연결";
+      phase = key;
       setConversion({replacing, key, progress});
     }
     try {
@@ -646,6 +648,10 @@ function Screen({
     } catch (e) {
       setError(e.message || "변환에 실패했습니다.");
       setStatus(failure);
+      if (phase === "구조 분석") {
+        setConversion(null);
+        setPicking(true);
+      }
     } finally {
       setBusy(false);
     }
@@ -714,10 +720,11 @@ function Screen({
     },
     [mapping, content.onRead],
   );
+  const conversionSteps = ["구조 분석", "그림 만들기",
+    ...(conversion?.replacing ? ["이전 문서 정리"] : []), "문서 저장", "원본 연결"];
   const flow = {kind:"pdf", profile:mapping?.profile ?? result?.profile, phase:conversion?.key,
     failed:!!conversion && !!error, approved:documentStatus === "approved",
     viewed:seen.size > 0 || (review.data?.pages.length ?? 0) > 0, remaining, progressInToolbar:true};
-  const steps = ["구조 분석", "그림 만들기", ...(conversion?.replacing ? ["이전 문서 정리"] : []), "문서 저장", "원본 연결"];
   if (!file && !busy) return null;
   const applyEquation = () => {
     if (!equationPreview?.step || busy || stale || equation.composing) return;
@@ -806,7 +813,7 @@ function Screen({
       {folderNotice}
       {!conversion && error && <ui.Notice tone="error">{error}</ui.Notice>}
       {conversion && <div style={{width:'min(100%, 560px)',margin:'var(--space-8) auto',display:'flex',flexDirection:'column',gap:'var(--space-4)'}}>
-        <ui.Steps steps={steps} current={steps.indexOf(conversion.key)}/>
+        <ui.Steps steps={conversionSteps} current={conversionSteps.indexOf(conversion.key)}/>
         {error ? <ui.Notice tone="error">{status} {error}</ui.Notice> : <ui.Progress value={conversion.progress?.value} label={conversion.progress?.label || conversion.key}/>}
       </div>}
       {!picking && stale && (
