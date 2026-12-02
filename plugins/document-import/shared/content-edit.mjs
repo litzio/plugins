@@ -42,6 +42,13 @@ export function useContentEdit(React, { follow, apply, revision, enabled, paused
   live.current = { follow, apply, enabled, paused };
   // An action that would close the view waits until its edits are saved and checked.
   const waiting = useRef(null);
+  const saveBlocked = () => stateRef.current === 'failed' || stateRef.current === 'conflict';
+  const flushWaiting = () => {
+    if (stateRef.current !== 'clean' || queued.current) return;
+    const go = waiting.current;
+    waiting.current = null;
+    go?.();
+  };
   if (revision !== undefined && queued.current === 0) revisionRef.current = revision;
   // One check at a time, in order; each one sees the revision the previous one moved to.
   // A save gives the revision it started from; an earlier check may already have reached it.
@@ -56,6 +63,7 @@ export function useContentEdit(React, { follow, apply, revision, enabled, paused
       try { result = await live.current.follow(save ? save.previousRevision : revisionRef.current, trigger, saved); }
       catch (e) { result = { error: e }; }
       const outcome = result?.error ? { kind: 'error', message: result.error.message } : followOutcome(result, viewRevision.current);
+      if (outcome.kind === 'stale' || (trigger === 'save' && outcome.kind === 'error')) waiting.current = null;
       if (outcome.kind === 'moved') revisionRef.current = outcome.revision;
       if (outcome.kind === 'none') {
         performance.clearMeasures('document-import-poll');
@@ -67,12 +75,14 @@ export function useContentEdit(React, { follow, apply, revision, enabled, paused
     }).catch(() => {}).finally(() => {
       queued.current--;
       if (trigger === 'save') setConfirming(n => n - 1);
+      flushWaiting();
     });
     return queue.current;
   };
   const onEditStateChange = useCallback(s => {
     if (s.state === 'conflict') conflicts.current++;
     stateRef.current = s.state; viewRevision.current = s.revision;
+    if (saveBlocked()) waiting.current = null;
     setState(s.state);
   }, []);
   // The view's own save: the mapping moves from the revision the save started from.
@@ -97,13 +107,8 @@ export function useContentEdit(React, { follow, apply, revision, enabled, paused
     run('poll');
   }, []);
   const pending = () => stateRef.current !== 'clean' || queued.current > 0;
-  useEffect(() => {
-    if (!waiting.current) return;
-    if (state === 'failed' || state === 'conflict') { waiting.current = null; return; }
-    if (state !== 'clean' || confirming) return;
-    const go = waiting.current; waiting.current = null;
-    queue.current.then(go);
-  }, [state, confirming]);
+  useEffect(flushWaiting, [state, confirming]);
+  useEffect(() => () => { waiting.current = null; }, []);
   return {
     state, confirming: confirming > 0,
     held: state !== 'clean' || confirming > 0,
@@ -114,7 +119,11 @@ export function useContentEdit(React, { follow, apply, revision, enabled, paused
     pending,
     // Leaving the view (going back, choosing another file) waits for its edits: focus leaving the
     // view starts their save. A failed save or a conflict keeps the screen.
-    afterSave: go => { if (pending()) waiting.current = go; else go(); },
+    afterSave: go => {
+      if (saveBlocked()) return;
+      if (pending()) waiting.current = go;
+      else go();
+    },
     documentProps: { editContent: !!enabled, onEditStateChange, onSave },
     onRead, poll,
   };

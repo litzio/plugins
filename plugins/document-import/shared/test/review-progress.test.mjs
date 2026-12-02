@@ -1,10 +1,55 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { invalidateReview, pagesForPaths, reviewProgress } from "../review-progress.mjs";
 import { checkKey, remainingChecks, reviewReleaseNotice, reviewStep, reviewTargets, reviewThrough } from "../review-navigation.mjs";
+import { mountHook } from "./hook-harness.mjs";
+
+test("M9 / V-11 an undo from before a conflict cannot remove another reviewer's marks", async () => {
+  // This screen module uses plain JS with the screen's .jsx extension.
+  const moduleUrl = new URL("../review-state.jsx", import.meta.url).href;
+  const loader = registerHooks({
+    load(url, context, nextLoad) {
+      return nextLoad(url, url === moduleUrl ? { ...context, format: "module" } : context);
+    },
+  });
+  const { useReview } = await import(moduleUrl).finally(() => loader.deregister());
+  const dir = await mkdtemp(path.join(tmpdir(), "import-review-undo-"));
+  const id = path.join(dir, "fixture.pdf-source.json");
+  try {
+    await writeFile(id, JSON.stringify({ pages: [{}, {}, {}], pdf: { sha256: "fixture" }, revision: "rev" }));
+    const invoke = (_operation, { id, update }) => reviewProgress(id, update);
+    const ready = Promise.withResolvers();
+    const render = mountHook(React => useReview(React, async (...args) => {
+      const data = await invoke(...args);
+      ready.resolve();
+      return data;
+    }, id, "first", "rev", true));
+    render();
+    await ready.promise;
+    await Promise.resolve();
+    await render().save([0], [], { recordUndo: true });
+    const undo = render().pageUndo;
+    assert.equal(undo.token, render().data.token);
+    assert.equal(await render().save(undo.pages, [], { token: undo.token }), true);
+    assert.deepEqual((await reviewProgress(id)).pages, []);
+    assert.equal(render().pageUndo, null);
+    await render().save([0], [], { recordUndo: true });
+    const staleUndo = render().pageUndo;
+    const staleUndoToken = staleUndo.token;
+    await reviewProgress(id, { token: staleUndoToken, revision: "rev", pages: [0, 1], checks: [] });
+    assert.equal(await render().save([0, 2], []), false);
+    assert.equal(render().pageUndo, null);
+    assert.match(render().error, /최신 표시/);
+    assert.equal(await render().save(staleUndo.pages, [], { token: staleUndoToken }), false);
+    assert.deepEqual((await reviewProgress(id)).pages, [0, 1]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("V-07 old results, concurrent review saves, correction and reconversion", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "import-review-test-"));

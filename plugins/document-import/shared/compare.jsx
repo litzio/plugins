@@ -87,7 +87,6 @@ export default function Compare({
   const [tip, setTip] = useState(null);
   const [checkAt, setCheckAt] = useState(-1);
   const [navigationMode, setNavigationMode] = useState("checks");
-  const [reviewUndo, setReviewUndo] = useState(null);
   const pane = useRef(null), scrollTimer = useRef(null), scrollOwner = useRef(null), sourceAuto = useRef(null);
   const documentLayout = useRef(null), alignRequest = useRef(0), pairHeld = useRef(false);
   const content = useRef(null), drag = useRef(null), [band, setBand] = useState(null);
@@ -378,10 +377,9 @@ export default function Compare({
     else if (navigationMode === "pages") moveToPage(item);
     else { scrollOwner.current = null; setCheckAt(-1); select(item, true); }
   }
-  async function saveReview(nextPages, nextChecks, recordUndo = true) {
+  function saveReview(nextPages, nextChecks, options = { recordUndo: true }) {
     if (reviewDisabled || editing()) return;
-    const previous = review.data;
-    if (await review.save(nextPages, nextChecks)) setReviewUndo(recordUndo ? { ...previous, revision } : null);
+    return review.save(nextPages, nextChecks, options);
   }
   function togglePage(index) {
     if (reviewDisabled || editing()) return;
@@ -632,7 +630,7 @@ export default function Compare({
 
   const checkOnReviewedPage = visibleCheck && reviewed.has(checkPage(visibleCheck, byId));
   const checkCleared = visibleCheck && cleared.has(checkKey(visibleCheck, byId));
-  const hasPageUndo = reviewUndo && reviewUndo.generation === review?.data?.generation && reviewUndo.revision === revision;
+  const pageUndo = review?.pageUndo;
   return <>
     <style>{`
 .compare-pane-labels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -719,8 +717,8 @@ export default function Compare({
         <span>원본 · {pageNo} / {pages.length}쪽</span>
         {hasReview && <ui.Button variant="ghost" title={`1~${pageNo}쪽을 검수함으로 표시`}
           disabled={reviewDisabled || !unreadPages.some(index => index <= visiblePage)} onClick={markThrough}>여기까지 검수함</ui.Button>}
-        {hasPageUndo && <ui.Button variant="ghost" disabled={reviewDisabled}
-          onClick={() => saveReview(reviewUndo.pages, [...cleared], false)}>검수 표시 되돌리기</ui.Button>}
+        {pageUndo && <ui.Button variant="ghost" disabled={reviewDisabled}
+          onClick={() => saveReview(pageUndo.pages, [...cleared], { token: pageUndo.token })}>검수 표시 되돌리기</ui.Button>}
       </div>
       <div className="type-item-name">변환된 문서</div>
     </div>

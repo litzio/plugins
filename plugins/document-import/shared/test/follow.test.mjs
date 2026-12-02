@@ -2,11 +2,68 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { structureOf, sameStructure, changedRange, editedBlocks, keepHistory, savedNodes, savedStructure, topsOf } from '../follow.mjs';
 import { applyTracker, SHOWN_WAIT_MS } from '../document-apply.mjs';
-import { followOutcome, editStatus, editReason } from '../content-edit.mjs';
+import { followOutcome, editStatus, editReason, useContentEdit } from '../content-edit.mjs';
+import { mountHook } from './hook-harness.mjs';
 
 const p = (i, text, type = 'paragraph') => ({ path: [i], type, content: [{ kind: 'text', text }] });
 const cell = (i, r, c, text) => ({ path: [i, r, c], type: 'cell', content: [{ kind: 'text', text }] });
 const doc = texts => texts.map((t, i) => p(i, t));
+
+test('L1 / V-13 a single click leaves the comparison when its unchanged poll ends', async () => {
+  const check = Promise.withResolvers();
+  const render = mountHook(React => useContentEdit(React, {
+    follow: () => check.promise, apply: () => {}, revision: 'rev', enabled: true,
+  }));
+  let actions = 0;
+  const content = render();
+  content.poll();
+  content.afterSave(() => actions++);
+  assert.equal(actions, 0);
+  check.resolve({ unchanged: true });
+  await content.settled();
+  render();
+  assert.equal(actions, 1);
+});
+
+test('L1 / V-13 navigation waits for the last queued check and runs once', async () => {
+  const poll = Promise.withResolvers(), save = Promise.withResolvers();
+  const render = mountHook(React => useContentEdit(React, {
+    follow: (_revision, trigger) => trigger === 'poll' ? poll.promise : save.promise,
+    apply: () => {}, revision: 'rev', enabled: true,
+  }));
+  let actions = 0;
+  const content = render();
+  content.poll();
+  content.documentProps.onSave({ previousRevision: 'rev', revision: 'saved' });
+  content.afterSave(() => actions++);
+  poll.resolve({ unchanged: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(actions, 0);
+  save.resolve({ revision: 'saved' });
+  await content.settled();
+  render();
+  assert.equal(actions, 1);
+});
+
+test('L1 / V-13 a failed save, conflict or stale correspondence cancels queued navigation', async () => {
+  for (const failure of ['failed', 'conflict', 'handler error', 'stale']) {
+    const check = Promise.withResolvers();
+    const render = mountHook(React => useContentEdit(React, {
+      follow: () => check.promise, apply: () => {}, revision: 'rev', enabled: true,
+    }));
+    let actions = 0;
+    const content = render();
+    content.documentProps.onSave({ previousRevision: 'rev', revision: 'saved' });
+    content.afterSave(() => actions++);
+    if (failure === 'failed' || failure === 'conflict') content.documentProps.onEditStateChange({ state: failure });
+    if (failure === 'handler error') check.reject(Error('save failed'));
+    else check.resolve(failure === 'stale' ? { stale: true } : { unchanged: true });
+    await content.settled();
+    content.documentProps.onEditStateChange({ state: 'clean', revision: 'rev' });
+    render();
+    assert.equal(actions, 0, failure);
+  }
+});
 
 test('structure: top-level kinds without captions, compared by number and kind', () => {
   const nodes = [p(0, 'a', 'heading'), p(1, 'b'), { path: [2], type: 'table' }, cell(2, 0, 0, 'x'), { path: [2], type: 'caption' }];

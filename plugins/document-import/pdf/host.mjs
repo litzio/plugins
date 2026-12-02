@@ -173,8 +173,8 @@ export function activate(context = {}) {
           sourceEndnotes,
         };
       },
-      // The screen closed: the handler forgets the document it remembered.
-      forget: () => { correct.forget(); return {ok:true}; },
+      // The screen closed or switched documents.
+      forget: input => { correct.forget(input); return {ok:true}; },
       // The comparison view saved content edits, or the file may have changed elsewhere.
       follow: async (input) => {
         try { return await correct.follow(input); }
