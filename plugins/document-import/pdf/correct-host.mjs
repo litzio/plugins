@@ -106,7 +106,7 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
   readMapping = async side => JSON.parse(await readFile(side,'utf8')), persistMapping} = {}) {
   const needsCli = ops => ops.some(op => op.command === 'insert-target' ||
     (!footnoteEdits && ['insert-footnote','remove-footnote'].includes(op.command)));
-  const histories = new Map(), locks = new Set();
+  const histories = new Map(), locks = new Map();
   // The document as this handler last read or wrote it, for one document at a time. It stands in
   // for reading the file again only while the file on disk still has exactly that revision. After
   // a save of the view it holds the nodes only (document null), and a correction reads the file.
@@ -158,7 +158,8 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
     const time = koreanTime();
     if (!doc || path.extname(doc) !== '.md') throw Error('저장된 문서를 찾지 못했습니다.');
     if (locks.has(doc)) throw Error('이 문서를 고치는 중입니다.');
-    locks.add(doc);
+    const key = doc + ':' + historyId, lock = { key, forgotten: false };
+    locks.set(doc, lock);
     const t = performance.now(), timings = {};
     try {
       const side = doc.replace(/\.md$/,sideSuffix);
@@ -167,7 +168,7 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
       if (revision !== before.revision || current.revision !== before.revision)
         return {stale:true,message:'문서가 바뀌어 대응을 표시할 수 없음'};
       if(action!=='undo') assertMapping(before,current);
-      const key = doc + ':' + historyId, stack = histories.get(key) || [];
+      const stack = histories.get(key) || [];
       if (action === 'status') {
         let result;
         try { result = commit(doc,updateDocumentStatus(current.document,status),current.revision,timings); }
@@ -468,13 +469,16 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
         reviewPages.push(...next.blocks.filter(block => !original.has(block.id)).map(startingPage));
       }
       const reviewChange = written ? await invalidateReview(side, next, reviewPages) : undefined;
-      if (undo) {stack.pop(); if(stack.length) stack.at(-1).revision = receipt.revision;}
-      else if (irreversible || (endnote && !inverse.length)) stack.length = 0;
-      else stack.push({before,forward:ops,inverse,revision:receipt.revision,targetId:before.blocks.find(b=>ids.includes(b.id))?.id,
-        range:changedRange(current.nodes,snapshot.nodes),reviewPages});
-      histories.set(key,stack);
+      if (!lock.forgotten) {
+        if (undo) {stack.pop(); if(stack.length) stack.at(-1).revision = receipt.revision;}
+        else if (irreversible || (endnote && !inverse.length)) stack.length = 0;
+        else stack.push({before,forward:ops,inverse,revision:receipt.revision,targetId:before.blocks.find(b=>ids.includes(b.id))?.id,
+          range:changedRange(current.nodes,snapshot.nodes),reviewPages});
+        if (stack.length) histories.set(key,stack);
+        else histories.delete(key);
+      }
       timings.totalMs = performance.now()-t;
-      return {mapping:{...next,tables:tableShapes(snapshot.nodes)},targetId,undoCount:stack.length,timings,brokenLinks,endnoteNotice,reviewChange,
+      return {mapping:{...next,tables:tableShapes(snapshot.nodes)},targetId,undoCount:lock.forgotten ? 0 : stack.length,timings,brokenLinks,endnoteNotice,reviewChange,
         message:invalid?'저장 뒤 대응이 문서와 달라 대응 표시를 멈췄습니다. 되돌리기는 사용할 수 있습니다.':''};
     } finally {locks.delete(doc);}
   };
@@ -494,7 +498,7 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
     if (disk === revision) return {unchanged:true,timings};
     if (refused?.doc === doc && refused.revision === disk && refused.from === revision) return {stale:true,message:STALE,timings};
     if (locks.has(doc)) return {busy:true};
-    locks.add(doc);
+    locks.set(doc, null);
     try {
     const side = doc.replace(/\.md$/,sideSuffix);
       let started = performance.now();
@@ -541,8 +545,16 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
         undoCount:histories.get(doc+':'+historyId)?.length ?? 0,timings,reviewChange};
     } finally {locks.delete(doc);}
   };
-  // Another document opened, or the screen closed: what was remembered goes.
-  correct.forget = () => { memory = null; refused = null; };
+  // A screen can close while a correction is writing. Let it finish without keeping its undo.
+  correct.forget = ({ document: doc, historyId } = {}) => {
+    if (!doc || !historyId) { memory = null; refused = null; return; }
+    const key = doc + ':' + historyId;
+    histories.delete(key);
+    const lock = locks.get(doc);
+    if (lock?.key === key) lock.forgotten = true;
+    if (memory?.doc === doc) memory = null;
+    if (refused?.doc === doc) refused = null;
+  };
   // The document the screen opened, as read to check its correspondence.
   correct.remember = (doc, snapshot) => { memory = {doc,snapshot}; };
   correct.followHistory = (doc,revision,nextRevision,edited,historyId) => {

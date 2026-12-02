@@ -14,7 +14,7 @@ test("recent dates use Korean midnight and keep the year on older dates", () => 
   assert.equal(recentDate("2026-11-17 14:20:00", now), "2026년 11월 17일");
   assert.equal(recentDate("2026-11-17 14:20:00", Date.parse("2026-11-23T00:00:00Z")), "11월 17일");
 });
-test("recent folders scan PDF output folders, ignore flat files and report original state", async () => {
+test("recent folders scan PDF output folders, keep readable rows (M2 / V-10), and report original state", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "pdf-recent-"));
   try {
     const pdf = Buffer.from("public fixture");
@@ -48,6 +48,14 @@ test("recent folders scan PDF output folders, ignore flat files and report origi
     assert.equal(found.rows[0].reviewStatus, "초안");
     assert.equal(found.rows[0].warnings, 1);
     assert.equal(found.rows[0].convertedAt, "2026-11-23 10:23:45");
+    assert.equal(found.incomplete, false);
+    const broken = path.join(root, "broken");
+    await mkdir(broken);
+    await writeFile(path.join(broken, "broken.md"), "saved");
+    await writeFile(path.join(broken, "broken.pdf-source.json"), '{"pdf":');
+    const partial = await listConverted([root], async () => ({status:"draft"}));
+    assert.deepEqual(partial.rows, found.rows);
+    assert.equal(partial.incomplete, true);
     const convertedAt = "2026-11-23T00:00:00.123Z";
     await writeFile(sidePath, JSON.stringify({ ...side, convertedAt }));
     const list = async () => (await listConverted([root], async () => ({status:"draft"}))).rows[0];

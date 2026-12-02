@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 export async function listConverted(input, inspect = async file => (await import('./document-io.mjs')).inspectDocument(file)) {
   const rows = [],
     folders = [];
+  let incomplete = false;
   for (const folder of [...new Set(input)].slice(0, 10)) {
     if (typeof folder !== "string" || !path.isAbsolute(folder)) continue;
     let entries;
@@ -23,12 +24,15 @@ export async function listConverted(input, inspect = async file => (await import
         const data = JSON.parse(await readFile(side, "utf8")),
           info = await stat(side);
         if (
-          !data.pdf?.name ||
+          typeof data?.pdf?.name !== "string" ||
+          !data.pdf.name ||
           path.basename(data.pdf.name) !== data.pdf.name ||
           !Array.isArray(data.pages) ||
           !Array.isArray(data.blocks)
-        )
+        ) {
+          incomplete = true;
           continue;
+        }
         await stat(side.replace(/\.pdf-source\.json$/, ".md"));
         const pdf = path.join(folder, data.pdf.name);
         let state = "";
@@ -56,12 +60,13 @@ export async function listConverted(input, inspect = async file => (await import
           reviewStatus:statusLabel((await inspect(side.replace(/\.pdf-source\.json$/, ".md"))).status),
         });
       } catch (e) {
-        if (e.code !== "ENOENT") throw e;
+        if (e.code !== "ENOENT") incomplete = true;
       }
     }
   }
   return {
     folders,
     rows: rows.sort((a, b) => b.convertedAt.localeCompare(a.convertedAt)),
+    incomplete,
   };
 }
