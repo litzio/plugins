@@ -44,6 +44,11 @@ export function startImages(images, media, { platform = process.platform } = {})
   const job = { total: images.length, done: 0, results: new Map(), finished: false, dir: null };
   const pending = [];
   for (const image of images) {
+    if (image.cropped) {
+      job.results.set(image.key, { error: "자른 그림은 옮길 수 없습니다." });
+      job.done++;
+      continue;
+    }
     const ext = image.part ? path.extname(image.part).slice(1).toLowerCase() : "";
     const bytes = image.part ? media(image.part) : null;
     if (!bytes) job.results.set(image.key, { error: image.part ? "원본 그림 파일이 없습니다." : "그림 파일이 없는 도형입니다." });

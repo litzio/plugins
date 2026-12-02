@@ -34,6 +34,16 @@ test("a paragraph that runs onto the next page has a box on each page", () => {
   assert.deepEqual(place.boxes.map(b => [b.page, b.top, b.bottom]), [[0, 700, 710], [1, 80, 90]]);
 });
 
+test("M7 non-BMP letters and the following blocks match their own page and box", () => {
+  const blocks = [para("𠮷野"), para("A"), para("B")];
+  const pdf = { pages: [page(["𠮷野", 90]), page(["A", 100]), page(["B", 120])] };
+  assert.deepEqual(locate(blocks, pdf), [
+    { page: 0, boxes: [{ page: 0, x0: 72, top: 90, x1: 87, bottom: 100 }] },
+    { page: 1, boxes: [{ page: 1, x0: 72, top: 100, x1: 77, bottom: 110 }] },
+    { page: 2, boxes: [{ page: 2, x0: 72, top: 120, x1: 77, bottom: 130 }] },
+  ]);
+});
+
 test("an inline note number does not interrupt source matching and the definition has no source box", () => {
   const call = { kind: "footnote", label: "iv" };
   const body = { kind: "paragraph", content: [...t("Read this"), call, ...t("before continuing.")] };
