@@ -43,7 +43,7 @@ export function activate(context) {
             return progress?.total ? { ...row, reviewProgress: `${progress.pages.length} / ${progress.total}쪽` } : row;
           })),
           folders: pdfList.value?.folders ?? wordList.value?.folders ?? folders,
-          incomplete: pdfList.status === "rejected" || wordList.status === "rejected",
+          incomplete: (pdfList.value?.incomplete ?? false) || pdfList.status === "rejected" || wordList.status === "rejected",
         };
       },
     },

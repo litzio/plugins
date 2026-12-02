@@ -75,7 +75,7 @@ export default function Screen(props) {
         const found = await invoke("recent", { folders: listedFolders });
         if (gone) return;
         setRecent(found.rows);
-        if (found.incomplete) setError(current => current || listError);
+        if (found.incomplete) setError(current => current || (found.rows.length ? "변환한 문서 목록에서 일부 결과를 읽지 못했습니다." : listError));
         else if (folders.current === listedFolders && found.folders.length < listedFolders.length) updateFolders(found.folders);
       } catch {
         if (gone) return;

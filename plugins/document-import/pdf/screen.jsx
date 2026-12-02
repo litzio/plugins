@@ -94,15 +94,18 @@ function Screen({
     [cached, setCached] = useState(false),
     [missingMapping, setMissingMapping] = useState(false);
   useEffect(() => { load(request.path, request.cachedOnly); }, []);
-  // The handler remembers the last corrected document only while this screen shows it.
-  useEffect(() => () => { invoke("forget", {}).catch(() => {}); }, []);
   const [pageTitles, setPageTitles] = useState([]);
   const replacementApproved = useRef(false), pickerSession = useRef(null);
   const [pickerHelp, setPickerHelp] = useState(false);
   useEffect(() => () => {
+    forgetHistory();
+    historyId.current = null;
     disposePdf(pickerSession.current);
     pickerSession.current = null;
   }, []);
+  function forgetHistory(document = pickerSession.current?.document, id = historyId.current) {
+    if (document && id) void invoke("forget", { document, historyId: id }).catch(() => {});
+  }
   const [picking, setPicking] = useState(false),
     [excludedPages, setExcludedPages] = useState(new Set());
   const anchor = useRef(null),
@@ -254,11 +257,13 @@ function Screen({
   }
   async function changeDocumentStatus() {
     if(editing.current||busy||stale||content.held)return;
+    const id = historyId.current;
     editing.current=true;setBusy(true);setError('');setStatus('검토 상태 바꾸는 중');
     try {
       await content.settled();
+      if (historyId.current !== id) return;
       if(staleRef.current) {setStatus('문서가 바뀜');return;}
-      const r=await invoke('correct',{document:file.document,revision:mappingRef.current.revision,action:'status',status:statusAction(documentStatus).value,historyId:historyId.current});
+      const r=await invoke('correct',{document:file.document,revision:mappingRef.current.revision,action:'status',status:statusAction(documentStatus).value,historyId:id});
       if(r.stale){setStale(true);setError(r.message);setStatus('문서가 바뀜');return;}
       setMapping(r.mapping);setDocumentStatus(r.status);setReloadKey(k=>k+1);setStatus('변환 완료 · 확인할 곳 '+r.mapping.blocks.filter(b=>b.warning).length);
       setCompletedWithUnread(r.status === "approved" && unreviewed > 0);
@@ -288,10 +293,11 @@ function Screen({
   // keep: {note} when the chosen blocks stay chosen and the rest of their page went.
   async function correct(action, extra = {}, blocks = chosen, focusSource = false, keep = null, previewStep = null) {
     if (editing.current || (content.held && !previewStep)) return;
+    const id = historyId.current;
     editing.current=true;
     // A check of the saved file still in flight goes first; the correction starts from its mapping.
     await content.settled();
-    if (staleRef.current) {editing.current=false;return;}
+    if (historyId.current !== id || staleRef.current) {editing.current=false;return;}
     const before=mappingRef.current, oldSelection=selection, oldSelected=compare.current?.selected();
     compare.current?.stopFollow();
     setBusy(true); setError(''); setNote(''); setStatus('고치는 중'); setSplitting(false);
@@ -304,7 +310,7 @@ function Screen({
     const kept=async()=>!!step&&await applying.current.shown(step)==='pending';
     try {
       const input={document:file.document,revision:before.revision,ids:blocks.map(b=>b.id),action,
-        historyId:historyId.current,...extra};
+        historyId:id,...extra};
       // Lists and tables take the columns of the source lines from the fragments of their pages.
       if(action==='list'||action==='table') input.fragments=Object.fromEntries(blocks.flatMap(b=>(b.lines||[]).map(l=>[l.page,fragments[l.page]])));
       let r=previewStep ? await invoke('correct',input) : await runCorrection(input,show);
@@ -312,18 +318,22 @@ function Screen({
         if(!await confirm({title:'문서에서 빼기',message:'각주 호출이 들어 있어 이 동작은 되돌릴 수 없습니다. 문서에서 뺄까요?',confirmLabel:'문서에서 빼기'})) {
           setStatus('취소됨');return;
         }
+        if (historyId.current !== id) return;
         started=performance.now();r=await runCorrection({...input,confirmed:true},show);
       }
       if(r.requiresConfirm&&action==='merge') {
         if(!await confirm({title:'표 잇기',message:joinMessage(r),confirmLabel:'표 잇기'})) {setStatus('취소됨');return;}
+        if (historyId.current !== id) return;
         started=performance.now();r=await runCorrection({...input,confirmed:true},show);
       }
       if(r.requiresConfirm&&action==='title') {
         if(!await confirm({title:'문서 제목 바꾸기',message:'이 문서에는 이미 제목 “'+r.title+'”이 있습니다. 고른 블록의 글자로 바꿀까요? 이전 제목은 본문으로 돌아오지 않습니다.',confirmLabel:'제목 바꾸기'})) {
           setStatus('취소됨');return;
         }
+        if (historyId.current !== id) return;
         started=performance.now();r=await runCorrection({...input,confirmed:true},show);
       }
+      if (historyId.current !== id) return;
       const shown=await kept();
       if(r.stale) {
         // A write refused because the file changed elsewhere wrote nothing; the view goes back.
@@ -359,19 +369,24 @@ function Screen({
       setMapping(before);setSelection(oldSelection);compare.current?.pick(oldSelected);
       if (previewStep) { setEquationPreview({message:e.message}); equationField.current?.focus(); }
       setError(shown?'':e.message);setStatus(shown?'저장 실패':'고치기 실패');
-    } finally {editing.current=false;setBusy(false);}
+    } finally {
+      if (historyId.current !== id) forgetHistory(file.document, id);
+      editing.current=false;setBusy(false);
+    }
   }
   const frontPages = new Set([...excludedPages].map((p) => p - 1));
   async function choose() {
+    const id = historyId.current;
     try {
       const f = await pickPath({ kind: "pdf" });
-      if (f) await load(f.path);
+      if (f && historyId.current === id) await load(f.path);
     } catch (e) {
       if (e?.name === "AbortError") return;
       setError("PDF를 고를 수 없습니다. 열린 폴더가 없다면 왼쪽 탐색기의 ‘폴더 열기’에서 PDF가 든 폴더를 먼저 여세요. 이미 열었다면 폴더에 접근할 수 있는지 확인하고 다시 시도하세요.");
     }
   }
   function resetDocument() {
+    forgetHistory();
     setEquation(null); setEquationPreview(null);
     setConversion(null);
     disposePdf(pickerSession.current);
@@ -410,6 +425,7 @@ function Screen({
     try {
       f = await invoke("load", { path, cachedOnly });
       if (pickerSession.current !== session) return;
+      session.document = f.document;
       loadingMetrics.loadMs=performance.now()-loadingMetrics.start;
       const suggestStarted=performance.now();
       const suggestionPromise=f.cached||f.missingMapping?null:invoke("suggest",{id:f.id}).then(
@@ -574,12 +590,15 @@ function Screen({
     );
   }
   async function rewrite() {
+    const id = historyId.current;
     if(!await confirm({title:"다시 변환",message:"새로 변환한 문서는 검수 기록이 없는 초안이 됩니다. 새 변환이 끝나면 이전 문서와 쓰지 않는 그림을 정리합니다. 실패하면 복구용 사본을 남깁니다.",confirmLabel:"뺄 쪽 고르기"})) return;
+    if (historyId.current !== id) return;
     replacementApproved.current=true;
     setExpanded(false);
     setSeen(new Set());
     setConversion(null);
     setError("");
+    forgetHistory();
     setUndoCount(0);historyId.current=crypto.randomUUID();
     setSelection([]);setSplitting(false);
     anchor.current = null;
