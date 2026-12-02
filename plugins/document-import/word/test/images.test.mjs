@@ -46,6 +46,47 @@ test("H3 a hidden picture run is excluded and an explicit visible run stays", ()
   assert.ok(converted.warnings.some(w => /숨긴 내용/.test(w.detail)));
 });
 
+test("H3 a hidden drawing object never requests its PNG and the next picture stays", async () => {
+  for (const container of ["inline", "anchor"]) {
+    const parsed = readDocx(editPart(bytes, "word/document.xml", xml =>
+      xml.replace(/<wp:inline>.*?<\/wp:inline>/s, drawing => drawing
+        .replaceAll("wp:inline", "wp:" + container)
+        .replace('<wp:docPr id="1"', '<wp:docPr hidden="1" id="1"'))));
+    const converted = convert(parsed, options);
+    const requested = [];
+    const job = startImages(converted.images, part => {
+      requested.push(part);
+      return parsed.media(part);
+    }, { platform: "linux" });
+    await job.promise;
+    assert.deepEqual(requested, [images[1].part], container);
+    assert.deepEqual(converted.images.map(image => image.part), [images[1].part]);
+  }
+});
+
+test("H3 cropped VML pictures use the existing warning and placeholder without requesting the PNG", async () => {
+  for (const side of ["left", "top", "right", "bottom"]) {
+    const parsed = readDocx(editPart(bytes, "word/document.xml", xml =>
+      xml.replace(/<w:drawing>.*?<\/w:drawing>/s,
+        `<w:pict><v:shape style="width:40pt;height:20pt"><v:imagedata r:id="rIdPng" crop${side}="32768f"/></v:shape></w:pict>`)));
+    const converted = convert(parsed, options);
+    const requested = [];
+    const job = startImages(converted.images, part => {
+      requested.push(part);
+      return parsed.media(part);
+    }, { platform: "linux" });
+    await job.promise;
+    assert.deepEqual(requested, [images[1].part], side);
+    const [cropped] = converted.images;
+    const outcome = imageResult(job, cropped.key);
+    assert.match(outcome.error, /자른 그림/);
+    assert.equal(outcome.png, undefined);
+    const saved = withImages(converted, new Map([[cropped.key, outcome.error]]));
+    assert.equal(textOf(saved.blocks[cropped.block].content), "[그림을 옮기지 못함] Figure 1 PNG 그림");
+    assert.ok(saved.warnings.some(w => w.kind === "image-failed" && w.block === cropped.block && w.detail === outcome.error));
+  }
+});
+
 test("PNG pictures are used as they are; EMF waits for Windows", async () => {
   const job = startImages(images, word.media, { platform: "linux" });
   await job.promise;

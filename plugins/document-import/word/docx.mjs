@@ -234,6 +234,12 @@ export function readDocx(buffer, { includeNotes = true } = {}) {
       // Pictures and text boxes inside a drawing, VML shape or embedded object.
       let found = false, alt = "";
       const visit = (n, extent) => {
+        if (["wp:inline", "wp:anchor"].includes(n.name) &&
+            ["1", "true"].includes(kid(n, "wp:docPr")?.attrs.hidden)) {
+          found = true;
+          if (!skippedField()) item.hidden++;
+          return;
+        }
         if (n.name === "wp:inline") {
           const size = kid(n, "wp:extent")?.attrs;
           extent = size && [+size.cx / 12700, +size.cy / 12700];
@@ -251,7 +257,10 @@ export function readDocx(buffer, { includeNotes = true } = {}) {
           if (rid) {
             const rel = rels.get(rid);
             const rect = c.name === "a:blip" && kid(n, "a:srcRect")?.attrs;
-            const cropped = rect && ["l", "t", "r", "b"].some(side => Number((rect[side] ?? "0").replace(/%$/, "")) !== 0);
+            const cropped = c.name === "v:imagedata"
+              ? ["cropleft", "croptop", "cropright", "cropbottom"].some(side =>
+                Number((c.attrs[side] ?? "0").trim().replace(/[f%]$/i, "")) !== 0)
+              : rect && ["l", "t", "r", "b"].some(side => Number((rect[side] ?? "0").replace(/%$/, "")) !== 0);
             if (!skippedField()) out().push({ image: {
               part: rel && !rel.external ? rel.target : null, alt,
               ...(cropped ? { cropped: true } : {}),
