@@ -118,6 +118,53 @@ function moveTableNote(mapping, selected, action, time) {
   return m;
 }
 
+function removePlainParagraphs(mapping, selected, paths, time) {
+  const removed = new Set(paths);
+  const selectedIds = new Set(selected.map(b => b.id));
+  const nodes = mapping.snapshotNodes;
+  // The recursive path handles references, targets and incomplete source selections.
+  if (selectedIds.size !== selected.length ||
+      nodes.some((n, i) => n.path.length !== 1 || n.path[0] !== i + 1) ||
+      paths.some(p => {
+        const node = nodes[p - 1];
+        return node?.type !== 'paragraph' || node.label ||
+          !Array.isArray(node.content) || node.content.some(c => c?.kind !== 'text');
+      }) ||
+      mapping.blocks.some(b => nodes[b.path[0] - 1]?.path[0] !== b.path[0] ||
+        (removed.has(b.path[0]) && (!selectedIds.has(b.id) || b.kind !== 'paragraph' ||
+          b.documentKind !== 'paragraph' || b.noteIndex !== undefined))))
+    return;
+
+  const next = structuredClone(mapping);
+  const edited = {action:'remove',at:time,who:'user'};
+  const shifted = [0], excluded = new Map();
+  const keptNodes = [];
+  for (const node of next.snapshotNodes) {
+    const p = node.path[0];
+    if (!removed.has(p)) {
+      node.path = [keptNodes.length + 1];
+      keptNodes.push(node);
+    }
+    shifted[p] = keptNodes.length;
+  }
+  next.snapshotNodes = keptNodes;
+  next.blocks = next.blocks.filter(b => {
+    const p = b.path[0];
+    if (!removed.has(p)) {
+      b.path = [shifted[p], ...b.path.slice(1)];
+      return true;
+    }
+    const boxes = excluded.get(p) ?? [];
+    for (const box of b.boxes) boxes.push({page:box.page,box,kind:'removed',lines:b.lines,edited});
+    excluded.set(p, boxes);
+    return false;
+  });
+  // Match the old last-to-first removal order, including all source boxes of each paragraph.
+  for (const p of [...paths].sort((a,b)=>b-a))
+    for (const box of excluded.get(p)) next.excluded.push(box);
+  next.history = [...(mapping.history || []),edited];
+  return next;
+}
 export function previewCorrection(mapping, input, undoBefore) {
   const {action,ids=[],line,kind,level,plan,time = koreanTime()} = input;
   if (action === 'undo') {
@@ -132,6 +179,8 @@ export function previewCorrection(mapping, input, undoBefore) {
   // Several blocks go as one action: the same as removing them one by one from the last,
   // recorded once in the history.
   if (action === 'remove' && paths.length > 1) {
+    const plain = !plan && removePlainParagraphs(mapping,selected,paths,time);
+    if (plain) return plain;
     let next = mapping;
     for (const p of [...paths].sort((a,b)=>b-a))
       next = previewCorrection(next,{...input,time,ids:selected.filter(b=>b.path[0]===p).map(b=>b.id)});

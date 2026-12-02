@@ -2,8 +2,9 @@ import { statusLabel } from './document-status.mjs';
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { koreanTime } from "../shared/time.mjs";
+import { reviewSource } from "../shared/review-progress.mjs";
 import { createHash } from "node:crypto";
-export async function listConverted(input, inspect = async file => (await import('./document-io.mjs')).inspectDocument(file)) {
+export async function listConverted(input, inspect = async file => (await import('./document-io.mjs')).inspectDocument(file), reviewSources) {
   const rows = [],
     folders = [];
   let incomplete = false;
@@ -48,7 +49,7 @@ export async function listConverted(input, inspect = async file => (await import
           else throw e;
         }
         const convertedAt = typeof data.convertedAt === "string" ? Date.parse(data.convertedAt) : NaN;
-        rows.push({
+        const row = {
           id: side,
           path: pdf,
           name: data.pdf.name.replace(/\.pdf$/i, ""),
@@ -58,7 +59,9 @@ export async function listConverted(input, inspect = async file => (await import
           convertedAt: koreanTime(Number.isFinite(convertedAt) ? convertedAt : info.mtime),
           state,
           reviewStatus:statusLabel((await inspect(side.replace(/\.pdf-source\.json$/, ".md"))).status),
-        });
+        };
+        reviewSources?.set(row, reviewSource(data));
+        rows.push(row);
       } catch (e) {
         if (e.code !== "ENOENT") incomplete = true;
       }

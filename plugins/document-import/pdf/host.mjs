@@ -101,9 +101,9 @@ export function activate(context = {}) {
         if (job.error) throw job.error;
         return {result:job.result};
       },
-      recent: async ({ folders = [] }) => {
+      recent: async ({ folders = [], reviewSources }) => {
         try {
-          return await listConverted(folders);
+          return await listConverted(folders, undefined, reviewSources);
         } catch {
           throw new PluginPublicError(
             "pdf_import_failed",
@@ -253,6 +253,10 @@ export function activate(context = {}) {
             "pdf_import_failed",
             "저장된 블록 수가 변환 결과와 달라 대응을 만들 수 없습니다.",
           );
+        const blocksById = new Map();
+        for (const block of s.result.blocks) {
+          if (!blocksById.has(block.id)) blocksById.set(block.id, block);
+        }
         const mapped = [];
         nodes.forEach((n, i) => {
           if (n.type !== units[i].kind)
@@ -261,7 +265,7 @@ export function activate(context = {}) {
               "저장된 블록 종류가 변환 결과와 다릅니다.",
             );
           for (const source of units[i].sources) {
-            const b = s.result.blocks.find((b2) => b2.id === source);
+            const b = blocksById.get(source);
             if (!b)
               throw new PluginPublicError(
                 "pdf_import_failed",

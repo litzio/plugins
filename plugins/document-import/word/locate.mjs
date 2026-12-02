@@ -5,6 +5,7 @@
 import { textOf } from "./rules.mjs";
 
 const LETTER = /[\p{L}\p{N}]/u;
+const folded = ch => (ch.charCodeAt(0) < 128 ? ch : ch.normalize("NFKC")).toLowerCase();
 const CHUNK = 24;
 // Letters allowed between two found pieces of one block: list markers, a footnote number, a
 // symbol Word drew differently.
@@ -13,7 +14,7 @@ const GAP = { text: 6, item: 12, cell: 400, caption: 4000 };
 // Only letters and digits count; spaces, punctuation, list bullets and case do not.
 export function normalize(text) {
   let out = "";
-  for (const ch of text) for (const c of ch.normalize("NFKC").toLowerCase()) if (LETTER.test(c)) out += c;
+  for (const ch of text) for (const c of folded(ch)) if (LETTER.test(c)) out += c;
   return out;
 }
 
@@ -26,7 +27,7 @@ export function textStream(pages) {
     for (const it of p.items) {
       const chars = [...it.str], w = (it.x1 - it.x0) / Math.max(1, chars.length);
       chars.forEach((ch, k) => {
-        for (const c of ch.normalize("NFKC").toLowerCase()) {
+        for (const c of folded(ch)) {
           if (!LETTER.test(c)) continue;
           letters.push(c);
           for (let i = 0; i < c.length; i++) {

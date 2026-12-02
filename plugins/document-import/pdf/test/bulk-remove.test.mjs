@@ -48,6 +48,28 @@ test('V-06 removing blocks that are not next to each other keeps the ones betwee
   assertMapping(r,{nodes:r.snapshotNodes});
 });
 
+test('V-06 24 removals from 2,400 plain paragraphs match the last-to-first mapping and undo',()=>{
+  const blocks=Array.from({length:2400},(_,i)=>block('p'+i,i+1,'paragraph',[line('Paragraph '+i,10+(i%48)*12,Math.floor(i/48))]));
+  const mapping={revision:'r',blocks,excluded:[],snapshotNodes:blocks.map(b=>({
+    path:[...b.path],type:'paragraph',content:text(b.lines[0].text),
+  }))};
+  const ids=Array.from({length:24},(_,i)=>blocks[3+i*97].id);
+  const initial=JSON.stringify(mapping);
+  const edit={action:'remove',time:'t'};
+  let expected=mapping;
+  for (const id of ids.toReversed()) expected=previewCorrection(expected,{...edit,ids:[id]});
+  expected.history=[expected.history.at(-1)];
+  const actual=previewCorrection(mapping,{...edit,ids});
+  assertMapping(actual,{nodes:actual.snapshotNodes});
+  assert.deepEqual(actual,expected);
+  assert.equal(JSON.stringify(actual),JSON.stringify(expected));
+  const undo={action:'undo',time:'u',ids:[]};
+  const restored=previewCorrection(actual,undo,mapping);
+  assert.deepEqual(restored,previewCorrection(expected,undo,mapping));
+  assert.deepEqual({...restored,history:undefined},{...mapping,history:undefined});
+  assert.equal(JSON.stringify(mapping),initial);
+});
+
 test('V-06 the remove action takes several text blocks and names the kinds it cannot take',()=>{
   const m=sample(), all=m.blocks, get=id=>all.find(b=>b.id===id);
   const action=bs=>blockActions(bs,all,m.snapshotNodes).find(a=>a.id==='remove');

@@ -32,16 +32,18 @@ export function activate(context) {
       "word-follow": input => word.operations.follow(input),
       "word-review-progress": input => word.operations["review-progress"](input),
       async recent({ folders = [] }) {
+        const reviewSources = new WeakMap();
         const [pdfList, wordList] = await Promise.allSettled([
-          pdf.operations.recent({ folders }),
+          pdf.operations.recent({ folders, reviewSources }),
           word.operations.recent({ folders }),
         ]);
-        const rows = mergeRecentRows(pdfList.value?.rows ?? [], wordList.value?.rows ?? []);
+        const withProgress = (rows, kind) => Promise.all((rows ?? []).map(async row => {
+          const progress = await reviewProgress(row.id, undefined, reviewSources.get(row)).catch(() => null);
+          return progress?.total ? { ...row, kind, reviewProgress: `${progress.pages.length} / ${progress.total}쪽` } : row;
+        }));
+        const [pdfRows, wordRows] = await Promise.all([withProgress(pdfList.value?.rows, "pdf"), withProgress(wordList.value?.rows, "word")]);
         return {
-          rows: await Promise.all(rows.map(async row => {
-            const progress = await reviewProgress(row.id).catch(() => null);
-            return progress?.total ? { ...row, reviewProgress: `${progress.pages.length} / ${progress.total}쪽` } : row;
-          })),
+          rows: mergeRecentRows(pdfRows, wordRows),
           folders: pdfList.value?.folders ?? wordList.value?.folders ?? folders,
           incomplete: (pdfList.value?.incomplete ?? false) || pdfList.status === "rejected" || wordList.status === "rejected",
         };
