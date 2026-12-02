@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { extract } from "../extract.mjs";
+import { authoring } from "../authoring.mjs";
 import {
   convert,
   suggestExcludedPages,
@@ -11,6 +15,86 @@ const raw = await extract(
   new URL("./fixtures/LSR-1.1-standards.pdf", import.meta.url),
 );
 const result = convert(raw);
+
+const syntheticLine = (text, top) => ({
+  bbox: [48, top, 260, top + 10],
+  spans: [{ text, size: 10, flags: 0 }],
+});
+const syntheticPage = (lines) => ({
+  width: 612, height: 792, raw: lines, tables: [], figures: [],
+  nchars: lines.reduce((total, l) => total + l.spans[0].text.replace(/\s/g, "").length, 0),
+});
+
+test("X-02 a single page keeps its unique title and expiry line even with duplicates on that page", () => {
+  const input = { pages: [syntheticPage([
+    syntheticLine("Approval conditions", 35),
+    syntheticLine("Approval conditions", 55),
+    syntheticLine("The approval applies to this request.", 130),
+    syntheticLine("Approval expires after Friday.", 735),
+  ])], toc: [] };
+  const converted = convert(input);
+  assert.match(JSON.stringify(authoring(converted).authoring), /Approval conditions/);
+  assert.match(JSON.stringify(authoring(converted).authoring), /Approval expires after Friday\./);
+  assert.deepEqual(converted.excluded, []);
+});
+
+test("X-02 repeated margins, single-page folios and drawing footers still stay outside the document", () => {
+  const header = syntheticLine("Repeated document header", 35);
+  const first = syntheticPage([header, syntheticLine("First page content.", 130)]);
+  const second = syntheticPage([header, syntheticLine("Second page content.", 130)]);
+  const margins = pages => convert({ pages, toc: [] }).excluded
+    .filter(e => e.kind === "margin").map(e => [e.page, e.box.top]);
+  assert.deepEqual(margins([first, second]), [[0, 35], [1, 35]]);
+  assert.deepEqual(margins([syntheticPage([syntheticLine("1", 735)])]), [[0, 735]]);
+  assert.deepEqual(margins([{ ...syntheticPage([syntheticLine("Drawing footer", 690)]), footerTop: 680 }]),
+    [[0, 690]]);
+});
+
+test("T-16 complete compound figure numbers survive conversion and authoring", () => {
+  const page = syntheticPage([
+    syntheticLine("Figure 3.1 - Curve", 260),
+    syntheticLine("Figure 3.2 - Curve", 460),
+    syntheticLine("Figure B.2.1. Curve", 660),
+    syntheticLine("Figure 3.3a - Curve", 710),
+  ]);
+  page.figures = [[48, 150, 250, 250], [48, 350, 250, 450], [48, 550, 250, 650]];
+  const plan = authoring(convert({ pages: [page], toc: [] })).authoring;
+  const figures = plan.inputs[0].blocks.filter(b => b.kind === "figure");
+  assert.deepEqual(figures.map(b => [b.label, b.enumerator, b.caption.map(c => c.text).join("")]), [
+    ["fig-3.1", "3.1", "Curve"],
+    ["fig-3.2", "3.2", "Curve"],
+    ["fig-B.2.1", "B.2.1", "Curve"],
+  ]);
+  assert.match(JSON.stringify(plan), /Figure 3\.3a - Curve/);
+});
+
+test("X-03 a rotated PDF page blocks conversion only when included", async (t) => {
+  const folder = await mkdtemp(path.join(tmpdir(), "pdf-rotation-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const file = path.join(folder, "mixed.pdf");
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 612 792] >>",
+    "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+    "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Rotate 90 >>",
+    "<< /Length 28 >>\nstream\n0 0 1 rg 65 470 100 50 re f\nendstream",
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = objects.map((body, i) => {
+    const offset = pdf.length;
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
+    return offset;
+  });
+  pdf += "xref\n0 6\n0000000000 65535 f \n" + offsets.map(n => `${String(n).padStart(10, "0")} 00000 n \n`).join("") +
+    `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`;
+  await writeFile(file, pdf);
+  const mixed = await extract(file);
+  assert.throws(() => convert(mixed), /2쪽.*90°.*회전/);
+  const included = convert(mixed, [2]);
+  assert.deepEqual(included.excludedPages, [2]);
+  assert.deepEqual(included.blocks.map(b => [b.page, b.kind]), [[0, "figure"]]);
+  assert.deepEqual(included.pages[1], { width: 792, height: 612 });
+});
 test("public sample: headings, conservation, margins, and cross-page paragraph", () => {
   // Its PDF information mentions IEEE, but it has no IEEE designation line.
   assert.equal(result.profile, "generic");

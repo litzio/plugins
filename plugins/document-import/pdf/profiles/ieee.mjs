@@ -2,8 +2,8 @@
 export const clause = /^(\d+(?:\.\d+)*)\.?\s+(\S.*)$/;
 export const annexClause = /^([A-Z](?:\.\d+)+)\s+(\S.*)$/;
 export const annexTitle = /^Annex\s+([A-Z])\b\s*(.*)$/;
-// "Table 3—", "Figure B.2—"; other separators are accepted as well.
-export const caption = /^(Table|Figure)\s+([A-Z]\.\d+|\d+)\s*[—–.:-]/;
+// A dot followed by a digit is part of the number, even if the rest is unrecognized.
+export const caption = /^(Table|Figure)\s+((?:[A-Z]\.)?\d+(?:\.\d+)*)\s*(?:[—–:]|[.-](?!\d))/;
 // A caption block's text names its object.
 export const captionKind = (text) =>
   /^Table\b/.test(text) ? "table" : /^Figure\b/.test(text) ? "figure" : null;

@@ -511,7 +511,7 @@ function Screen({
       if (pickerSession.current === session) setBusy(false);
     }
   }
-  async function run(f, doc, stage) {
+  async function run(f, doc, stage, replacing) {
     stage("구조 분석 중", "PDF 구조를 분석하지 못했습니다.");
     let at = performance.now();
     const r = await invoke("convert", {
@@ -521,6 +521,12 @@ function Screen({
     setResult(r);
     metrics.current.analysisMs = performance.now() - at;
     metrics.current.node = r.timings;
+    if (replacing) {
+      stage("이전 문서 옮기는 중", "이전 문서를 옮기지 못했습니다.");
+      await invoke("backup", { id: f.id });
+      setCached(false);
+      setMissingMapping(false);
+    }
     const keys = imageKeys(r.blocks);
     const images = [],
       objects = r.blocks.filter((b) => ["table", "figure"].includes(b.kind) && !b.table);
@@ -612,11 +618,13 @@ function Screen({
     if(pickerSession.current) pickerSession.current.active=false;
     setPickerHelp(false);
     const replacing = cached || missingMapping;
-    let failure = "이전 문서를 옮기지 못했습니다.";
+    let failure = "PDF 구조를 분석하지 못했습니다.";
+    let phase;
     function stage(label, failureLabel, progress) {
       failure = failureLabel;
       setStatus(label);
       const key = label.startsWith("이전 문서") ? "이전 문서 정리" : label.startsWith("구조") ? "구조 분석" : label.startsWith("그림") ? "그림 만들기" : label.startsWith("문서") ? "문서 저장" : "원본 연결";
+      phase = key;
       setConversion({replacing, key, progress});
     }
     try {
@@ -633,21 +641,17 @@ function Screen({
       setBusy(true);
       setError("");
       setPicking(false);
-      setConversion({replacing, key: replacing ? "이전 문서 정리" : "구조 분석"});
       metrics.current = { start: performance.now() };
-      if (replacing) {
-        stage("이전 문서 옮기는 중", failure);
-        await invoke("backup", { id: file.id });
-        setCached(false);
-        setMissingMapping(false);
-      }
-      setPicking(false);
       setStale(false);
-      await run(file, pdf, stage);
+      await run(file, pdf, stage, replacing);
       setConversion(null);
     } catch (e) {
       setError(e.message || "변환에 실패했습니다.");
       setStatus(failure);
+      if (phase === "구조 분석") {
+        setConversion(null);
+        setPicking(true);
+      }
     } finally {
       setBusy(false);
     }
@@ -716,6 +720,8 @@ function Screen({
     },
     [mapping, content.onRead],
   );
+  const conversionSteps = ["구조 분석", ...(conversion?.replacing ? ["이전 문서 정리"] : []),
+    "그림 만들기", "문서 저장", "원본 연결"];
   const flow = {kind:"pdf", profile:mapping?.profile ?? result?.profile, phase:conversion?.key,
     failed:!!conversion && !!error, approved:documentStatus === "approved",
     viewed:seen.size > 0 || (review.data?.pages.length ?? 0) > 0, remaining, progressInToolbar:true};
@@ -807,7 +813,7 @@ function Screen({
       {folderNotice}
       {!conversion && error && <ui.Notice tone="error">{error}</ui.Notice>}
       {conversion && <div style={{width:'min(100%, 560px)',margin:'var(--space-8) auto',display:'flex',flexDirection:'column',gap:'var(--space-4)'}}>
-        <ui.Steps steps={[...(conversion.replacing ? ['이전 문서 정리'] : []),'구조 분석','그림 만들기','문서 저장','원본 연결']} current={[...(conversion.replacing ? ['이전 문서 정리'] : []),'구조 분석','그림 만들기','문서 저장','원본 연결'].indexOf(conversion.key)}/>
+        <ui.Steps steps={conversionSteps} current={conversionSteps.indexOf(conversion.key)}/>
         {error ? <ui.Notice tone="error">{status} {error}</ui.Notice> : <ui.Progress value={conversion.progress?.value} label={conversion.progress?.label || conversion.key}/>}
       </div>}
       {!picking && stale && (

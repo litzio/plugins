@@ -86,6 +86,37 @@ const listPages = (first, next, { x = 70, footnote = true } = {}) => ({ pages: [
 ], toc: [] });
 const lists = (input) => blocksOf(convert(input, [], "generic")).filter((b) => b.kind === "list");
 
+test("L-08 consecutive Roman markers ix through xii form one numbered list", () => {
+  const markers = ["ix)", "x)", "xi)", "xii)"];
+  const input = { pages: [page(markers.map((marker, i) =>
+    line(marker + " Condition " + (i + 1) + ".", 70, 130 + i * 30, { end: 280 })))], toc: [] };
+  const found = lists(input);
+  assert.deepEqual(found.map(b => [b.style, b.start, b.items.length]), [["lower-roman", 9, 4]]);
+  assert.deepEqual(found[0].items.map(item => item.content.map(c => c.text).join("")),
+    ["Condition 1.", "Condition 2.", "Condition 3.", "Condition 4."]);
+  assert.deepEqual(lists(listPages("X)", "XI)")).map(b => [b.style, b.start, b.items.length]),
+    [["upper-roman", 10, 2]]);
+});
+
+test("L-08 ambiguous multi-letter markers stay visible, and a later Roman run does not affect an alphabetic list", () => {
+  const input = { pages: [page([
+    line("h) Alphabetic item.", 70, 130, { end: 260 }),
+    line("i) Next alphabetic item.", 70, 160, { end: 260 }),
+    line("Unrelated body paragraph.", 60, 210, { end: 260 }),
+    line("ii) Roman item.", 70, 260, { end: 260 }),
+    line("iii) Next Roman item.", 70, 290, { end: 260 }),
+    line("Unrelated body paragraph.", 60, 340, { end: 260 }),
+    line("ix) Isolated marker.", 70, 390, { end: 260 }),
+    line("iiv) Nonstandard marker.", 70, 420, { end: 260 }),
+  ])], toc: [] };
+  const [alpha, roman, ambiguous] = lists(input);
+  assert.deepEqual([alpha.style, alpha.start, alpha.items.length], ["lower-alpha", 8, 2]);
+  assert.deepEqual([roman.style, roman.start, roman.items.length], ["lower-roman", 2, 2]);
+  assert.equal(ambiguous.ordered, false);
+  assert.deepEqual(ambiguous.items.map(item => item.content.map(c => c.text).join("")),
+    ["ix) Isolated marker.", "iiv) Nonstandard marker."]);
+});
+
 test("L-05 a list continues across a page when the marker shape and number continue", () => {
   for (const [a, b] of [["a)", "b)"], ["1)", "2)"], ["(i)", "(ii)"], ["•", "•"]]) {
     const r = convert(listPages(a, b), [], "generic");
