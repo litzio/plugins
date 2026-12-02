@@ -18,22 +18,25 @@ export function normalize(text) {
 }
 
 // pages: [{width, height, items: [{str, x0, x1, top, bottom}]}] in content order → one string of
-// letters and, for each letter, its page and box.
+// letters and, for each UTF-16 code unit, its page and box.
 export function textStream(pages) {
   const letters = [], page = [], x0 = [], x1 = [], top = [], bottom = [], pageStart = [];
   pages.forEach((p, n) => {
-    pageStart.push(letters.length);
+    pageStart.push(page.length);
     for (const it of p.items) {
       const chars = [...it.str], w = (it.x1 - it.x0) / Math.max(1, chars.length);
       chars.forEach((ch, k) => {
         for (const c of ch.normalize("NFKC").toLowerCase()) {
           if (!LETTER.test(c)) continue;
-          letters.push(c); page.push(n); x0.push(it.x0 + w * k); x1.push(it.x0 + w * (k + 1)); top.push(it.top); bottom.push(it.bottom);
+          letters.push(c);
+          for (let i = 0; i < c.length; i++) {
+            page.push(n); x0.push(it.x0 + w * k); x1.push(it.x0 + w * (k + 1)); top.push(it.top); bottom.push(it.bottom);
+          }
         }
       });
     }
   });
-  pageStart.push(letters.length);
+  pageStart.push(page.length);
   return { text: letters.join(""), page, x0, x1, top, bottom, pageStart };
 }
 

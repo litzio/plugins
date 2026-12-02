@@ -37,7 +37,6 @@ const noteText = note => "[" + (note.display || (note.type === "footnote" ? "각
 const plain = runs => runs.map(r => r.text ?? (r.note && !r.note.special ? noteText(r.note) : r.runs ? plain(r.runs) : "")).join("");
 const short = (text, n = 48) => { const t = text.replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
 const imagesOf = runs => runs.flatMap(r => r.image ? [r.image] : r.runs ? imagesOf(r.runs) : []);
-const linksOf = runs => runs.flatMap(r => r.link ? [r] : []);
 const separator = n => n.suffix === "nothing" ? "" : " ";
 
 function dropChars(runs, n) {
@@ -314,7 +313,7 @@ function convertDocument(doc, { noteAdmonitions = true, complexTables = true, li
       }
       if (it.toc) { toc.push(it); continue; }
       const images = imagesOf(it.runs), text = plain(it.runs).trim();
-      if (!text && !images.length && it.hidden) { hiddenOnly++; continue; }
+      if (!text && !images.length && !it.textboxes.length && it.hidden) { hiddenOnly++; continue; }
       // Word shows nothing of an empty paragraph whose mark is hidden, not even its number; the
       // number still counts, so the next heading keeps the number Word shows.
       if (!text && !images.length && !it.textboxes.length && it.markHidden && it.number) {
@@ -323,7 +322,7 @@ function convertDocument(doc, { noteAdmonitions = true, complexTables = true, li
         continue;
       }
       // The title line of a table of contents goes with it.
-      if (!it.number && !images.length) {
+      if (it.tocTitle && !it.number && !images.length) {
         let j = i + 1;
         while (j < items.length && items[j].type === "p" && !items[j].toc && !plain(items[j].runs).trim() && !imagesOf(items[j].runs).length) j++;
         if (items[j]?.toc) continue;
@@ -418,7 +417,7 @@ function convertDocument(doc, { noteAdmonitions = true, complexTables = true, li
   const emit = (unit, block) => {
     blocks.push(block);
     unit.block ??= blocks.length - 1;
-    if (unit.hiddenBefore) warn("other", blocks.length - 1, unit.heading, "바로 앞의 숨긴 글자만 있는 문단 " + unit.hiddenBefore + "개를 옮기지 않았습니다.");
+    if (unit.hiddenBefore) warn("other", blocks.length - 1, unit.heading, "바로 앞의 숨긴 내용만 있는 문단 " + unit.hiddenBefore + "개를 옮기지 않았습니다.");
     unit.hiddenBefore = 0;
     return blocks.length - 1;
   };
@@ -443,7 +442,7 @@ function convertDocument(doc, { noteAdmonitions = true, complexTables = true, li
   const itemWarnings = (index, unit) => {
     const it = unit.item;
     if (it.math) warn("math", index, unit.heading, "수식 " + it.math + "개");
-    if (it.hidden) warn("other", index, unit.heading, "숨긴 글자 " + it.hidden + "곳을 옮기지 않았습니다.");
+    if (it.hidden) warn("other", index, unit.heading, "숨긴 내용 " + it.hidden + "곳을 옮기지 않았습니다.");
     if (it.unknownSymbols) warn("other", index, unit.heading, "기호 글꼴 문자 " + it.unknownSymbols + "개를 바꾸지 못해 원래 코드로 두었습니다.");
   };
   const caption = unit => {
@@ -536,6 +535,7 @@ function convertDocument(doc, { noteAdmonitions = true, complexTables = true, li
     const key = "figure-" + String(images.length + 1).padStart(3, "0");
     const index = emit(unit, { kind: "figure", imageAsset: key, imageAlt: (image.alt || "").trim() || "그림", ...fields });
     images.push({ key, part: image.part, block: index, label: short(label || "문서 처음"), captionAbove: !!unit.caption?.above,
+      ...(image.cropped ? { cropped: true } : {}),
       ...(image.extent ? { extent: image.extent } : {}) });
     stats.images.total++;
     const type = image.part ? image.part.split(".").pop().toLowerCase() : "shape";
@@ -608,7 +608,7 @@ function convertDocument(doc, { noteAdmonitions = true, complexTables = true, li
       // Match both cells as a table in the source PDF, including the label omitted from the body.
       noteTables.set(index, { kind: "table", rows, ...cap });
       if (flags.math) warn("math", index, "참고", "참고 안의 수식 " + flags.math + "개");
-      if (flags.hidden) warn("other", index, "참고", "숨긴 글자 " + flags.hidden + "곳을 옮기지 않았습니다.");
+      if (flags.hidden) warn("other", index, "참고", "숨긴 내용 " + flags.hidden + "곳을 옮기지 않았습니다.");
       return index;
     }
     let width = Math.max(1, ...rows.map(r => r.length));
@@ -620,7 +620,7 @@ function convertDocument(doc, { noteAdmonitions = true, complexTables = true, li
     let complex = null;
     if (blockLimitFallbacks.has(t)) {
       complex = { reason: "문서의 블록 수가 저장 한도를 넘어 이 표를 기존 표 형태로 옮겼습니다." };
-    } else if (complexTables && (merged || multipleParagraphs)) {
+    } else if (complexTables && (merged || multipleParagraphs || t.headerRows > 1)) {
       complex = complexGrid(t, width, limits, cells);
     }
     const wide = width > limits.tableColumns;
@@ -657,7 +657,7 @@ function convertDocument(doc, { noteAdmonitions = true, complexTables = true, li
     if (joined) warn("joined", first, label, "칸 " + joined + "개");
     if (flags.math) warn("math", first, label, "표 안의 수식 " + flags.math + "개");
     if (flags.textbox) warn("textbox", first, label, "표 안의 글상자 " + flags.textbox + "개");
-    if (flags.hidden) warn("other", first, label, "숨긴 글자 " + flags.hidden + "곳을 옮기지 않았습니다.");
+    if (flags.hidden) warn("other", first, label, "숨긴 내용 " + flags.hidden + "곳을 옮기지 않았습니다.");
     if (flags.nested) warn("other", first, label, "표 안의 표를 칸의 글자로 이어 적었습니다.");
     if (wide) warn("other", first, label, "열이 " + limits.tableColumns + "개를 넘어 남은 열을 마지막 열에 이어 적었습니다.");
     if (chunks.length > 1) warn("other", first, label, "행이 " + (perPart + 1) + "개를 넘어 표 " + chunks.length + "개로 나눴습니다.");
