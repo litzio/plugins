@@ -6,9 +6,10 @@ async function optionalFile(promise) {
   try { return await promise; }
   catch (e) { if (e.code === "ENOENT") return null; throw e; }
 }
-export async function documentWithoutMapping({doc, side}) {
+export async function existingOutput({doc, side}) {
   const [document, mapping] = await Promise.all([optionalFile(stat(doc)), optionalFile(stat(side))]);
-  return document?.isFile() === true && mapping === null;
+  const hasDocument = document?.isFile() === true;
+  return {hasDocument, missingMapping:hasDocument && mapping === null};
 }
 export async function backupOutput({doc, side}) {
   const suffix = ".previous-" + Date.now();

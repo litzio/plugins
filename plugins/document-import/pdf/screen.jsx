@@ -91,7 +91,7 @@ function Screen({
     [result, setResult] = useState(null),
     [mapping, setMapping] = useState(null),
     [stale, setStale] = useState(false),
-    [cached, setCached] = useState(false),
+    [hasDocument, setHasDocument] = useState(false),
     [missingMapping, setMissingMapping] = useState(false);
   useEffect(() => { load(request.path, request.cachedOnly); }, []);
   // The handler remembers the last corrected document only while this screen shows it.
@@ -389,7 +389,7 @@ function Screen({
     setMapping(null);
     setResult(null);
     setStale(false);
-    setCached(false);
+    setHasDocument(false);
     setMissingMapping(false);
     setExpanded(false);
     setSeen(new Set());
@@ -447,6 +447,7 @@ function Screen({
 
       loadingMetrics.readMs = performance.now() - loadingMetrics.start;
       setDocumentStatus(f.documentStatus);
+      setHasDocument(f.hasDocument);
       if (f.cached) {
         setExcludedPages(
           new Set(
@@ -457,7 +458,6 @@ function Screen({
         if(cachedOnly) setMapping(f.cached);
         else {setPicking(true);setStatus("뺄 쪽을 고른 뒤 변환하세요.");}
         setStale(f.cached.stale);
-        setCached(true);
         if(cachedOnly) setStatus(
           "변환 완료 · 확인할 곳 " +
             f.cached.blocks.filter((b) => b.warning).length,
@@ -495,7 +495,7 @@ function Screen({
       if (pickerSession.current === session) setBusy(false);
     }
   }
-  async function run(f, doc, stage) {
+  async function run(f, doc, stage, replacing) {
     stage("구조 분석 중", "PDF 구조를 분석하지 못했습니다.");
     let at = performance.now();
     const r = await invoke("convert", {
@@ -534,9 +534,7 @@ function Screen({
       (n, i) => n + Math.floor((i.base64.length * 3) / 4),
       0,
     );
-    stage("문서 저장 중", "문서를 저장하지 못했습니다.");
     const plan = authoring(r, file.limits, file.sourceEndnotes);
-    at = performance.now();
     const request = {
       name: f.name.replace(/\.pdf$/i, ".md"),
       folder: f.outputFolder,
@@ -544,8 +542,17 @@ function Screen({
       images,
     };
     checkSaveSize(request);
+    if (replacing) {
+      stage("이전 문서 옮기는 중", "이전 문서를 옮기지 못했습니다.");
+      await invoke("backup", { id: f.id });
+      setHasDocument(false);
+      setMissingMapping(false);
+    }
+    stage("문서 저장 중", "문서를 저장하지 못했습니다.");
+    at = performance.now();
     const saved = await saveDocument(request);
     metrics.current.saveMs = performance.now() - at;
+    setHasDocument(true);
     setMissingMapping(true);
     stage("원본 연결 만드는 중", "문서는 저장됐지만 원본 연결을 만들지 못했습니다.");
     at = performance.now();
@@ -566,7 +573,6 @@ function Screen({
     });
     setMapping(m);
     setDocumentStatus(m.documentStatus);
-    setCached(true);
     setMissingMapping(false);
     if (m.cleanupError) setError(m.cleanupError);
     setStatus(
@@ -592,8 +598,8 @@ function Screen({
   async function convertSelected() {
     if(pickerSession.current) pickerSession.current.active=false;
     setPickerHelp(false);
-    const replacing = cached || missingMapping;
-    let failure = "이전 문서를 옮기지 못했습니다.";
+    const replacing = hasDocument;
+    let failure = "PDF 구조를 분석하지 못했습니다.";
     function stage(label, failureLabel, progress) {
       failure = failureLabel;
       setStatus(label);
@@ -614,17 +620,9 @@ function Screen({
       setBusy(true);
       setError("");
       setPicking(false);
-      setConversion({replacing, key: replacing ? "이전 문서 정리" : "구조 분석"});
       metrics.current = { start: performance.now() };
-      if (replacing) {
-        stage("이전 문서 옮기는 중", failure);
-        await invoke("backup", { id: file.id });
-        setCached(false);
-        setMissingMapping(false);
-      }
-      setPicking(false);
       setStale(false);
-      await run(file, pdf, stage);
+      await run(file, pdf, stage, replacing);
       setConversion(null);
     } catch (e) {
       setError(e.message || "변환에 실패했습니다.");
@@ -700,6 +698,7 @@ function Screen({
   const flow = {kind:"pdf", profile:mapping?.profile ?? result?.profile, phase:conversion?.key,
     failed:!!conversion && !!error, approved:documentStatus === "approved",
     viewed:seen.size > 0 || (review.data?.pages.length ?? 0) > 0, remaining, progressInToolbar:true};
+  const steps = ["구조 분석", "그림 만들기", ...(conversion?.replacing ? ["이전 문서 정리"] : []), "문서 저장", "원본 연결"];
   if (!file && !busy) return null;
   const applyEquation = () => {
     if (!equationPreview?.step || busy || stale || equation.composing) return;
@@ -753,7 +752,7 @@ function Screen({
               </ui.Button>
             </>
           )}
-          {(cached || missingMapping) && !picking && (
+          {hasDocument && !picking && (
             <ui.Button variant="destructive" disabled={busy || !!equation} onClick={() => content.afterSave(rewrite)}>
               다시 변환
             </ui.Button>
@@ -788,7 +787,7 @@ function Screen({
       {folderNotice}
       {!conversion && error && <ui.Notice tone="error">{error}</ui.Notice>}
       {conversion && <div style={{width:'min(100%, 560px)',margin:'var(--space-8) auto',display:'flex',flexDirection:'column',gap:'var(--space-4)'}}>
-        <ui.Steps steps={[...(conversion.replacing ? ['이전 문서 정리'] : []),'구조 분석','그림 만들기','문서 저장','원본 연결']} current={[...(conversion.replacing ? ['이전 문서 정리'] : []),'구조 분석','그림 만들기','문서 저장','원본 연결'].indexOf(conversion.key)}/>
+        <ui.Steps steps={steps} current={steps.indexOf(conversion.key)}/>
         {error ? <ui.Notice tone="error">{status} {error}</ui.Notice> : <ui.Progress value={conversion.progress?.value} label={conversion.progress?.label || conversion.key}/>}
       </div>}
       {!picking && stale && (

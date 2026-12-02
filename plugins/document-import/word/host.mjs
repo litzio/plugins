@@ -15,8 +15,13 @@ import { outlineHeadings } from "../shared/outline.mjs";
 import { invalidateReview, pagesForPaths, reviewProgress, reviewSignatures, updatedReviewSignatures } from "../shared/review-progress.mjs";
 import { correctionHandler } from "../pdf/correct-host.mjs";
 import { references, snapshotNodes } from "../pdf/corrections.mjs";
+import { outputConflict } from "../shared/output-conflict.mjs";
 
 const fail = message => new PluginPublicError("word_import_failed", message);
+async function assertOutputOwner(doc) {
+  const conflict = await outputConflict(doc, ".docx");
+  if (conflict) throw fail(conflict);
+}
 const STALE = "변환한 뒤 문서가 바뀌어 확인할 곳으로 이동할 수 없습니다. 다시 변환하면 새로 연결합니다.";
 const nodesOf = snapshot => machineNodes(getEditableDocument(snapshot.document));
 const writeSide = async (side, data) => {
@@ -124,6 +129,7 @@ export function activate(context = {}) {
       // Reads the Word structure and starts preparing pictures; progress tells how far they are.
       convert: async ({ id }) => {
         const s = session(id);
+        await assertOutputOwner(s.doc);
         await drop(s);
         await stopSource(s.side);
         s.converted = null;
@@ -175,6 +181,7 @@ export function activate(context = {}) {
       },
       backup: async ({ id }) => {
         const s = session(id);
+        await assertOutputOwner(s.doc);
         try { s.previous = await backupOutput(s); }
         catch { throw fail("이전 문서를 옮기지 못했습니다. 문서가 다른 곳에서 열려 있는지 확인해 주세요."); }
         return { ok: true };
@@ -203,9 +210,9 @@ export function activate(context = {}) {
           stats: s.final.stats,
           ownedImages: await recordImages(s, s.pngs),
         };
-        // The source PDF of the same Word document is used again; only the places are made anew.
+        // Keep the PDF receipt for ownership even when a revised Word document needs a fresh PDF.
         const before = s.previous?.data?.source?.pdf;
-        if (before?.wordSha256 === s.digest) data.source = { pdf: before };
+        if (before) data.source = { pdf: before };
         try { await writeSide(s.side, data); }
         catch { throw fail("확인할 곳 목록을 저장하지 못했습니다."); }
         let cleanupError;
