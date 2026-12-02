@@ -12,6 +12,7 @@
   },
   "devDependencies": {
     "@excalidraw/excalidraw": "0.18.1",
-    "esbuild": "0.28.1"
+    "esbuild": "0.28.1",
+    "jsdom": "26.1.0"
   }
 }

@@ -5,6 +5,7 @@ export const maxSvgBytes = 10 * 1024 * 1024;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const svgNamespace = "http://www.w3.org/2000/svg";
 const base64Pattern = /^[A-Za-z0-9+/]+={0,2}$/;
+const nonDrawingTags = new Set(["metadata", "defs", "title", "desc", "style"]);
 const elementTypes = new Set([
   "arrow", "diamond", "draw", "ellipse", "embeddable", "frame", "freedraw", "iframe",
   "image", "line", "magicframe", "rectangle", "selection", "text",
@@ -12,20 +13,38 @@ const elementTypes = new Set([
 
 export class DrawingError extends Error {}
 
-export function extractScene(svg) {
+export function extractScene(svg, { recoverBackground = false } = {}) {
   let inMetadata = false;
   let depth = 0;
   let sceneMarker = false;
   let version = "1";
   let payloadState = "before";
   let payloadText = "";
+  let viewport;
+  let firstDrawingTag = true;
+  let background;
   try {
     const xml = new SaxesParser({ xmlns: true });
     xml.on("doctype", () => { throw new Error("Unsupported doctype"); });
-    xml.on("opentag", ({ local, uri }) => {
+    xml.on("opentag", ({ local, uri, attributes }) => {
       depth += 1;
       if (depth === 1 && (local !== "svg" || uri !== svgNamespace)) throw new Error("Invalid SVG root");
       if (depth === 2) inMetadata = local === "metadata" && uri === svgNamespace;
+      if (!recoverBackground) return;
+      const attr = (name) => attributes[name]?.value;
+      if (depth === 1) {
+        viewport = attr("viewBox")?.trim().split(/[\s,]+/).map(Number) ??
+          [0, 0, Number(attr("width")), Number(attr("height"))];
+      }
+      if (depth !== 2 || uri !== svgNamespace || nonDrawingTags.has(local) || !firstDrawingTag) return;
+      firstDrawingTag = false;
+      // Excalidraw puts its optional viewport-sized background before the rendered elements.
+      const [x, y, width, height] = viewport;
+      if (local === "rect" && x === 0 && y === 0 && width > 0 && height > 0 &&
+          Number(attr("x") ?? 0) === 0 && Number(attr("y") ?? 0) === 0 &&
+          Number(attr("width")) === width && Number(attr("height")) === height) {
+        background = attr("fill");
+      }
     });
     xml.on("closetag", () => {
       if (depth === 2) inMetadata = false;
@@ -78,7 +97,12 @@ export function extractScene(svg) {
       }
       ids.add(element.id);
     }
-    return { elements: scene.elements, appState: scene.appState ?? {}, files };
+    const appState = scene.appState ?? {};
+    if (recoverBackground) {
+      appState.exportBackground ??= background !== undefined;
+      if (background !== undefined) appState.viewBackgroundColor ??= background;
+    }
+    return { elements: scene.elements, appState, files };
   } catch {
     throw new DrawingError("SVG에 들어 있는 Excalidraw 그림 데이터가 손상되었거나 지원하지 않는 형식입니다.");
   }

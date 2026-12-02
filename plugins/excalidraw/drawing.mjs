@@ -43,7 +43,7 @@ export function openDrawing(path) {
   if (!lstatSync(path).isFile()) throw new DrawingError("일반 그림 파일만 열 수 있습니다.");
   const realPath = realpathSync.native(path);
   const { bytes, info } = readBytes(path);
-  const scene = extractScene(utf8.decode(bytes));
+  const scene = extractScene(utf8.decode(bytes), { recoverBackground: true });
   return { path, realPath, info, revision: hash(bytes), scene, name: basename(path) };
 }
 

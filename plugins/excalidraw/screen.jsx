@@ -1,6 +1,7 @@
 import { Excalidraw, MainMenu, exportToSvg, restore } from "./editor.bundle.js";
 import editorCss from "./editor.bundle.css";
 import styles from "./screen.css";
+import { drawingExportOptions, sceneKey } from "./export-drawing.mjs";
 
 const uiOptions = {
   canvasActions: {
@@ -13,10 +14,6 @@ const uiOptions = {
 };
 
 const readTheme = () => document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-const sceneKey = (api) => JSON.stringify([
-  api.getAppState().viewBackgroundColor,
-  api.getSceneElements().map(({ id, versionNonce }) => [id, versionNonce]),
-]);
 
 function SwitchDialog({ React, ui, request, finish }) {
   const dialog = React.useRef(null);
@@ -87,16 +84,7 @@ export default function Screen({ React, ui, invoke, fileOpen }) {
     if (!editor || !current.current) return false;
     setBusy("저장 중");
     const key = sceneKey(editor);
-    const svg = await exportToSvg({
-      elements: editor.getSceneElements(),
-      appState: {
-        viewBackgroundColor: editor.getAppState().viewBackgroundColor,
-        exportBackground: true,
-        exportWithDarkMode: false,
-        exportEmbedScene: true,
-      },
-      files: editor.getFiles(),
-    });
+    const svg = await exportToSvg(drawingExportOptions(editor));
     const fallback = svg.ownerDocument.createElementNS(svg.namespaceURI, "style");
     fallback.textContent = systemFallback;
     svg.querySelector("defs").append(fallback);
