@@ -9,6 +9,7 @@ const limits = { tableRows: 500, tableColumns: 32, tableCells: 8000 };
 const convert = (doc, options = {}) => convertWith(doc, { limits, ...options });
 import { blockPaths } from "../output.mjs";
 import { readZip } from "../zip.mjs";
+import { editPart } from "./fixtures/zip.mjs";
 
 const bytes = readFileSync(new URL("./fixtures/sample.docx", import.meta.url));
 const result = convert(readDocx(bytes));
@@ -25,6 +26,15 @@ test("heading numbers are computed from the numbering definitions and agree with
   assert.deepEqual({ ...result.stats.toc }, { entries: 3, compared: 3, matched: 3, mismatches: {}, other: {} });
   assert.ok(!blocks.some(b => /목차/.test(text(b))), "the table of contents and its title are not moved");
   assert.equal(result.title, "합성 표본 문서");
+});
+
+test("H7 an ordinary paragraph before a titleless automatic TOC is preserved", () => {
+  const warning = "WARNING: isolate full power before opening.";
+  const doc = readDocx(editPart(bytes, "word/document.xml", xml =>
+    xml.replace('<w:pStyle w:val="TOCHeading"/>', '<w:pStyle w:val="Normal"/>').replace("목차", warning)));
+  const converted = convert(doc);
+  assert.ok(converted.blocks.some(b => b.kind === "paragraph" && text(b) === warning));
+  assert.deepEqual(converted.stats.toc, result.stats.toc);
 });
 
 test("paragraph formatting: bold, italic, superscript and subscript stay; underline goes; tab is a space", () => {
@@ -69,6 +79,27 @@ test("ordinary table authoring input is identical to the legacy path", () => {
   const simple = r => r.blocks.filter(b => b.kind === "table")[1];
   assert.deepEqual(simple(result).rows.map(r => r.map(cellText)), [["상태", "판정"], ["정상", "통과"]]);
   assert.deepEqual(simple(result), simple(convert(readDocx(bytes), { complexTables: false })));
+});
+
+test("M6 a table with two repeated header rows keeps both without merged cells", () => {
+  const doc = readDocx(editPart(bytes, "word/document.xml", xml => xml.replace("<w:sectPr>", [
+    "<w:tbl>",
+    ...["Metric", "Unit", "12 V", "24 V"].map((value, i) =>
+      "<w:tr>" + (i < 2 ? "<w:trPr><w:tblHeader/></w:trPr>" : "") +
+      "<w:tc><w:p><w:r><w:t>" + value + "</w:t></w:r></w:p></w:tc></w:tr>"),
+    "</w:tbl><w:sectPr>",
+  ].join(""))));
+  const source = doc.items.filter(item => item.type === "table").at(-1);
+  assert.equal(source.headerRows, 2);
+  const tables = options => convert({ items: [source] }, options).blocks;
+  const [table] = tables();
+  const values = t => t.rows.map(row => text(row.cells[0].blocks[0]));
+  assert.equal(table.grid, "complex");
+  assert.equal(table.headerRows, 2);
+  assert.deepEqual(values(table), ["Metric", "Unit", "12 V", "24 V"]);
+  assert.deepEqual(tables({ limits: { ...limits, tableRows: 3 } }).map(t => [t.headerRows, values(t)]), [
+    [2, ["Metric", "Unit", "12 V"]], [2, ["Metric", "Unit", "24 V"]],
+  ]);
 });
 
 test("manual breaks stay inside paragraphs and unsupported list markers stay on separate lines", () => {
@@ -282,6 +313,17 @@ test("Word note calls retain displayed labels and a multi-paragraph definition r
     for (const match of xml.read("word/" + part + ".xml").toString().matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g))
       assert.ok(content.includes(match[1].trim()), match[1]);
   }
+});
+
+test("M8 a package-root endnotes target keeps the same definition, label and call", () => {
+  const notes = readFileSync(new URL("./fixtures/notes.docx", import.meta.url));
+  const absolute = editPart(notes, "word/_rels/document.xml.rels", xml =>
+    xml.replace('Target="endnotes.xml"', 'Target="/word/endnotes.xml"'));
+  const converted = convert(readDocx(absolute));
+  assert.ok(converted.blocks.some(b => b.kind === "footnote" && b.label === "i" && text(b) === "공개 합성 미주 하나."));
+  const relative = convert(readDocx(notes));
+  assert.deepEqual(converted.blocks, relative.blocks);
+  assert.deepEqual(converted.warnings, relative.warnings);
 });
 
 test("a shared displayed label, missing definition, link call and orphan definition are distinguishable", () => {

@@ -137,9 +137,13 @@ function relationships(zip, part) {
   const file = path.posix.join(path.posix.dirname(part), "_rels", path.posix.basename(part) + ".rels");
   const map = new Map(), data = zip.read(file);
   if (!data) return map;
-  for (const r of kids(parseXml(data.toString("utf8")), "Relationship"))
-    map.set(r.attrs.Id, { type: r.attrs.Type, external: r.attrs.TargetMode === "External",
-      target: r.attrs.TargetMode === "External" ? r.attrs.Target : path.posix.normalize(path.posix.join(path.posix.dirname(part), r.attrs.Target)).replace(/^\/+/, "") });
+  for (const r of kids(parseXml(data.toString("utf8")), "Relationship")) {
+    const { Id, Type, Target, TargetMode } = r.attrs;
+    const external = TargetMode === "External";
+    const target = external ? Target : path.posix.normalize(
+      Target.startsWith("/") ? Target : path.posix.join(path.posix.dirname(part), Target)).replace(/^\/+/, "");
+    map.set(Id, { type: Type, external, target });
+  }
   return map;
 }
 
@@ -188,6 +192,7 @@ export function readDocx(buffer, { includeNotes = true } = {}) {
     const styleName = styleInfo.find(style, s => s.name === "caption" ? s.name : undefined);
     const item = {
       type: "p", style: st?.name || style || "", level, caption: !!styleName, toc: inField("TOC"),
+      tocTitle: /^tocheading$/i.test(style) || !!styleInfo.find(style, s => s.name === "toc heading" ? true : undefined),
       runs: [], bookmarks: pendingBookmarks, images: [], textboxes: [], math: 0, hidden: 0, anchors: [], context,
       // A hidden paragraph mark hides an empty paragraph, number included.
       markHidden: on(kid(kid(pPr, "w:rPr"), "w:vanish")),
@@ -220,9 +225,14 @@ export function readDocx(buffer, { includeNotes = true } = {}) {
       }
       out().push({ text, b: f.b, i: f.i, sup: f.va === "superscript", sub: f.va === "subscript" });
     };
-    const drawing = (node, alt) => {
+    const drawing = (node, f) => {
+      const skippedField = () => fields.some(x => x.phase === "code" || x.drop);
+      if (f.hidden) {
+        if (!skippedField()) item.hidden++;
+        return;
+      }
       // Pictures and text boxes inside a drawing, VML shape or embedded object.
-      let found = false;
+      let found = false, alt = "";
       const visit = (n, extent) => {
         if (n.name === "wp:inline") {
           const size = kid(n, "wp:extent")?.attrs;
@@ -240,8 +250,11 @@ export function readDocx(buffer, { includeNotes = true } = {}) {
           const rid = c.name === "a:blip" ? c.attrs["r:embed"] || c.attrs["r:link"] : c.name === "v:imagedata" ? c.attrs["r:id"] : null;
           if (rid) {
             const rel = rels.get(rid);
-            if (!fields.some(x => x.phase === "code" || x.drop)) out().push({ image: {
+            const rect = c.name === "a:blip" && kid(n, "a:srcRect")?.attrs;
+            const cropped = rect && ["l", "t", "r", "b"].some(side => Number((rect[side] ?? "0").replace(/%$/, "")) !== 0);
+            if (!skippedField()) out().push({ image: {
               part: rel && !rel.external ? rel.target : null, alt,
+              ...(cropped ? { cropped: true } : {}),
               ...(extent?.every(x => Number.isFinite(x) && x > 0) ? { extent } : {}),
             } });
             found = true;
@@ -251,7 +264,7 @@ export function readDocx(buffer, { includeNotes = true } = {}) {
         }
       };
       visit(node);
-      if (!found && !fields.some(x => x.phase === "code" || x.drop)) out().push({ image: { part: null, alt, shape: true } });
+      if (!found && !skippedField()) out().push({ image: { part: null, alt, shape: true } });
     };
     const run = r => {
       const f = fmtOf(kid(r, "w:rPr"));
@@ -277,8 +290,8 @@ export function readDocx(buffer, { includeNotes = true } = {}) {
             else if (t === "end" && fields.length) end(fields.pop());
             break;
           }
-          case "w:drawing": case "w:pict": case "w:object": drawing(c, ""); break;
-          case "mc:AlternateContent": drawing(kid(c, "mc:Choice") || c, ""); break;
+          case "w:drawing": case "w:pict": case "w:object": drawing(c, f); break;
+          case "mc:AlternateContent": drawing(kid(c, "mc:Choice") || c, f); break;
           case "w:footnoteReference": case "w:endnoteReference": {
             if (!includeNotes || readingNote || fields.some(x => x.phase === "code" || x.drop)) break;
             const type = c.name === "w:footnoteReference" ? "footnote" : "endnote";
