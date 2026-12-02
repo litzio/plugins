@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { readDocx } from "./docx.mjs";
 import { convert } from "./rules.mjs";
-import { exportPdf } from "./source-pdf.mjs";
+import { exportPdf, sourcePdfConflict } from "./source-pdf.mjs";
 import { readPdfGraphics, readPdfText } from "./source-text.mjs";
 import { fillFigurePlaces, locate, locateStats } from "./locate.mjs";
 import { pageFrames } from "./frames.mjs";
@@ -43,6 +43,9 @@ export async function prepareSource(out, { converted, pathsFor, signal, limits, 
   const side = JSON.parse(await optional(readFile(out.side, "utf8")) ?? "null");
   if (!side) return { state: "none" };
   let pdfBytes = await optional(readFile(out.pdf));
+  const previousHash = pdfBytes && sha(pdfBytes);
+  if (pdfBytes && previousHash !== side.source?.pdf?.sha256)
+    return { state: "failed", reason: sourcePdfConflict(out.pdf) };
   if (readySource(side, pdfBytes)) {
     if (Array.isArray(side.source.excluded)) return { state: "ready", source: side.source };
     // Prepared before headers and footers were looked for: only they are read from the saved PDF,
@@ -56,13 +59,21 @@ export async function prepareSource(out, { converted, pathsFor, signal, limits, 
   // The PDF must show the same Word document the conversion read.
   if (!docx || sha(docx) !== side.word?.sha256) return { state: "none" };
   const timings = {};
-  const pdfKnown = pdfBytes && side.source?.pdf?.sha256 === sha(pdfBytes) && side.source.pdf.wordSha256 === side.word.sha256;
+  const pdfKnown = pdfBytes && side.source.pdf.wordSha256 === side.word.sha256;
+  let receipt = pdfKnown ? side.source.pdf : null;
   if (!pdfKnown) {
     const started = performance.now();
-    const r = await exporter(out.file, out.pdf, { signal });
+    const r = await exporter(out.file, out.pdf, { signal, previousHash });
     if (r.error) return r.error === "cancelled" ? { state: "none" } : { state: "failed", reason: r.error };
     timings.exportMs = Math.round(performance.now() - started);
     pdfBytes = await readFile(out.pdf);
+    const sha256 = sha(pdfBytes);
+    if (r.sha256 && r.sha256 !== sha256) return { state: "failed", reason: sourcePdfConflict(out.pdf) };
+    receipt = { name: path.basename(out.pdf), sha256, wordSha256: side.word.sha256 };
+    // Keep the ownership record if reading or linking its pages needs to be retried.
+    const stored = await store(out, side.revision, { pdf: receipt });
+    if (stored === "replaced") return { state: "none" };
+    if (stored === "failed") return { state: "failed", reason: "원본 PDF의 기록을 저장하지 못했습니다." };
   }
   let blocks, images, noteTables, paths;
   if (converted?.revision === side.revision) ({ blocks, images, noteTables, paths } = converted);
@@ -84,7 +95,7 @@ export async function prepareSource(out, { converted, pathsFor, signal, limits, 
   timings.locateMs = Math.round(performance.now() - started);
   const placed = places.flatMap((p, i) => p ? [{ path: paths[i], kind: blocks[i].kind, ...p }] : []);
   const source = {
-    pdf: { name: path.basename(out.pdf), sha256: sha(pdfBytes), wordSha256: side.word.sha256 },
+    pdf: receipt,
     revision: side.revision,
     pages: text.pages.map(p => ({ width: Math.round(p.width * 100) / 100, height: Math.round(p.height * 100) / 100 })),
     blocks: placed,

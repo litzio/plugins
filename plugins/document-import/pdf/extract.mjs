@@ -6,10 +6,13 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 async function extract(pdfPath) {
+  return extractBytes(await readFile(pdfPath));
+}
+export async function extractBytes(bytes) {
   const pdfjsDir = path.dirname(fileURLToPath(import.meta.resolve("pdfjs-dist/package.json")));
   const pdfjs = await import(pathToFileURL(path.join(pdfjsDir, "legacy/build/pdf.mjs")).href);
   const { getDocument, OPS } = pdfjs;
-  const data = new Uint8Array(await readFile(pdfPath));
+  const data = new Uint8Array(bytes);
   const loadingTask = getDocument({
     data,
     standardFontDataUrl: pdfjsDir.replaceAll("\\", "/") + "/standard_fonts/",

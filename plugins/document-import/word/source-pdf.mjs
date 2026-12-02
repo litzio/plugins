@@ -1,10 +1,13 @@
 import { spawn } from "node:child_process";
-import { rename, unlink, stat } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { copyFile, link, readFile, rename, unlink, stat } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 
 export const EXPORT_TIMEOUT_MS = 10 * 60 * 1000;
 const quote = s => "'" + s.replace(/'/g, "''") + "'";
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+export const sourcePdfConflict = file => `‘${path.basename(file)}’의 소유 기록이 없거나 내용이 바뀌었습니다. 파일을 보존하고 원본 쪽 준비를 멈췄습니다.`;
 
 // Word runs in its own new instance. The instance is told apart from the user's Word by the one
 // WINWORD process that appeared while it started; when there is not exactly one, nothing is touched.
@@ -60,7 +63,7 @@ const REASONS = {
 
 // Exports the Word document to PDF next to the result. The PDF appears under its final name only
 // when Word finished writing it. Resolves {ok} or {error}; never rejects.
-export async function exportPdf(docx, pdf, { timeout = EXPORT_TIMEOUT_MS, platform = process.platform, signal } = {}) {
+export async function exportPdf(docx, pdf, { timeout = EXPORT_TIMEOUT_MS, platform = process.platform, signal, previousHash } = {}) {
   if (platform !== "win32") return { error: REASONS.platform };
   const pending = pdf.replace(/\.pdf$/i, "") + ".pending-" + randomUUID() + ".pdf";
   const child = run(SCRIPT(docx, pending));
@@ -93,7 +96,25 @@ export async function exportPdf(docx, pdf, { timeout = EXPORT_TIMEOUT_MS, platfo
     if (signal?.aborted) return { error: "cancelled" };
     return { error: REASONS[timedOut ? "timeout" : failure] || (code === -1 ? REASONS["no-word"] : REASONS.export) };
   }
-  try { await rename(pending, pdf); }
-  catch { await unlink(pending).catch(() => {}); return { error: "원본 PDF를 결과 폴더에 저장하지 못했습니다." }; }
-  return { ok: true };
+  try {
+    const sha256 = sha(await readFile(pending));
+    if (signal?.aborted) return { error: "cancelled" };
+    if (previousHash) {
+      const existing = await readFile(pdf).catch(e => { if (e.code === "ENOENT") return null; throw e; });
+      if (!existing || sha(existing) !== previousHash) return { error: sourcePdfConflict(pdf) };
+      await rename(pending, pdf);
+    } else {
+      try { await link(pending, pdf); }
+      catch (e) {
+        // Some Windows volumes do not support hard links. Still require exclusive creation.
+        if (!["ENOTSUP", "ENOSYS", "EPERM", "EXDEV"].includes(e.code)) throw e;
+        await copyFile(pending, pdf, constants.COPYFILE_EXCL);
+      }
+    }
+    return { ok: true, sha256 };
+  } catch (e) {
+    return { error: e.code === "EEXIST" ? sourcePdfConflict(pdf) : "원본 PDF를 결과 폴더에 저장하지 못했습니다." };
+  } finally {
+    await unlink(pending).catch(() => {});
+  }
 }

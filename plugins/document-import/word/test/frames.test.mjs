@@ -68,6 +68,64 @@ function taggedPdf() {
   return Buffer.from(out, "latin1");
 }
 
+test("O-06 source preparation preserves an unrecorded or annotated source PDF", async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "word-import-protect-source-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const out = { file: path.join(dir, "x.docx"), side: path.join(dir, "x.word-source.json"), pdf: path.join(dir, "x.source.pdf") };
+  const pdf = Buffer.concat([taggedPdf(), Buffer.from("% user's changes")]);
+  const word = Buffer.from("synthetic Word input");
+  await writeFile(out.file, word);
+  const wordSha256 = sha(word);
+  let exports = 0;
+  const exporter = async (_, file) => {
+    exports++;
+    await writeFile(file, taggedPdf());
+    return { ok: true };
+  };
+  for (const source of [undefined, { pdf: { sha256: sha(taggedPdf()), wordSha256 } }]) {
+    await writeFile(out.pdf, pdf);
+    const side = JSON.stringify({ revision: "r", word: { sha256: wordSha256 }, source });
+    await writeFile(out.side, side);
+    const result = await prepareSource(out, { converted: { revision: "r", blocks: [], paths: [] }, exporter });
+    assert.equal(exports, 0);
+    assert.equal(result.state, "failed");
+    assert.match(result.reason, /x\.source\.pdf/);
+    assert.deepEqual(await readFile(out.pdf), pdf);
+    assert.equal(await readFile(out.side, "utf8"), side);
+  }
+});
+
+test("O-06 an owned PDF can be refreshed and is reused when linking its pages is retried", async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "word-import-refresh-source-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const out = { file: new URL("./fixtures/sample.docx", import.meta.url), side: path.join(dir, "x.word-source.json"), pdf: path.join(dir, "x.source.pdf") };
+  const wordSha256 = sha(await readFile(out.file));
+  const previous = Buffer.from("previous PDF bytes");
+  await writeFile(out.pdf, previous);
+  await writeFile(out.side, JSON.stringify({
+    revision: "r", word: { sha256: wordSha256 },
+    source: { pdf: { sha256: sha(previous), wordSha256: "older Word revision" } },
+  }));
+  const pdf = taggedPdf();
+  const failed = await prepareSource(out, {
+    limits: { tableRows: 500, tableColumns: 32, tableCells: 8000 },
+    pathsFor: () => { throw new Error("linking failed"); },
+    exporter: async (_, file, { previousHash }) => {
+      assert.equal(previousHash, sha(previous));
+      await writeFile(file, pdf);
+      return { ok: true, sha256: sha(pdf) };
+    },
+  });
+  assert.equal(failed.state, "failed");
+  assert.equal(JSON.parse(await readFile(out.side, "utf8")).source.pdf.sha256, sha(pdf));
+  const retried = await prepareSource(out, {
+    converted: { revision: "r", blocks: [], paths: [] },
+    exporter: () => { throw new Error("the PDF already belongs to this Word revision"); },
+  });
+  assert.equal(retried.state, "ready");
+  assert.deepEqual(await readFile(out.pdf), pdf);
+});
+
 test("a source prepared before headers were looked for gets them from the saved PDF, without Word", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "word-import-frames-"));
   try {

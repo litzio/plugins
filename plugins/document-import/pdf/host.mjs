@@ -1,12 +1,12 @@
 import { PluginPublicError, DOCUMENT_AUTHORING_LIMITS, documentAuthoringSchema } from "@litzio/plugin-sdk";
 import { supportsSourceEndnotes } from "../shared/endnote-numbering.mjs";
-import { readFile, writeFile, rename, stat, readdir, unlink } from "node:fs/promises";
+import { readFile, writeFile, rename, stat, readdir, unlink, utimes } from "node:fs/promises";
 import path from "node:path";
-import { backupOutput, documentWithoutMapping, recordImages, finishReplacement } from "./output-files.mjs";
+import { backupOutput, existingOutput, recordImages, finishReplacement } from "./output-files.mjs";
 import { outputPaths } from "./output-paths.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { inspectDocument } from "./document-io.mjs";
-import { extract } from "./extract.mjs";
+import { extractBytes } from "./extract.mjs";
 import { createExtractionCache } from "./extraction-cache.mjs";
 import { convert, RotatedPageError, suggestExcludedPages } from "./rules.mjs";
 import { listConverted } from "./recent.mjs";
@@ -15,8 +15,34 @@ import { snapshotNodes, assertMapping } from "./corrections.mjs";
 import { tableShapes } from "./structure.mjs";
 import { invalidateReview, pagesForPaths, reviewProgress } from "../shared/review-progress.mjs";
 import { editedBlocks } from "../shared/follow.mjs";
+import { outputConflict } from "../shared/output-conflict.mjs";
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const WRITE_WAIT_MS = 5000;
+
+async function verifiedPdf({p, digest}) {
+  const bytes = await readFile(p).catch(e => { if (e.code === "ENOENT") return null; throw e; });
+  if (!bytes || sha(bytes) !== digest)
+    throw new PluginPublicError("pdf_import_failed", "원본이 바뀌었거나 없어졌습니다. PDF를 다시 골라 주세요.");
+  return bytes;
+}
+
+async function assertOutputOwner(doc) {
+  const conflict = await outputConflict(doc, ".pdf");
+  if (conflict) throw new PluginPublicError("pdf_import_failed", conflict);
+}
+
+async function refreshMapping(side, data) {
+  const info = await stat(side);
+  const pending = side + ".pending-" + randomUUID();
+  try {
+    await writeFile(pending, JSON.stringify(data), {flag:"wx", mode:info.mode & 0o777});
+    await utimes(pending, info.atime, info.mtime);
+    await rename(pending, side);
+  } finally {
+    await unlink(pending).catch(() => {});
+  }
+}
+
 export function activate(context = {}) {
   const sourceEndnotes = supportsSourceEndnotes(documentAuthoringSchema);
   const correct = correctionHandler({cli:context.cli});
@@ -27,7 +53,7 @@ export function activate(context = {}) {
   };
   const inspect = inspectDocument;
   const sessions = /* @__PURE__ */ new Map();
-  const extractedFile = createExtractionCache(extract);
+  const extractedFile = createExtractionCache(extractBytes);
   return {
     status: () => ({
       available: true,
@@ -95,7 +121,8 @@ export function activate(context = {}) {
         const bytes = await readFile(p),
           digest = sha(bytes),
           {doc, side, folder: outputFolder} = outputPaths(p);
-        const id = sha(Buffer.from(p));
+        const id = sha(Buffer.from(JSON.stringify([p, digest])));
+        for (const [key, session] of sessions) if (session.p === p && key !== id) sessions.delete(key);
         sessions.set(id, { p, digest, doc, side });
         let cached = null, documentStatus;
         try {
@@ -112,7 +139,8 @@ export function activate(context = {}) {
               cached.revision = current.revision;
               cached.snapshotNodes=snapshotNodes(current);
               cached.verificationPending=false;
-              await writeFile(side,JSON.stringify(cached));
+              if (s.revision !== cached.revision || !s.snapshotNodes || s.verificationPending)
+                await refreshMapping(side, cached);
               if (s.revision !== cached.revision && s.snapshotNodes) {
                 cached.reviewChange = await invalidateReview(side, cached, pagesForPaths(s.blocks, editedBlocks(s.snapshotNodes, cached.snapshotNodes)));
               }
@@ -139,7 +167,7 @@ export function activate(context = {}) {
           outputFolder,
           document: doc,
           cached,
-          missingMapping: !cached && await documentWithoutMapping({doc, side}),
+          ...await existingOutput({doc, side}),
           documentStatus,
           limits: DOCUMENT_AUTHORING_LIMITS,
           sourceEndnotes,
@@ -159,7 +187,7 @@ export function activate(context = {}) {
             "pdf_import_failed",
             "PDF를 다시 골라 주세요.",
           );
-        const raw = await extractedFile(s.p, s.digest).promise;
+        const raw = await extractedFile(await verifiedPdf(s), s.digest).promise;
         return { excludedPages: suggestExcludedPages(raw) };
       },
       convert: async ({ id, excludedPages = [] }) => {
@@ -170,8 +198,9 @@ export function activate(context = {}) {
             "pdf_import_failed",
             "PDF를 다시 골라 주세요.",
           );
+        await assertOutputOwner(s.doc);
         const t = performance.now(),
-          extraction = extractedFile(s.p, s.digest),
+          extraction = extractedFile(await verifiedPdf(s), s.digest),
           raw = await extraction.promise,
           extracted = performance.now();
         let result;
@@ -198,6 +227,8 @@ export function activate(context = {}) {
             "pdf_import_failed",
             "PDF를 다시 골라 주세요.",
           );
+        await verifiedPdf(s);
+        await assertOutputOwner(s.doc);
         s.previous = await backupOutput(s);
         return { ok: true };
       },
