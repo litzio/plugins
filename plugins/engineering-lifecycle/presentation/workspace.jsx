@@ -37,8 +37,9 @@ function Select({React,label,value,onChange,items,hidden=false}) {return <label 
 function Search({React,label,value,onChange}) {return <label className="ell-search"><Icon React={React} name="search"/><input data-engineering-search aria-label={label} placeholder={label} value={value??""} onChange={e=>onChange(e.target.value)}/><kbd>/</kbd></label>;}
 function Toggle({React,options,value,onChange,label}) {return <div className="ell-toggle" role="group" aria-label={label}>{options.map(label=><button key={label} type="button" aria-pressed={label===value} onClick={()=>onChange(label)}>{label}</button>)}</div>;}
 function Loading({React,ui,state,children}) {
-  if(state.error)return <ui.Notice tone="error">{state.error}</ui.Notice>;
-  if(state.loading)return <div className="ell-loading" aria-live="polite"><span/><span/><span/>Loading workspace data…</div>;
+  if(state.error || state.loading)return <div className="ell-loading">
+    <ui.InPlaceStatus tone={state.error ? "error" : "info"}>{state.error || "Loading workspace data…"}</ui.InPlaceStatus>
+  </div>;
   return state.value?children(state.value):null;
 }
 function Pages({React,ui,page,total,size,onChange}) {const last=Math.max(0,Math.ceil(total/size)-1);return <div className="ell-footer"><span>{total?Math.min(page*size+1,total)+"–"+Math.min((page+1)*size,total)+" of "+total:"0 results"}</span><div className="ell-actions"><Btn React={React} ui={ui} disabled={page===0} onClick={()=>onChange(page-1)}>Previous</Btn><Btn React={React} ui={ui} disabled={page>=last} onClick={()=>onChange(page+1)}>Next</Btn></div></div>;}
@@ -52,12 +53,14 @@ export default function EngineeringLifecycle({React,ui,invoke,pickPath,saveDocum
   const [opened,setOpened]=React.useState([]);
   const [views,setViews]=React.useState({});
   const [busy,setBusy]=React.useState(false);
-  const [error,setError]=React.useState("");
-  const [notice,setNotice]=React.useState("");
+  const [portfolioError,setPortfolioError]=React.useState("");
+  const [dialogError,setDialogError]=React.useState("");
+  const [notification,setNotification]=React.useState(null);
+  const notify=(severity,message)=>setNotification({id:crypto.randomUUID(),severity,message});
   const [dialog,setDialog]=React.useState(null);
   const active=React.useRef(true), transaction=React.useRef(false), root=React.useRef(null), handled=React.useRef(null);
   React.useEffect(()=>{active.current=true;let stale=false;
-    invoke("portfolio",{}).then(data=>{if(!stale)setHome(prev=>prev??data);},e=>{if(!stale)setError(e.message);});
+    invoke("portfolio",{}).then(data=>{if(!stale)setHome(prev=>prev??data);},e=>{if(!stale)setPortfolioError(e.message);});
     return()=>{stale=true;active.current=false;};
   },[invoke]);
   const project=home?.projects.find(p=>p.id===selected);
@@ -90,9 +93,15 @@ export default function EngineeringLifecycle({React,ui,invoke,pickPath,saveDocum
   async function task(fn,message=""){
     if(transaction.current)return false;
     transaction.current=true;
-    setBusy(true);setError("");setNotice("");
-    try { await fn(); if(active.current && message)setNotice(message); return true; }
-    catch(e) { if(active.current&&e.name!=="AbortError")setError(e.message); return false; }
+    setBusy(true);setDialogError("");setNotification(null);
+    try { await fn(); if(active.current && message)notify("info",message); return true; }
+    catch(e) {
+      if(active.current&&e.name!=="AbortError") {
+        if(dialog) setDialogError(e.message);
+        else notify("error",e.message);
+      }
+      return false;
+    }
     finally {transaction.current=false;if(active.current)setBusy(false);}
   }
   function useHome(data,replace=false){setHome(data);if(replace){setViews(initialViews(data));setOpened([]);setSelected("");}}
@@ -120,13 +129,13 @@ export default function EngineeringLifecycle({React,ui,invoke,pickPath,saveDocum
       if(!choice)return;
       if(kind==="matrix"){
         const result=await invoke("exportMatrix",{...input,folder:choice.path});
-        setNotice("Saved "+result.filename);
+        notify("info","Saved "+result.filename);
       }else{
         const report=await invoke("documentReport",{...input,kind});
         const name=report.title+" "+selected+" "+view.release+" "+new Date().toISOString().replace(/[^0-9]/g,"");
         const receipt=await saveDocument({folder:choice.path,name:name+".md",open:true,
           authoring:{title:report.title,inputs:[{key:"evidence",blocks:report.lines.map(text=>({kind:"paragraph",text}))}]}});
-        setNotice(receipt.opening?.status==="refused"?"Report saved. Open it from the selected folder.":"Saved and opened the Litzio report.");
+        notify("info",receipt.opening?.status==="refused"?"Report saved. Open it from the selected folder.":"Saved and opened the Litzio report.");
       }
     });
   }
@@ -146,7 +155,7 @@ export default function EngineeringLifecycle({React,ui,invoke,pickPath,saveDocum
     {home?.saved&&<Btn React={React} ui={ui} disabled={busy} onClick={()=>task(async()=>useHome(await invoke("refresh",{})),"Workspace refreshed")}>Refresh</Btn>}
   </div>;
   const currentNav=view.route==="matrix"?"trace":view.route;
-  const props={React,ui,invoke,input,state:state.value,project,view,patch,go,toItem,mutate,task,openDialog:setDialog,exportReport,readOnly:!home?.saved||Boolean(view.baseline)||busy,busy,confirm,pickPath};
+  const props={React,ui,invoke,input,state:state.value,project,view,patch,go,toItem,mutate,task,openDialog:data=>{setDialogError("");setDialog(data);},exportReport,readOnly:!home?.saved||Boolean(view.baseline)||busy,busy,confirm,pickPath};
   return <ui.ScreenLayout details={project?.id??"Automotive SPICE® 4.1"} description="Engineer and review from customer documents to verification evidence." actions={toolbar} status={<ui.Status tone={home?.saved?"ok":"neutral"} label={busy?"Saving or loading…":home?.saved?"Data pack open":"Synthetic demo"}/>}>
     <style>{styles}</style>
     <div className="ell" ref={root} onKeyDown={e=>{
@@ -164,9 +173,8 @@ export default function EngineeringLifecycle({React,ui,invoke,pickPath,saveDocum
           {opened.map(id=><span className="ell-project-tab" key={id}><button type="button" aria-pressed={id===selected} onClick={()=>setSelected(id)}><span className="ell-project-dot"/>{id}</button><button type="button" className="ell-close" aria-label={"Close "+id} onClick={()=>{setOpened(list=>list.filter(x=>x!==id));if(selected===id)setSelected("");}}><Icon React={React} name="close"/></button></span>)}
         </div>
         <div className="ell-body">
-          {error&&<ui.Notice tone="error">{error}</ui.Notice>}
-          {notice&&<div className="ell-notice" role="status">{notice}</div>}
-          {!home?<div className="ell-loading" aria-live="polite"><span/><span/><span/>Loading project portfolio…</div>:!project?<Portfolio React={React} ui={ui} home={home} open={openProject}/>:<Loading React={React} ui={ui} state={state}>{data=><>
+          <ui.Notifications items={notification ? [notification] : []} />
+          {!home?<div className="ell-loading"><ui.InPlaceStatus tone={portfolioError ? "error" : "info"}>{portfolioError || "Loading project portfolio…"}</ui.InPlaceStatus></div>:!project?<Portfolio React={React} ui={ui} home={home} open={openProject}/>:<Loading React={React} ui={ui} state={state}>{data=><>
             <div className="ell-scope"><button type="button" onClick={()=>go("lifecycle")}>{project.id}</button><span> / </span>{view.route!=="lifecycle"&&<button type="button" onClick={()=>go("lifecycle")}>Lifecycle</button>}
               <div className="ell-scope-controls">
                 <Select React={React} label="Release" hidden value={view.release} items={project.releases.map(x=>[x.id,"Release "+x.id])} onChange={release=>patch({release,baseline:"",id:"",page:0})}/>
@@ -177,7 +185,7 @@ export default function EngineeringLifecycle({React,ui,invoke,pickPath,saveDocum
           </>}</Loading>}
         </div>
       </div>
-      {dialog&&<EditDialog React={React} ui={ui} data={dialog} error={error} busy={busy} onClose={()=>setDialog(null)}/>}
+      {dialog&&<EditDialog React={React} ui={ui} data={dialog} error={dialogError} clearError={()=>setDialogError("")} busy={busy} onClose={()=>setDialog(null)}/>}
     </div>
   </ui.ScreenLayout>;
 }
@@ -200,19 +208,20 @@ function WorkspaceView(props) {
   }
 }
 function Heading({React,title,sub,actions}) {return <div className="ell-heading"><div><h1>{title}</h1>{sub&&<p>{sub}</p>}</div>{actions&&<div className="ell-actions">{actions}</div>}</div>;}
-function EditDialog({React,ui,data,error,busy,onClose}) {
+function EditDialog({React,ui,data,error,clearError,busy,onClose}) {
   const ref=React.useRef(null);
+  const errorId=React.useId();
   const [values,set]=React.useState(Object.fromEntries(data.fields.map(f=>[f.key,f.value??""])));
   React.useEffect(()=>{ref.current?.showModal();const node=ref.current;return()=>node?.close();},[]);
   return <dialog className="ell-dialog" ref={ref} onCancel={e=>{e.preventDefault();if(!busy)onClose();}}>
-    <form onSubmit={async e=>{e.preventDefault();if(!busy&&await data.submit(values))onClose();}}>
+    <form onChange={clearError} onSubmit={async e=>{e.preventDefault();if(!busy&&await data.submit(values))onClose();}}>
       <div className="ell-dialog-head"><h2>{data.title}</h2><button type="button" aria-label="Close dialog" onClick={onClose} disabled={busy}><Icon React={React} name="close"/></button></div>
       {data.help&&<p>{data.help}</p>}
       {data.fields.map(f=>f.options?<Select key={f.key} React={React} label={f.label} items={f.options} value={values[f.key]} onChange={value=>set(v=>({...v,[f.key]:value}))}/>
         :<label className="ell-field" key={f.key}><span>{f.label}</span>{f.multiline?<textarea required={f.required!==false} value={values[f.key]} rows={4} maxLength={f.max??4000} onChange={e=>set(v=>({...v,[f.key]:e.target.value}))}/>
           :<input required={f.required!==false} type={f.type??"text"} min={f.min} max={f.max} maxLength={f.maxLength??180} value={values[f.key]} onChange={e=>set(v=>({...v,[f.key]:e.target.value}))}/>}</label>)}
-      <div className="ell-actions"><Btn React={React} ui={ui} disabled={busy} onClick={onClose}>Cancel</Btn><button className="ell-primary" type="submit" disabled={busy}>{busy?"Saving…":data.action??"Save"}</button></div>
-      {!busy&&error&&<ui.Notice tone="error">{error}</ui.Notice>}
+      <div className="ell-actions"><Btn React={React} ui={ui} disabled={busy} onClick={onClose}>Cancel</Btn><button className="ell-primary" type="submit" disabled={busy} aria-describedby={error ? errorId : undefined}>{busy?"Saving…":data.action??"Save"}</button></div>
+      <ui.FieldError id={errorId} portalContainer={ref.current}>{error}</ui.FieldError>
     </form>
   </dialog>;
 }

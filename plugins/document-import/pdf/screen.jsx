@@ -66,7 +66,6 @@ function Screen({
   confirm,
   request,
   recordFolder,
-  folderNotice,
   handoff,
   onHome,
 }) {
@@ -85,7 +84,7 @@ function Screen({
   const [status, setStatus] = useState("PDF 읽는 중"),
     [conversion, setConversion] = useState(null),
     [busy, setBusy] = useState(true),
-    [error, setError] = useState(""),
+    [failure, setFailure] = useState(null),
     [file, setFile] = useState(null),
     [pdf, setPdf] = useState(null),
     [result, setResult] = useState(null),
@@ -94,6 +93,8 @@ function Screen({
     [hasDocument, setHasDocument] = useState(false),
     [missingMapping, setMissingMapping] = useState(false);
   useEffect(() => { load(request.path, request.cachedOnly); }, []);
+  const error = failure?.message ?? "";
+  const setError = message => setFailure(message ? { id: crypto.randomUUID(), severity: "error", message } : null);
   const [pageTitles, setPageTitles] = useState([]);
   const replacementApproved = useRef(false), pickerSession = useRef(null);
   const [pickerHelp, setPickerHelp] = useState(false);
@@ -673,7 +674,6 @@ function Screen({
   function selectBlock(b, shift) {
     setSplitting(false); setNote('');
     if (b.documentTitle) {setSelection([b.id]);selectionAnchor.current=null;return;}
-    // The error box has no close button; the next successful action clears it.
     setError("");
     if (shift && selectionAnchor.current) {
       const z = mapping.blocks.findIndex(x=>x.id===b.id);
@@ -716,7 +716,6 @@ function Screen({
           setStale(true);
         if (s.state === "stale-target" && !(s.revision && content.onRead(s))) setStale(true);
       }
-      if (s.state === "error") setError("변환된 문서를 표시하지 못했습니다.");
     },
     [mapping, content.onRead],
   );
@@ -751,7 +750,7 @@ function Screen({
           aria-describedby={picking&&pickerHelp?'pdf-picker-status-help':undefined} style={{position:'relative',display:'inline-flex',gap:'var(--space-2)',alignItems:'center'}}>
           {mapping&&!picking&&!error&&!equation&&content.status
             ? <ui.Status tone={content.status.tone} label={content.status.label}/>
-            : <ui.Status tone={error||status==="저장 실패"?"error":busy||(picking&&status==="뺄 쪽 제안 확인 중")?"progress":missingMapping&&!picking?"warning":mapping?"ok":"neutral"} label={mapping && review.data && !busy && !error && !stale && !status.startsWith("저장됨 · ") ? `검수 ${review.data.pages.length} / ${review.data.total}쪽` : status}/>}
+            : <ui.Status tone={error||status==="저장 실패"?"error":busy||(picking&&status==="뺄 쪽 제안 확인 중")?"progress":missingMapping&&!picking?"warning":mapping?"ok":"neutral"} label={conversion && error ? "변환 실패" : mapping && review.data && !busy && !error && !stale && !status.startsWith("저장됨 · ") ? `검수 ${review.data.pages.length} / ${review.data.total}쪽` : status}/>}
           {mapping&&!picking&&statusLabel(documentStatus)&&<ui.Status tone={documentStatus==='approved'?'ok':'neutral'} label={statusLabel(documentStatus)}/>}
           {picking&&pickerHelp&&<span id="pdf-picker-status-help" role="tooltip" className="type-helper" style={{position:'absolute',left:'50%',transform:'translateX(-50%)',top:'100%',width:300,maxWidth:'80vw',padding:'var(--space-2)',background:'var(--id-color-surface)',color:'var(--id-color-text)',border:'1px solid var(--id-color-border)',boxShadow:'var(--shadow-overlay)',zIndex:2}}>누르면 포함·제외가 바뀝니다. Shift와 함께 누르면 범위를 고릅니다.</span>}
         </span>
@@ -810,17 +809,11 @@ function Screen({
 `}</style>
       {(conversion || (mapping && !picking)) && <Flow key={conversion ? "run" : "compare"} React={React} ui={ui}
         mode={conversion ? "run" : "compare"} {...flow} controls={flowId} expanded={conversion ? undefined : expanded} />}
-      {folderNotice}
-      {!conversion && error && <ui.Notice tone="error">{error}</ui.Notice>}
+      <ui.Notifications items={failure ? [failure] : []} />
       {conversion && <div style={{width:'min(100%, 560px)',margin:'var(--space-8) auto',display:'flex',flexDirection:'column',gap:'var(--space-4)'}}>
         <ui.Steps steps={conversionSteps} current={conversionSteps.indexOf(conversion.key)}/>
-        {error ? <ui.Notice tone="error">{status} {error}</ui.Notice> : <ui.Progress value={conversion.progress?.value} label={conversion.progress?.label || conversion.key}/>}
+        {error ? <ui.InPlaceStatus>{status}</ui.InPlaceStatus> : <ui.Progress value={conversion.progress?.value} label={conversion.progress?.label || conversion.key}/>}
       </div>}
-      {!picking && stale && (
-        <ui.Notice tone="warning">
-          문서가 바뀌어 대응을 표시할 수 없음
-        </ui.Notice>
-      )}
       {pdf && picking && <PagePicker React={React} ui={ui} pdf={pdf} titles={pageTitles} excluded={excludedPages} toggle={togglePage} busy={busy}/> }
       {pdf && mapping && !picking && !missingMapping && !conversion && (
         <Compare onCheckViewed={markSeen} React={React} ui={ui} pdf={pdf} handle={compare}
@@ -830,7 +823,7 @@ function Screen({
           excluded={mapping.excluded || result?.excluded || none} excludedPages={frontPages}
           document={file.document} revision={mapping.revision} reloadKey={reloadKey}
           checks={checks} legend={mapping.blocks.some(b=>b.kind==='equation') ? [...legend,'equation'] : legend} sourceLabel="원본 PDF" busy={busy || !!equation} stale={stale}
-          guide={splitting ? "새 문단이 시작될 줄을 고르세요." : note || (completedWithUnread && documentStatus === "approved" && unreviewed > 0 ? `안 본 쪽 ${unreviewed}쪽이 남아 있습니다.` : undefined)}
+          guide={stale ? "문서가 바뀌어 대응을 표시할 수 없음" : splitting ? "새 문단이 시작될 줄을 고르세요." : note || (completedWithUnread && documentStatus === "approved" && unreviewed > 0 ? `안 본 쪽 ${unreviewed}쪽이 남아 있습니다.` : undefined)}
           onViewState={viewState} contentEdit={content} apply={apply} onApplyStateChange={onApplyStateChange}
           onEditorLayoutChange={equation && !busy ? ()=>editEquation(equation.value,equation.composing) : undefined}
           editor={equation && <form onSubmit={e=>{e.preventDefault();applyEquation();}}

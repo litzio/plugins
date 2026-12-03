@@ -47,7 +47,7 @@ L1은 수행·산출물 증거, L2는 수행 계획·모니터링 및 산출물 
 
 | 기능 | 근거와 적용 방향 |
 | --- | --- |
-| 공개 React 화면·테마 | manifest에 React JS/JSX 화면 엔트리 하나를 선언한다. Host의 React를 받아 공용 ScreenLayout, Toolbar, DataTable, Notice, Picker, Tooltip, ContextMenu, 알림과 디자인 토큰을 우선 적용한다. 도메인은 TypeScript로 엄격하게 검사하고 Host가 지원하는 아티팩트로 출력한다. |
+| 공개 React 화면·테마 | manifest에 React JS/JSX 화면 엔트리 하나를 선언한다. Host의 React를 받아 공용 ScreenLayout, Toolbar, DataTable, Notifications, FieldError, InPlaceStatus, Picker, Tooltip, ContextMenu과 디자인 토큰을 우선 적용한다. 도메인은 TypeScript로 엄격하게 검사하고 Host가 지원하는 아티팩트로 출력한다. |
 | 리치오 탭·라우팅 | 공식 manifest에는 단일 main이 기여되고 fileActions에서 같은 화면이 재사용된다. 런타임에서 동일 플러그인의 독립 네이티브 프로젝트 탭 두 개를 만드는 계약은 확인되지 않았다. 한 네이티브 탭 안에 프로젝트 탭을 두고 projectId로 선택·필터·그래프 상태를 격리한다. 네이티브 독립 탭이 필수라면 프로젝트 키를 받는 SDK 화면 열기 계약이 필요하다. |
 | 저장 및 설정 | settingsSchema는 환경 설정을 제공한다. 플러그인 작업 데이터를 위한 전용 KV/DB 계약은 확인되지 않았다. 공개 제공 pickPath로 열린 Host 작업 폴더를 선택 → 플러그인 데이터 파일 생성·열기 → Host의 Node 파일 처리로 영속 저장을 제안한다. 배포물과 브라우저 프로필에는 편집 데이터를 저장하지 않는다. 재실행 후 같은 데이터 파일을 열면 저장 팩과 연결한 자산을 복원한다. 저장 파일을 Host에서 찾아 다시 열 수 있도록 전용 확장자와 fileActions를 함께 사용한다. 제안할 SDK 개선은 플러그인별 저장소, 리비전 충돌 및 변경 알림이다. |
 | 파일·문서·내보내기 | pickPath, openDocument, saveDocument, 공개 문서 작성 입력, DocumentView, LinkedDocumentView와 파일 동작을 사용한다. 리치오 문서는 공개 Node 읽기·쓰기 또는 공식 CLI 사용을 검토한다. PDF 원문 렌더링과 좌표 강조는 동봉 가능한 PDF 렌더러를 검증한다. Docx는 원문 열기와 문단 식별 또는 문서 가져오기에서 사용자가 생성한 파일 교환으로 시작하고 원본 DOCX의 정확한 페이지 하이라이트는 별도 검증 대상으로 둔다. 데이터 보고서·CSV/Markdown을 내보내고 증거와 원본 참조를 유지한다. |

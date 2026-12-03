@@ -19,14 +19,18 @@ export default function Screen(props) {
   const { React, ui, invoke, pickPath, fileOpen, storage } = props;
   const [request, setRequest] = React.useState(null);
   const [recent, setRecent] = React.useState(null);
-  const [error, setError] = React.useState("");
+  const [failure, setFailure] = React.useState(null);
+  const [pickerError, setPickerError] = React.useState("");
+  const [recentError, setRecentError] = React.useState("");
+  const pickerErrorId = React.useId();
+  const setError = message => setFailure(message ? { id: crypto.randomUUID(), severity: "error", message } : null);
   const [foldersUnavailable, setFoldersUnavailable] = React.useState(false);
   const folders = React.useRef([]);
   const folderRead = React.useRef(null);
   const folderNotice = foldersUnavailable
-    ? <ui.Notice tone="warning">최근 폴더 목록을 읽거나 보관하지 못했습니다.</ui.Notice> : null;
+    ? <ui.Notifications items={[{ id: foldersUnavailable, severity: "warning", message: "최근 폴더 목록을 읽거나 보관하지 못했습니다." }]} /> : null;
   function loadFolders() {
-    folderRead.current ??= readFolders(storage, () => setFoldersUnavailable(true)).then(value => {
+    folderRead.current ??= readFolders(storage, () => setFoldersUnavailable(crypto.randomUUID())).then(value => {
       folders.current = value;
     });
     return folderRead.current;
@@ -34,7 +38,7 @@ export default function Screen(props) {
 
   function updateFolders(next) {
     folders.current = next;
-    saveFolders(storage, next).then(() => setFoldersUnavailable(false), () => setFoldersUnavailable(true));
+    saveFolders(storage, next).then(() => setFoldersUnavailable(false), () => setFoldersUnavailable(crypto.randomUUID()));
   }
 
   async function recordFolder(folder) {
@@ -75,12 +79,13 @@ export default function Screen(props) {
         const found = await invoke("recent", { folders: listedFolders });
         if (gone) return;
         setRecent(found.rows);
-        if (found.incomplete) setError(current => current || (found.rows.length ? "변환한 문서 목록에서 일부 결과를 읽지 못했습니다." : listError));
-        else if (folders.current === listedFolders && found.folders.length < listedFolders.length) updateFolders(found.folders);
+        setRecentError(found.incomplete
+          ? (found.rows.length ? "변환한 문서 목록에서 일부 결과를 읽지 못했습니다." : listError) : "");
+        if (!found.incomplete && folders.current === listedFolders && found.folders.length < listedFolders.length) updateFolders(found.folders);
       } catch {
         if (gone) return;
         setRecent([]);
-        setError(current => current || listError);
+        setRecentError(listError);
       }
     }
     void listRecent();
@@ -96,19 +101,22 @@ export default function Screen(props) {
   function home(message = "") {
     focusHome.current = true;
     setRecent(null);
+    setRecentError("");
+    setPickerError("");
     setError(message);
     setRequest(null);
   }
 
   async function choose() {
     setChoosing(true);
+    setPickerError("");
     setError("");
     try {
       const picked = await pickPath({ kind: "file" });
       if (!picked) return;
       const kind = importKind(picked.path);
       if (kind) setRequest({ kind, path: picked.path });
-      else setError("PDF 또는 워드 문서(.docx)를 골라 주세요.");
+      else setPickerError("PDF 또는 워드 문서(.docx)를 골라 주세요.");
     } catch (e) {
       if (e?.name !== "AbortError") setError("문서를 고를 수 없습니다. 왼쪽 탐색기에서 문서가 든 폴더를 열었는지 확인해 주세요.");
     } finally {
@@ -128,9 +136,11 @@ export default function Screen(props) {
 
   if (request) {
     const ImportScreen = request.kind === "pdf" ? PdfScreen : WordScreen;
-    return <ImportScreen key={request.fileRequest} {...props} request={request} onHome={home} recordFolder={recordFolder} folderNotice={folderNotice}
-      handoff={handledFileOpens.current.has(fileRequest) ? null : handoff}
-      invoke={(operation, input) => invoke(request.kind + "-" + operation, input)} />;
+    return <>{folderNotice}
+      <ImportScreen key={request.fileRequest} {...props} request={request} onHome={home} recordFolder={recordFolder}
+        handoff={handledFileOpens.current.has(fileRequest) ? null : handoff}
+        invoke={(operation, input) => invoke(request.kind + "-" + operation, input)} />
+    </>;
   }
 
   const rows = recent ?? [];
@@ -153,19 +163,21 @@ export default function Screen(props) {
       ],
     };
   });
-  const chooseButton = <ui.Button variant="default" disabled={choosing} onClick={choose}>문서 고르기</ui.Button>;
-  return (
+  const chooseButton = <ui.Button variant="default" disabled={choosing} onClick={choose}
+    aria-describedby={pickerError ? pickerErrorId : undefined}>문서 고르기</ui.Button>;
+  return (<>{folderNotice}
     <ui.ScreenLayout width="full"
       status={recent === null ? <ui.Status tone="progress" label="변환한 문서 목록 읽는 중" /> : undefined}
-      actions={items.length > 0 ? chooseButton : undefined}>
+      actions={items.length > 0 || recentError ? chooseButton : undefined}>
       <Flow React={React} ui={ui} />
-      {folderNotice}
-      {error && <ui.Notice tone="error">{error}</ui.Notice>}
+      <ui.Notifications items={failure ? [failure] : []} />
+      <ui.FieldError id={pickerErrorId}>{pickerError}</ui.FieldError>
       {recent !== null && (
         <section ref={content} aria-label="변환한 문서">
-          {items.length > 0 ? (
+          {recentError && !items.length ? <ui.InPlaceStatus tone="error">{recentError}</ui.InPlaceStatus> : items.length > 0 ? (
             <>
               <h2 className="type-section-title">변환한 문서</h2>
+              <ui.Notifications items={recentError ? [{ id: "recent-partial", severity: "warning", message: recentError }] : []} />
               <ui.ItemList items={items} onOpen={item => open(rows.find(row => row.id === item.id))} />
             </>
           ) : (
@@ -176,5 +188,5 @@ export default function Screen(props) {
         </section>
       )}
     </ui.ScreenLayout>
-  );
+  </>);
 }

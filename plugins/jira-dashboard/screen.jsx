@@ -205,6 +205,8 @@ function Filters({ React, ui, invoke, live, draft, setDraft, submit, mode, setMo
   const [show, setShow] = React.useState(false);
   const [history, setHistory] = React.useState(false);
   const searchInput = React.useRef(null);
+  const errorId = React.useId();
+  const invalidJql = mode === "JQL" && !scopeOnly && error;
   React.useEffect(() => {
     function focusSearch(event) {
       if (event.key === "/" && !event.altKey && !event.ctrlKey && !event.metaKey &&
@@ -227,7 +229,7 @@ function Filters({ React, ui, invoke, live, draft, setDraft, submit, mode, setMo
           <ui.Button aria-pressed={mode === "JQL"} onClick={() => { if (mode !== "JQL") setJql(generated); setMode("JQL"); }}>JQL</ui.Button></>}
       </div>
       {!scopeOnly && <div className="line"><ui.Button onClick={() => setHistory(!history)}>Recent</ui.Button><ui.Button onClick={save}>Save view</ui.Button>
-        <ui.Button variant="default" onClick={submit}>Search</ui.Button></div>}
+        <ui.Button variant="default" onClick={submit} aria-describedby={error && !invalidJql ? errorId : undefined}>Search</ui.Button></div>}
     </div>
     {history && <div className="panel pad" aria-label="Recent searches">{recent.length ? recent.map((item, i) =>
       <div key={i}><ui.Button variant="ghost" onClick={() => { recall(item); setHistory(false); }}>{item.title}</ui.Button></div>) : <p>No recent searches.</p>}</div>}
@@ -237,15 +239,16 @@ function Filters({ React, ui, invoke, live, draft, setDraft, submit, mode, setMo
           {schema[key]?.[0] ?? "Scope"} · {values.filter(Boolean).map(value => known[key]?.[value] ?? nameFor(key, value)).join(dateFields.includes(key) ? " – " : ", ")}</ui.Button>
           <ui.Button variant="ghost" size="sm" aria-label={"Clear " + (schema[key]?.[0] ?? "scope")} onClick={() => patch(key, [])}>×</ui.Button></span>)}
       <ui.Button size="sm" onClick={() => setAdd(!add)}>+ Add filter</ui.Button><ui.Button size="sm" variant="ghost" onClick={() => setDraft({})}>Clear</ui.Button>
-      {scopeOnly ? <ui.Button size="sm" onClick={submit}>Apply scope</ui.Button> : <ui.Button size="sm" variant="ghost" onClick={() => setShow(!show)}>{show ? "Hide JQL" : "Show JQL"}</ui.Button>}
+      {scopeOnly ? <ui.Button size="sm" onClick={submit} aria-describedby={error ? errorId : undefined}>Apply scope</ui.Button> : <ui.Button size="sm" variant="ghost" onClick={() => setShow(!show)}>{show ? "Hide JQL" : "Show JQL"}</ui.Button>}
     </div>}
     {add && <div className="line panel pad" aria-label="Available filters">{Object.entries(schema).map(([key, [label]]) =>
       <ui.Button key={key} size="sm" onClick={() => { setField(key); setAdd(false); }}>{label}</ui.Button>)}</div>}
     {field && <FilterPicker key={field} {...{ React, ui, invoke, live, field, remember }} values={draft[field] ?? []} update={values => patch(field, values)} close={() => setField("")} />}
     {mode === "JQL" && !scopeOnly && <label><small>{live ? "JQL" : "JQL · demo supports basic clauses and ORDER BY"}</small>
-      <textarea maxLength={8192} spellCheck="false" value={jql} onChange={event => setJql(event.target.value)} /></label>}
+      <textarea maxLength={8192} spellCheck="false" aria-invalid={invalidJql ? true : undefined}
+        aria-describedby={invalidJql ? errorId : undefined} value={jql} onChange={event => setJql(event.target.value)} /></label>}
     {show && mode === "Basic" && !scopeOnly && <pre style={{ whiteSpace: "pre-wrap" }}>{generated}</pre>}
-    {error && <ui.Notice tone="error">{error}</ui.Notice>}
+    <ui.FieldError id={errorId}>{error}</ui.FieldError>
   </div>;
 }
 
@@ -336,8 +339,8 @@ function Details({ React, ui, invoke, live, issue, close, inspect }) {
     <div className="line"><ui.Status tone={completion(issue) ? "ok" : "neutral"} label={issue.status} /><span>{issue.priority}</span>
       {overdue(issue) && <span className="danger">Overdue · {shortDate(issue.due)}</span>}</div>
     <Tabs label="Issue detail" names={["Overview", "Comments", "Attachments", "History"]} current={tab} select={name => { setTab(name); setStartAt(0); }} />
-    {data.loading && <p role="status">Loading issue details…</p>}
-    {data.error && <ui.Notice tone="error">{data.error}</ui.Notice>}
+    <div className="detail-content">
+    {data.error || data.loading ? <ui.InPlaceStatus tone={data.error ? "error" : "info"}>{data.error || "Loading issue details…"}</ui.InPlaceStatus> : <>
     {tab === "Overview" && <>
       <dl>{[["Assignee", <Actor id={issue.assignee} account={issue.assigneeUser} />], ["Reporter", <Actor id={issue.reporter} account={issue.reporterUser} />], ...["created", "updated", "due", "resolved"].map(key =>
         [schema[key][0], shortDate(issue[key])])].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
@@ -353,7 +356,9 @@ function Details({ React, ui, invoke, live, issue, close, inspect }) {
     {tab === "History" && summary.history?.map((entry, index) => <section key={index}><small>{shortDate(entry.date)}</small><p>{entry.text}</p></section>)}
     {tab === "History" && summary.historyLimited && <small>Open Jira for the full history.</small>}
     {!data.loading && !data.error && ((tab === "Comments" && summary.comments?.length === 0) || (tab === "Attachments" && summary.attachments?.length === 0) ||
-      (tab === "History" && summary.history?.length === 0)) && <p>No entries.</p>}
+      (tab === "History" && summary.history?.length === 0)) && <ui.InPlaceStatus>No entries.</ui.InPlaceStatus>}
+    </>}
+    </div>
   </aside>;
 }
 
@@ -396,7 +401,10 @@ function Dashboard({ React, ui, invoke, live, identity, storage, storageKey, pre
   function savePreference(name, write, value) {
     write(storage, storageKey, value).then(
       () => setStorageFailures(current => ({ ...current, [name]: false })),
-      () => setStorageFailures(current => ({ ...current, [name]: true })),
+      () => {
+        const id = crypto.randomUUID();
+        setStorageFailures(current => ({ ...current, [name]: id }));
+      },
     );
   }
   const last = preferences.last;
@@ -408,6 +416,7 @@ function Dashboard({ React, ui, invoke, live, identity, storage, storageKey, pre
   const [mode, setMode] = React.useState(last?.rawJql ? "JQL" : "Basic");
   const [jql, setJql] = React.useState(last?.rawJql ?? "");
   const [error, setError] = React.useState("");
+  const [sortFailure, setSortFailure] = React.useState(null);
   const [recent, setRecent] = React.useState([]);
   const [saved, setSaved] = React.useState(preferences.views);
   const [offset, setOffset] = React.useState(0);
@@ -434,6 +443,8 @@ function Dashboard({ React, ui, invoke, live, identity, storage, storageKey, pre
   const total = live ? queried.value?.total ?? 0 : results.length;
   const received = live ? queried.value?.received ?? 0 : page.length;
   const network = activeScope ? overview : queried;
+  const [jqlEdited, setJqlEdited] = React.useState(false);
+  const jqlRejected = !activeScope && Boolean(activeJql) && network.code === "jira_http_400";
   const authFailed = [identity, network].some(result => result.code === "jira_http_401");
   const generated = createJql(draft, sort, live);
 
@@ -458,9 +469,11 @@ function Dashboard({ React, ui, invoke, live, identity, storage, storageKey, pre
     setOffset(0);
     setPageHistory([]);
     setActiveJql(rawJql);
-    setRefresh(0);
+    setRefresh(current => rawJql && rawJql === activeJql ? current + 1 : 0);
     setSelected(null);
     setError("");
+    setSortFailure(null);
+    setJqlEdited(false);
     const applied = { filters, sort, rawJql, screen: target };
     setPendingJql(live && rawJql ? applied : null);
     if (!live || !rawJql) savePreference("last", persistLast, applied);
@@ -470,6 +483,7 @@ function Dashboard({ React, ui, invoke, live, identity, storage, storageKey, pre
     }
   }
   function submit() {
+    setError("");
     try {
       if (!activeScope && mode === "JQL") {
         if (live) {
@@ -510,6 +524,7 @@ function Dashboard({ React, ui, invoke, live, identity, storage, storageKey, pre
     savePreference("views", persistViews, views);
   }
   async function exportRows(rows) {
+    const id = crypto.randomUUID();
     setExporting(true);
     setExportStatus(null);
     try {
@@ -523,9 +538,9 @@ function Dashboard({ React, ui, invoke, live, identity, storage, storageKey, pre
           { kind: "paragraph", text: (live ? "" : "Demo data · ") + rows.length + " selected " + (rows.length === 1 ? "issue" : "issues") },
           { kind: "table", rows: table },
         ] }] } });
-      setExportStatus({ text: result.opening?.status === "refused" ? "Report saved. Open it from the selected folder." : "Report saved." });
+      setExportStatus({ id, severity: "info", message: result.opening?.status === "refused" ? "Report saved. Open it from the selected folder." : "Report saved." });
     } catch (error) {
-      if (error?.name !== "AbortError") setExportStatus({ error: true, text: "Could not save the report. Check the open folder and try again." });
+      if (error?.name !== "AbortError") setExportStatus({ id, severity: "error", message: "Could not save the report. Check the open folder and try again." });
     } finally {
       setExporting(false);
     }
@@ -548,38 +563,49 @@ function Dashboard({ React, ui, invoke, live, identity, storage, storageKey, pre
       }}>Refresh</ui.Button></>}>
     <style>{styles}</style>
     <div className="jd">
-      {storageFailures.last && <ui.Notice tone="warning">Could not restore or remember the last search.</ui.Notice>}
-      {storageFailures.views && <ui.Notice tone="warning">Could not restore or remember saved views.</ui.Notice>}
+      <ui.Notifications items={[
+        storageFailures.last && { id: storageFailures.last === true ? "last-search" : storageFailures.last, severity: "warning", message: "Could not restore or remember the last search." },
+        storageFailures.views && { id: storageFailures.views === true ? "saved-views" : storageFailures.views, severity: "warning", message: "Could not restore or remember saved views." },
+        exportStatus, sortFailure,
+      ].filter(Boolean)} />
       <Tabs label="Dashboard views" names={navigation} current={screen} select={changeScreen} />
       {screen === "Saved views" ? <section className="panel pad"><h2>Saved views</h2><p>{storageKey && !storageFailures.views ? "Stored on this Litzio Host" : "Available for this session"}</p>
         {saved.length ? saved.map(item => <div key={item.title} className="between"><ui.Button variant="ghost" onClick={() => recall(item)}>{item.title}</ui.Button>
           <ui.Button size="sm" onClick={() => updateViews(saved.filter(other => other !== item))}>Remove</ui.Button></div>) : <p>No saved views.</p>}</section>
         : <>
-          <Filters {...{ React, ui, invoke, live, draft, setDraft, submit, mode, setMode, jql, setJql, generated, error, save, recent, recall, remember, known }} scopeOnly={activeScope} />
-          {exportStatus && <ui.Notice tone={exportStatus.error ? "error" : "success"}>{exportStatus.text}</ui.Notice>}
-          {identity.error && <ui.Notice tone="error">{identity.error}</ui.Notice>}
-          {network.loading && <p role="status">Loading Jira results…</p>}
-          {network.error && <ui.Notice tone="error">{network.error}</ui.Notice>}
+          <Filters {...{ React, ui, invoke, live, jql, generated, submit, mode, draft, save, recent, recall, remember, known }}
+            setMode={value => { setError(""); setMode(value); }}
+            setDraft={value => { setError(""); setDraft(value); }}
+            setJql={value => { setError(""); setJqlEdited(true); setJql(value); }}
+            error={error || (mode === "JQL" && jqlRejected && !jqlEdited ? network.error : "")} scopeOnly={activeScope} />
           {live && activeScope && activeJql && <small>Advanced JQL is applied in Issues and Board. This view uses the project scope.</small>}
-          {live && network.value?.at && <small>{network.error ? "Last successful result" : "Retrieved"} · {new Date(network.value.at).toLocaleString()}</small>}
+          {live && network.value?.at && !network.error && <small>Retrieved · {new Date(network.value.at).toLocaleString()}</small>}
           {!live && activeScope && <small>{results.length} matching demo issues · Snapshot {today}{refreshed ? " · refreshed " + refreshed : ""}</small>}
-          {live && !hasProject && !activeJql && <div className="panel pad"><h2>Choose a Jira project</h2><p>Open Add filter, select Project, then apply the scope.</p></div>}
-          {!authFailed && (!live || (ready && (hasProject || (!activeScope && activeJql)))) &&
+          {live && !identity.error && !identity.loading && !hasProject && !activeJql && <div className="panel pad"><h2>Choose a Jira project</h2><p>Open Add filter, select Project, then apply the scope.</p></div>}
+          {(!live || identity.loading || identity.error || (ready && (hasProject || (!activeScope && activeJql)))) &&
           <div className={selected ? "work split" : "work"}>
             <div className="jd results">
-              {activeScope ? <Overview {...{ React, ui, results, filters, sampleLimit, inspect, live }} snapshot={overview.value} analytics={screen === "Analytics"}
+              {identity.error || (network.error && (!jqlRejected || mode !== "JQL")) ?
+                <ui.InPlaceStatus tone="error">{identity.error || network.error}</ui.InPlaceStatus>
+                : identity.loading || (network.loading && !network.value) ?
+                  <ui.InPlaceStatus>Loading Jira results…</ui.InPlaceStatus>
+                : jqlRejected && !network.value ? null
+                : activeScope ? <Overview {...{ React, ui, results, filters, sampleLimit, inspect, live }} snapshot={overview.value} analytics={screen === "Analytics"}
                 analyze={() => changeScreen("Analytics")} open={drill} onExtend={() => { setSampleLimit(200); setRefresh(0); }} />
                 : screen === "Board" ? <Board key={offset + createJql(filters, sort, live)} {...resultsProps} />
                 : <IssueTable {...resultsProps} {...{ exportRows, exporting }} sort={sort} selected={selected}
                   onSort={field => {
-                    if (activeJql) { setError("Edit ORDER BY in the advanced search to sort these results."); return; }
+                    if (activeJql) {
+                      setSortFailure({ id: crypto.randomUUID(), severity: "error", message: "Edit ORDER BY in the advanced search to sort these results." });
+                      return;
+                    }
                     const sorting = { field, direction: sort.field === field && sort.direction === "ASC" ? "DESC" : "ASC" };
                     setSort(sorting);
                     savePreference("last", persistLast, { filters, sort: sorting, screen });
                     setOffset(0); setPageHistory([]); setRefresh(0);
                   }} />}
             </div>
-            {selected && <Details key={selected.id} {...{ React, ui, invoke, live, inspect, close }} issue={selected} />}
+            {selected && !authFailed && <Details key={selected.id} {...{ React, ui, invoke, live, inspect, close }} issue={selected} />}
           </div>}
         </>}
     </div>
