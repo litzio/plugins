@@ -21,18 +21,6 @@ git archive --format=tar "--output=$snapshot" HEAD -- @pluginPaths
 tar -xf $snapshot -C $source
 Remove-Item -LiteralPath $snapshot
 
-# Only Excalidraw needs a build. Its build dependencies must stay out of the catalog.
-if ($folders -contains 'excalidraw') {
-    Push-Location (Join-Path $source 'plugins/excalidraw')
-    try {
-        npm ci
-        npm run build
-        npm ci --omit=dev
-    } finally {
-        Pop-Location
-    }
-}
-
 # The CLI requires a concrete port. Match the listener PID before issuing any commands.
 $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
 $listener.Start()

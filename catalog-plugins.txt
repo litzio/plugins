@@ -1,5 +1,3 @@
 document-import
-excalidraw
 jira-dashboard
-mail-viewer
 meeting-notes
