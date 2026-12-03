@@ -8,7 +8,7 @@ PDF와 워드 문서(.docx)를 리치오 문서로 옮기고 저장된 문서와
 
 - GitHub에서 설치하려면 **설정 → 플러그인 → GitHub에서 추가…**에서 `https://github.com/litzio/plugins`의 **문서 가져오기**를 고릅니다. CLI로는 `litzio plugins install https://github.com/litzio/plugins/tree/master/plugins/document-import --host <Host 주소> --json`을 실행합니다. 리치오는 내려받은 폴더에서 의존성을 설치합니다.
 - 로컬 폴더에서 설치하려면 Node 24 환경에서 이 폴더의 `npm ci --omit=optional`을 실행하고 `litzio plugins install <이 폴더> --host <Host 주소> --json`으로 설치합니다. 이 폴더는 Host가 허용한 범위 안에 있어야 합니다.
-- 기존 PDF·워드 가져오기를 교체할 때는 같은 Host에서 `litzio plugins unregister local.pdf-import --host <Host 주소> --json`과 `litzio plugins unregister local.word-import --host <Host 주소> --json`으로 기존 등록을 지운 뒤 문서 가져오기를 설치합니다.
+- 기존 워드 가져오기를 교체할 때는 같은 Host에서 `litzio plugins unregister local.word-import --host <Host 주소> --json`으로 기존 등록을 지운 뒤 문서 가져오기를 설치합니다.
 
 리치오 탐색기의 파일 우클릭 메뉴에서 **문서 변환**을 누르면 고른 파일로 바로 시작합니다. PDF는 PDF 탭의 **⋯ → 문서 변환**에서도 시작할 수 있으며 탐색기에서 한 번 누르면 PDF 보기로 열립니다. 워드 문서(.docx)는 탐색기에서 한 번 눌러 문서 가져오기로 열 수 있습니다. 작업 탭 머리에 파일 이름과 PDF 쪽 수·제외 쪽이 표시됩니다. 변환이나 내용 저장 중 다른 파일을 넘기면 진행 중인 작업과 저장이 끝난 뒤 새 파일로 이동합니다.
 
