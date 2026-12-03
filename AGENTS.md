@@ -31,8 +31,9 @@
 - `docs/platform-gaps.md` — 리치오에 모자란 것의 장부. 플러그인 작업 중 리치오의 한계 때문에 돌아가거나 포기한 것이 생기면 그 PR에서 한 줄을 더한다. 리치오에 올릴지는 소유자가 정한다.
 - `plugins/<이름>/` — 다시 만드는 플러그인이 들어갈 자리.
 - `plugins/document-import/` — PDF와 워드 문서(.docx)를 리치오 문서로 옮기는 문서 가져오기 플러그인.
-- `plugins/mail-viewer/` — 메일 파일(.eml)을 열어 보는 메일 열람 플러그인(파일럿).
-- `plugins/excalidraw/` — Excalidraw SVG 그림(.excalidraw.svg)을 열고 편집하는 플러그인.
+- `plugins/jira-dashboard/` — Jira Data Center 이슈의 기한과 추이를 보는 플러그인.
+- plugins/meeting-notes/ — 녹음을 전사해 시각별 회의록을 만드는 플러그인.
+- plugins/engineering-lifecycle/ — 요구사항, 설계, 검증 증거와 평가 준비를 탐색하는 플러그인.
 - `plugins/document-import/pdf/cases.md` — PDF 변환이 틀리는 모양을 유형별로 모은 사례집. 소유자가 써 보다 찾은 것과 작업자가 검증하다 찾은 것을 그 PR에서 더한다. 틀린 곳 하나하나가 아니라 유형을 적고, 고쳐진 뒤에도 줄을 지우지 않는다. 사례를 고치는 PR의 단위 검사는 이름에 사례 번호를 넣는다.
 
 ## 만드는 방식
