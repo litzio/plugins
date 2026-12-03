@@ -1,0 +1,84 @@
+name: Publish plugin catalog
+
+on:
+  workflow_dispatch:
+    inputs:
+      litzio_ref:
+        description: Litzio ref to build
+        type: string
+        default: master
+      release:
+        description: Publish the catalog as the latest Release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ inputs.release && 'publish-plugin-catalog' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  catalog:
+    name: Build and verify catalog
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Require master for a Release
+        if: inputs.release && github.ref != 'refs/heads/master'
+        run: throw 'Dispatch from master to publish a Release.'
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: litzio/litzio
+          ref: ${{ inputs.litzio_ref }}
+          path: litzio
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: litzio/package.json
+      - name: Build Litzio CLI and Host
+        working-directory: litzio
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          pnpm install --frozen-lockfile
+          pnpm --filter @litzio/cli build
+      - name: Publish to a local catalog folder
+        run: |
+          ./.github/scripts/build-catalog.ps1 `
+            -Cli litzio/packages/cli/dist/cli.mjs `
+            -WorkDirectory (Join-Path $env:RUNNER_TEMP plugin-catalog)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: plugin-catalog
+          path: ${{ runner.temp }}/plugin-catalog/output/
+          if-no-files-found: error
+
+  release:
+    name: Publish catalog Release
+    if: inputs.release && github.ref == 'refs/heads/master'
+    needs: catalog
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: plugin-catalog
+          path: ${{ runner.temp }}/plugin-catalog
+      - name: Upload all assets and publish as latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./.github/scripts/release-catalog.ps1 `
+            -CatalogDirectory (Join-Path $env:RUNNER_TEMP plugin-catalog)

@@ -11,3 +11,11 @@
 [회의록](plugins/meeting-notes/README.md)은 Windows x64에서 녹음을 전사해 원본 옆에 시각별 회의록을 만든다.
 
 작업 규칙은 [AGENTS.md](AGENTS.md)에 있다.
+
+## 공식 배포처
+
+배포처 주소는 [GitHub Release의 최신 첨부 파일](https://github.com/litzio/plugins/releases/latest/download/)이다. 최신 Release 하나에 `plugins.json`과 [배포 대상 플러그인](catalog-plugins.txt)의 꾸러미를 모두 둔다.
+
+이 저장소의 모든 Release는 배포처용이다. 다른 용도의 Release를 만들면 최신 배포처 주소가 그 Release를 가리킬 수 있다.
+
+배포할 때 `gh workflow run publish-catalog.yml -f release=true`를 실행한다. `release`를 생략하면 Actions artifact에 산출물만 올린다. 빌드에 사용할 리치오 ref는 `-f litzio_ref=<ref>`로 지정할 수 있으며 기본값은 `master`다.
