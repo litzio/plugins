@@ -27,7 +27,7 @@ Baseline은 생성 시점의 객체와 링크, 검토와 범위 정책을 복제
 ## 공개 SDK 계약
 
 - manifest의 React 화면 및 fileActions
-- 주제별 ScreenLayout, Button, Status, EmptyState, Notice, ContextMenu, 테마 토큰
+- 주제별 ScreenLayout, Button, Status, EmptyState, Notifications, FieldError, InPlaceStatus, ContextMenu, 테마 토큰
 - pickPath, confirm, saveDocument 및 파일 재열기
 - PluginPublicError, 화면 전용 invoke, 공개 schema·receipt 및 비서 읽기 작업
 - 플러그인 기여 스킬. 공개 operation local.engineering-lifecycle.investigate에 project, release, question을 보냅니다. baseline, target, process를 선택할 수 있습니다. 질문 유형은 summary, missing-trace, unverified, impact, failed-evidence, readiness, trace입니다.

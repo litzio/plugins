@@ -9,11 +9,11 @@
 | 기능 | 확인한 공개 경로와 설계 결정 |
 | --- | --- |
 | React 및 테마 | manifest의 단일 화면에서 Host가 `React`, `ui`, `invoke` 등을 주입하고 글꼴·CSS 토큰을 상속한다. Overview·Issues·Board·Analytics·Saved views는 같은 화면의 내부 탭으로 두어 필터와 캐시를 공유한다. 로컬 TypeScript 소스는 공개 번들 형식과 맞춰 JS/JSX로 출력하는 후보를 두고 첫 격리 Host 검증에서 확정한다. SDK 소스 패키지의 private 표기와 Host가 배포하는 제작 경로를 구분한다. |
-| 공용 부품 | `ScreenLayout`, `Button`, `Status`, `Select`, `Toolbar`, `Notice`, `EmptyState`, `ContextMenu`를 사용한다. 공개 DataTable 계약은 행 선택을 제공한다. 서버 정렬·열 너비·밀도·복수 선택이 모두 필요한 이슈 표는 토큰을 쓰는 접근 가능한 전용 표가 필요하다. 공개 Chart는 단일 시리즈 line/bar와 hover·키보드 값 표시를 제공한다. 복수 계열·현황 분포·드릴다운은 화면에서 담당한다. 50행에서 가상 스크롤 효과는 측정 후 판단한다. |
+| 공용 부품 | `ScreenLayout`, `Button`, `Status`, `Select`, `Toolbar`, `Notifications`, `FieldError`, `InPlaceStatus`, `EmptyState`, `ContextMenu`를 사용한다. 공개 DataTable 계약은 행 선택을 제공한다. 서버 정렬·열 너비·밀도·복수 선택이 모두 필요한 이슈 표는 토큰을 쓰는 접근 가능한 전용 표가 필요하다. 공개 Chart는 단일 시리즈 line/bar와 hover·키보드 값 표시를 제공한다. 복수 계열·현황 분포·드릴다운은 화면에서 담당한다. 50행에서 가상 스크롤 효과는 측정 후 판단한다. |
 | 설정 및 비밀 저장 | Base URL은 `settingsSchema`, PAT는 `secrets`의 `scope: "connection"`, 연결 검사는 `healthCheck`로 선언한다. Windows Host의 DPAPI CurrentUser, 단일 연결이 공개 계약이다. 설정 변경 때 인스턴스를 교체한다. 연결 검사의 기본 출력은 `{ok,message}`이므로 사용자 표시 이름은 안전한 문구에 담을 수 있다. 비Windows는 보안 저장 미지원으로 표시하고 데모 사용을 제안한다. |
 | 네트워크와 수명 | React 화면은 Host 작업을 `invoke`하고 인증 요청은 신뢰된 Node 플러그인 프로세스에서 보낸다. 공개 설정·secret을 activation context에서 받고 `dispose`로 진행 요청·큐·캐시를 정리한다. 일반 RPC는 10초 한계이며 `invoke`의 신호 인자는 공개 계약에서 확인되지 않았다. Jira 요청의 취소 보장은 별도의 검증 항목이다. |
 | 영속 저장 | 일반 설정의 영속성은 지원한다. 작업 데이터의 플러그인 전용 저장소 및 화면별 환경설정 저장 API는 공개 계약에서 확인되지 않았다. 화면에는 최근 검색·저장 뷰 진입을 남기되, 저장 범위를 사용자에게 표시한다. 우선 세션 내 동작을 검증하고 재시작 간 보존은 공식 저장 계약이 생기거나 소유자가 파일 기반 대안을 승인하면 제공한다. |
-| 명령·알림·컨텍스트 메뉴 | 공개 Host operation 및 CLI 호출, 파일 동작, 항목용 `ui.ContextMenu`가 있다. 화면 내부 키보드 조작과 `Notice`를 사용한다. 범용 Host Command Center 명령·전역 단축키 등록, 전역 Toast 발행은 공개 API에서 확인되지 않았다. |
+| 명령·알림·컨텍스트 메뉴 | 공개 Host operation 및 CLI 호출, 파일 동작, 항목용 `ui.ContextMenu`가 있다. 화면 내부 키보드 조작과 작업 결과의 창 알림을 사용한다. 범용 Host Command Center 명령·전역 단축키 등록, 전역 Toast 발행은 공개 API에서 확인되지 않았다. |
 | 에이전트 연동 | 스키마로 제한한 `assistant:true` 읽기 작업에서 자연어 요청을 프로젝트 범위·필터로 구조화해 검색한다. 결과는 필요한 필드와 건수로 제한한다. 현재 화면 상태를 에이전트에게 자동 전달하거나 에이전트 결과를 열린 탭에 푸시하는 공개 API는 확인되지 않았다. 초기에는 사용자가 선택한 조건·이슈만 명시적으로 전달한다. |
 | 파일·워크스페이스·문서 | `pickPath`, `fileActions`, `openDocument`, `saveDocument` 및 `authorDocument`가 있다. 열린 폴더에 선택한 이슈의 Jira 링크와 구조화한 업무 현황을 리치오 문서로 저장하는 기능이 우선 후보다. 공개 operation의 folder scope는 실행 계약에서 아직 미지원이다. 문서·파일 계약을 사용해 다른 플러그인과 결과를 공유할 수 있다. |
 | 백그라운드 작업 | 플러그인 프로세스에서 작업을 접수하고 별도 상태 읽기를 제공할 수 있다. 일반 백그라운드 스케줄러, 알림 구독, 플러그인 간 이벤트 버스는 확인되지 않았다. Jira 상태 확인을 위한 별도 주기 작업은 설계에 포함하지 않는다. |

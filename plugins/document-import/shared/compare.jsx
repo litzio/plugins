@@ -194,14 +194,14 @@ export default function Compare({
     const open = !preferOutline;
     setPreferOutline(open);
     try { localStorage.setItem(OUTLINE_KEY, String(open)); setOutlineError(false); }
-    catch { setOutlineError(true); }
+    catch { setOutlineError(crypto.randomUUID()); }
   }
   function changeScale(value) {
     if (value === scaleValue.current || !browseScales.includes(value)) return;
     anchorSource();
     if (drag.current) { cancelAnimationFrame(drag.current.frame); drag.current = null; setBand(null); }
     scaleValue.current = value; setBrowseScale(value); setScaleError(false);
-    try { localStorage.setItem(SCALE_KEY, String(value)); } catch { setScaleError(true); }
+    try { localStorage.setItem(SCALE_KEY, String(value)); } catch { setScaleError(crypto.randomUUID()); }
   }
   scaleChange.current = changeScale;
   useLayoutEffect(() => {
@@ -499,9 +499,9 @@ export default function Compare({
       return () => { gone = true; cancelRender(canvas); };
     }, [index, scale, attempt]);
     return <>
-      <canvas ref={ref} style={{ display: "block", width: "100%" }} />
-      {failed && <div data-page-render-failed style={{ position: "absolute", top: "var(--space-4)", left: "var(--space-4)", right: "var(--space-4)", zIndex: 1 }}>
-        <ui.Notice tone="error">이 쪽을 그리지 못했습니다. <ui.Button onClick={() => setAttempt(n => n + 1)}>다시 그리기</ui.Button></ui.Notice>
+      <canvas ref={ref} hidden={failed} style={{ width: "100%" }} />
+      {failed && <div data-page-render-failed style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", zIndex: 1 }}>
+        <ui.InPlaceStatus tone="error">이 쪽을 그리지 못했습니다. <ui.Button onClick={() => setAttempt(n => n + 1)}>다시 그리기</ui.Button></ui.InPlaceStatus>
       </div>}
     </>;
   }, [pdf]);
@@ -536,7 +536,7 @@ export default function Compare({
                   title="원본 안에서 Shift+R" onClick={() => togglePage(i)}>검수함으로 표시</ui.Button>}
             </div>
             <div style={{ position: "relative", outline: excludedPages?.has(i) ? "3px solid var(--id-color-danger)" : undefined, outlineOffset: -3 }}>
-              <div style={{ opacity: excludedPages?.has(i) ? 0.4 : 1 }}>
+              <div style={{ height: pos.height, opacity: excludedPages?.has(i) ? 0.4 : 1 }}>
                 <Page index={i} scale={pos.scale} />
               </div>
               {excludedPages?.has(i) && (
@@ -673,12 +673,11 @@ export default function Compare({
 .compare-follow:hover .compare-follow-help,.compare-follow:focus-within .compare-follow-help{visibility:visible}
 @media(max-width:800px){.compare-pane-labels{display:none}.compare-narrow{display:block}}
 `}</style>
-    {scaleError && <ui.Notice tone="error">배율을 기억하지 못했습니다.</ui.Notice>}
-    {outlineError && <ui.Notice tone="error">개요 열림 상태를 기억하지 못했습니다.</ui.Notice>}
-    <div className="compare-narrow">
-      <ui.Notice>넓은 창에서 보기</ui.Notice>
-    </div>
-    {review?.error && <ui.Notice tone="error">{review.error}</ui.Notice>}
+    <ui.Notifications items={[
+      scaleError && { id: scaleError, severity: "error", message: "배율을 기억하지 못했습니다." },
+      outlineError && { id: outlineError, severity: "error", message: "개요 열림 상태를 기억하지 못했습니다." },
+    ].filter(Boolean)} />
+    <div className="compare-narrow type-helper">넓은 창에서 보기</div>
     <ui.Toolbar><div data-comparison-tools className="compare-review-tools">
       <div data-block-tools style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-2)", minHeight: 32 }}>
         {edit?.tools || (selected ? <><span>1개 선택</span><span className="type-helper">{kindName(selected)}</span></> : <div className="compare-legend">
@@ -688,7 +687,8 @@ export default function Compare({
         </div>)}
       </div>
       <div data-comparison-navigation>
-        <span className="type-helper" aria-live="polite">확인할 곳 {pendingChecks.length}곳 남음</span>
+        {review?.error ? <ui.InPlaceStatus tone="error">{review.error}</ui.InPlaceStatus>
+          : <span className="type-helper" aria-live="polite">확인할 곳 {pendingChecks.length}곳 남음</span>}
         <ui.Select label="넘기기 대상" hideLabel options={navigation} value={navigationMode} onValueChange={setNavigationMode} />
         {navigationMode !== "checks" && <span className="type-helper">{navigationTargets.length ? `${navigationTargets.length}${navigationMode === "pages" ? "쪽" : "개"}` : "대상 없음"}</span>}
         <ui.Button disabled={busy || stale || !navigationTargets.length} onClick={() => navigate(-1)}>이전</ui.Button>

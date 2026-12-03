@@ -6,6 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $Cli = (Resolve-Path -LiteralPath $Cli).Path
+$minSdk = '0.35.0'
 $folders = @(Get-Content -LiteralPath catalog-plugins.txt | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if (!$folders.Count -or @($folders | Sort-Object -Unique).Count -ne $folders.Count -or
     $folders -notmatch '^[a-z0-9]+(?:-[a-z0-9]+)*$') {
@@ -64,10 +65,10 @@ try {
     node $Cli plugins sources create $output --name '리치오 공식' --host $origin --json
     foreach ($folder in $folders) {
         $plugin = Join-Path $source "plugins/$folder"
-        $options = @()
+        $options = @('--min-sdk', $minSdk)
         if ($folder -eq 'meeting-notes') {
             # The Windows-only engine is downloaded on first use, outside the bundle.
-            $options = @('--platform', 'win32-x64', '--min-sdk', '0.31.0')
+            $options += @('--platform', 'win32-x64')
         }
         Write-Host "Publishing $folder"
         node $Cli plugins publish $plugin --to $output @options --host $origin --json
@@ -114,8 +115,8 @@ foreach ($folder in $folders) {
         $metadata.targetPlatform -cne $entry.targetPlatform -or
         $metadata.minSdkVersion -cne $entry.minSdkVersion -or
         $metadata.minHostVersion -cne $entry.minHostVersion -or
-        ($folder -eq 'meeting-notes' -and
-            ($entry.targetPlatform -cne 'win32-x64' -or $entry.minSdkVersion -cne '0.31.0'))) {
+        $entry.minSdkVersion -cne $minSdk -or
+        ($folder -eq 'meeting-notes' -and $entry.targetPlatform -cne 'win32-x64')) {
         throw "The compatibility metadata is incorrect for $folder."
     }
     $expectedFiles += $entry.file

@@ -61,10 +61,14 @@ function LargePage({React, ui, pdf, index}) {
     })().catch(e=>{if(renderFailed(e,gone))setFailed(true);});
     return ()=>{gone=true;cancelRender(c);};
   },[pdf,index,width,attempt]);
-  return <div ref={container} style={{width:'100%',position:'relative'}}><canvas ref={canvas} data-large-page={index+1} style={{display:'block',width:'100%',maxWidth:850,marginInline:'auto'}} />
-    {failed&&<div data-page-render-failed style={{position:'absolute',top:'var(--space-4)',left:'var(--space-4)',right:'var(--space-4)',zIndex:1}}>
-      <ui.Notice tone="error">이 쪽을 그리지 못했습니다. <ui.Button onClick={()=>setAttempt(n=>n+1)}>다시 그리기</ui.Button></ui.Notice>
-    </div>}
+  const height = width * pdf.pageSizes[index].height / pdf.pageSizes[index].width;
+  return <div ref={container} style={{width:'100%'}}>
+    <div style={{width:width || '100%',height:height || undefined,marginInline:'auto',display:'grid',placeItems:'center'}}>
+      <canvas ref={canvas} data-large-page={index+1} hidden={failed} style={{width:'100%'}} />
+      {failed && <div data-page-render-failed>
+        <ui.InPlaceStatus tone="error">이 쪽을 그리지 못했습니다. <ui.Button onClick={()=>setAttempt(n=>n+1)}>다시 그리기</ui.Button></ui.InPlaceStatus>
+      </div>}
+    </div>
   </div>;
 }
 

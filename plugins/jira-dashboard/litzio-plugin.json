@@ -1,8 +1,8 @@
 {
   "id": "local.jira-dashboard",
   "name": "Jira Dashboard",
-  "version": "0.1.0",
-  "description": "Jira 이슈의 지표와 기한, 검색 결과를 확인합니다.",
+  "version": "0.2.0",
+  "description": "Jira 이슈의 지표와 기한, 검색 결과를 확인합니다. 플러그인 SDK 0.35.0 이상이 필요합니다.",
   "icon": "LayoutDashboard",
   "entry": "host.mjs",
   "screen": "screen.jsx",

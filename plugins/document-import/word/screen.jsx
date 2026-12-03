@@ -21,7 +21,7 @@ const LEGEND = ["heading", "paragraph", "list", "table", "figure", "margin"];
 const NOTE_LEGEND = ["heading", "paragraph", "list", "note", "table", "figure", "margin"];
 const key = path => path.join(".");
 
-function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confirm, request, handoff, onHome, recordFolder, folderNotice }) {
+function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confirm, request, handoff, onHome, recordFolder }) {
   const { useState, useEffect, useRef, useMemo, useCallback } = React;
   const [seen, setSeen] = useState(new Set());
   const markSeen = React.useCallback(id => setSeen(old => old.has(id) ? old : new Set([...old, id])), []);
@@ -31,7 +31,8 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
   const [saved, setSaved] = useState(null);
   const [run, setRun] = useState(null); // {step, progress, failed}
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState(null);
+  const setError = message => setFailure(message ? { id: crypto.randomUUID(), severity: "error", message } : null);
   const [target, setTarget] = useState(null);
   const [viewState, setViewState] = useState(null);
   const [source, setSource] = useState(null); // {state, reason, source} from the host
@@ -280,13 +281,13 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
   if (run) {
     return (
       <ui.ScreenLayout width="full" back={{ label: "변환한 문서", onBack: home, disabled: busy }} details={file.name} description={description}
-        status={<ui.Status tone={run.failed ? "error" : "progress"} label={run.failed ? STEPS[run.step] + " 실패" : STEPS[run.step] + " 중"} />}
+        status={<ui.Status tone={run.failed ? "error" : "progress"} label={run.failed ? "변환 실패" : STEPS[run.step] + " 중"} />}
         actions={run.failed ? chooseButton(true) : undefined}>
         <Flow React={React} ui={ui} mode="run" kind="word" phase={STEPS[run.step]} failed={run.failed} />
         <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-4)", margin: "var(--space-8) 0" }}>
           <ui.Steps steps={STEPS} current={run.step} />
-          {folderNotice}
-          {run.failed ? <ui.Notice tone="error">{error}</ui.Notice> : <ui.Progress value={run.progress?.value} label={run.progress?.label || STEPS[run.step]} />}
+          <ui.Notifications items={failure ? [failure] : []} />
+          {run.failed ? <ui.InPlaceStatus>{STEPS[run.step]} 실패</ui.InPlaceStatus> : <ui.Progress value={run.progress?.value} label={run.progress?.label || STEPS[run.step]} />}
         </div>
       </ui.ScreenLayout>
     );
@@ -316,30 +317,32 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
       <style>{`
 .word-import-pair{display:flex;gap:var(--space-4);flex:1;min-height:0}
 .word-import-checks{flex:0 0 320px;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:var(--space-2)}
+.word-import-checks-heading{min-block-size:var(--size-control)}
 .word-import-doc{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
 @media (max-width:800px){.word-import-pair{flex-direction:column}.word-import-checks{flex:0 0 auto;max-height:40%}}
 `}</style>
       <Flow React={React} ui={ui} mode="compare" {...flow} expanded={expanded} controls={flowId} />
-      {folderNotice}
-      {error && <ui.Notice tone="error">{error}</ui.Notice>}
-      {notice && <ui.Notice tone="warning">{notice}</ui.Notice>}
+      <ui.Notifications items={failure ? [failure] : []} />
       {comparing ? <Compare onCheckViewed={markSeen} React={React} ui={ui} pdf={pdf} pages={source.source.pages} blocks={blocks}
         headingNodes={source.headings}
         review={review}
         excluded={source.source.excluded} document={file.document} revision={source.source.revision} reloadKey={reloadKey}
         handle={compare} contentEdit={correcting ? {...content, documentProps: {...content.documentProps, editContent:false}} : content}
-        busy={correcting} stale={followStale}
+        busy={correcting} stale={followStale} guide={notice}
         edit={{ menu: sourceMenu, editing, extraTools: undoCount > 0 &&
           <ui.Button disabled={busy || followStale || content.held} title={content.reason} onClick={() => correct("undo")}>되돌리기</ui.Button> }}
         checks={checks} legend={blocks.some(b => b.kind === "note") ? NOTE_LEGEND : LEGEND} sourceLabel="원본 쪽" onViewState={compareState} /> : <>
-      {(source?.state === "preparing" || source?.state === "ready") && <div><ui.Status tone="progress" label="원본 쪽 준비 중" /></div>}
-      {source?.state === "failed" && <ui.Notice tone="warning">{source.reason}</ui.Notice>}
       <div className="word-import-pair">
         <section className="word-import-checks" aria-label="확인할 곳">
-          <h2 className="type-section-title">확인할 곳</h2>
-          {saved && (items.length
+          <div className="word-import-checks-heading">
+            <h2 className="type-section-title">확인할 곳</h2>
+            {source?.state === "failed" ? <ui.Status tone="error" label={source.reason} />
+              : (source?.state === "preparing" || source?.state === "ready") && <ui.Status tone="progress" label="원본 쪽 준비 중" />}
+            {saved && notice && <ui.Status tone="warning" label={notice} />}
+          </div>
+          {!saved ? <ui.InPlaceStatus>{notice}</ui.InPlaceStatus> : items.length
             ? <ui.ItemList items={items} groups={GROUPS} onOpen={item => { markSeen(+item.id); show(warnings[+item.id]); }} />
-            : <ui.EmptyState title="확인할 곳이 없습니다" description="워드 문서의 모든 내용을 그대로 옮겼습니다." />)}
+            : <ui.EmptyState title="확인할 곳이 없습니다" description="워드 문서의 모든 내용을 그대로 옮겼습니다." />}
         </section>
         <div className="word-import-doc">
           <ui.DocumentView path={file.document} height="fill" label="변환된 문서"
