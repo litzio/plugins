@@ -61,14 +61,12 @@ function LargePage({React, ui, pdf, index}) {
     })().catch(e=>{if(renderFailed(e,gone))setFailed(true);});
     return ()=>{gone=true;cancelRender(c);};
   },[pdf,index,width,attempt]);
-  const height = width * pdf.pageSizes[index].height / pdf.pageSizes[index].width;
-  return <div ref={container} style={{width:'100%'}}>
-    <div style={{width:width || '100%',height:height || undefined,marginInline:'auto',display:'grid',placeItems:'center'}}>
-      <canvas ref={canvas} data-large-page={index+1} hidden={failed} style={{width:'100%'}} />
+  const page = pdf.pageSizes[index];
+  return <div ref={container} style={{width:'100%',maxWidth:850,marginInline:'auto',aspectRatio:page.width / page.height,display:'grid',placeItems:'center'}}>
+      <canvas ref={canvas} data-large-page={index+1} hidden={failed} style={{width:'100%',minWidth:0}} />
       {failed && <div data-page-render-failed>
         <ui.InPlaceStatus tone="error">이 쪽을 그리지 못했습니다. <ui.Button onClick={()=>setAttempt(n=>n+1)}>다시 그리기</ui.Button></ui.InPlaceStatus>
       </div>}
-    </div>
   </div>;
 }
 
@@ -108,7 +106,7 @@ export default function PagePicker({React, ui, pdf, titles, excluded, toggle, bu
     };
     window.addEventListener('keydown',key);return ()=>window.removeEventListener('keydown',key);
   },[expanded,pdf.numPages]);
-  return <div data-page-picker style={{position:'relative'}}>
+  return <div data-page-picker style={{minWidth:0,position:'relative'}}>
     <style>{`
       .pdf-picker-grid{display:grid;grid-template-columns:repeat(auto-fill,128px);gap:var(--space-3);align-items:start}
       .pdf-picker-card{position:relative;width:128px}

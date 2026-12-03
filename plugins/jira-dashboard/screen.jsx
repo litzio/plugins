@@ -589,7 +589,7 @@ function Dashboard({ React, ui, invoke, live, identity, storage, storageKey, pre
                 <ui.InPlaceStatus tone="error">{identity.error || network.error}</ui.InPlaceStatus>
                 : identity.loading || (network.loading && !network.value) ?
                   <ui.InPlaceStatus>Loading Jira results…</ui.InPlaceStatus>
-                : jqlRejected && !network.value ? <ui.InPlaceStatus>No results loaded.</ui.InPlaceStatus>
+                : jqlRejected && !network.value ? null
                 : activeScope ? <Overview {...{ React, ui, results, filters, sampleLimit, inspect, live }} snapshot={overview.value} analytics={screen === "Analytics"}
                 analyze={() => changeScreen("Analytics")} open={drill} onExtend={() => { setSampleLimit(200); setRefresh(0); }} />
                 : screen === "Board" ? <Board key={offset + createJql(filters, sort, live)} {...resultsProps} />
