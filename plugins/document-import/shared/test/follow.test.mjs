@@ -33,6 +33,14 @@ test('outside changes keep exact matches and distribute the original boxes withi
   assert.deepEqual([...moved.paths], [[1, 1], [5, 3], [7, 7]]);
   assert.equal(compareBlocks(sequence(['A', 'B', 'C']), sequence(['X', 'B', 'Y'])), null);
 });
+
+test('outside changes stop when the middle comparison exceeds the cell limit', () => {
+  const sequence = signatures => signatures.map((signature, at) => ({ at, signature, kind: 'paragraph' }));
+  const before = sequence(['A', 'B', 'C', 'D']);
+  const after = sequence(['A', 'X', 'Y', 'D']);
+  assert.ok(compareBlocks(before, after, 9));
+  assert.equal(compareBlocks(before, after, 8), null);
+});
 import { mountHook } from './hook-harness.mjs';
 
 const p = (i, text, type = 'paragraph') => ({ path: [i], type, content: [{ kind: 'text', text }] });

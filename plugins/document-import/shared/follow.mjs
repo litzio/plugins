@@ -20,18 +20,21 @@ export function blockSignatures(nodes) {
 }
 
 const MIN_UNCHANGED = 0.5;
+const MAX_LCS_CELLS = 16_000_000;
 export const RELINKED_REASON = '밖에서 바뀐 블록입니다. 이어받은 원본 위치를 확인해 주세요.';
 
 // Keep the exact prefix and suffix, then find a longest common subsequence in the middle.
 // `at` is the document path, which need not be the ordinal of a block in the sequence.
-export function compareBlocks(before, after) {
+export function compareBlocks(before, after, maxCells = MAX_LCS_CELLS) {
   const equal = (i, j) => before[i].signature === after[j].signature;
   let start = 0, end = before.length, stop = after.length;
   while (start < end && start < stop && equal(start, start)) start++;
   while (end > start && stop > start && equal(end - 1, stop - 1)) { end--; stop--; }
 
   const width = stop - start + 1;
-  const lengths = new Uint32Array((end - start + 1) * width);
+  const cells = (end - start + 1) * width;
+  if (cells > maxCells) return null;
+  const lengths = new Uint32Array(cells);
   const cell = (i, j) => (i - start) * width + j - start;
   for (let i = end - 1; i >= start; i--) {
     for (let j = stop - 1; j >= start; j--) {
