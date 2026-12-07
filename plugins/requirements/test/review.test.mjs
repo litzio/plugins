@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild-wasm';
 import { findCandidates } from '../candidates.mjs';
 import { checkCoverage, readRequirements } from '../coverage.mjs';
 import { ID_RECORD, authoringFor, clauseHeadings, planProposals } from '../proposals.mjs';
@@ -138,6 +140,94 @@ test('검토 화면의 누락 점검 수는 정답표(81문장)와 맞고, 같�
   });
   assert.deepEqual(missingState.counts, { candidates: 81, processed: 0, remaining: 81, missing: 81 });
   assert.equal(missingState.missing.length, 81);
+});
+
+test('원문 고르기는 비서 연결 속성이 없거나 호출이 거절돼도 원문을 연다', async (t) => {
+  const { outputFiles: [bundle] } = await build({
+    entryPoints: [fileURLToPath(new URL('../screen.jsx', import.meta.url))],
+    bundle: true,
+    format: 'esm',
+    write: false,
+  });
+  const { default: Screen } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`);
+  const source = '/spec/obc-customer-spec.md';
+  const review = buildReviewState({
+    sourcePath: source,
+    sourceRevision: 'rev-src',
+    sourceTitle: 'OBC 사양',
+    sourceNodes: specNodes,
+    requirementsPath: '/spec/obc-customer-spec 요구사항.md',
+    requirementsExists: false,
+  });
+
+  for (const mode of ['속성 없음', '호출 거절', '정상 연결 후 읽기 실패']) {
+    await t.test(mode, async () => {
+      // JSX를 객체로 받아 실제 원문 고르기 단추를 누르고 다시 그린다.
+      const states = [];
+      const refs = [];
+      let stateIndex;
+      let refIndex;
+      const React = {
+        createElement: (type, props, ...children) => ({ type, props, children }),
+        useState(initial) {
+          const index = stateIndex++;
+          if (index === states.length) states.push(initial);
+          return [states[index], (next) => {
+            states[index] = typeof next === 'function' ? next(states[index]) : next;
+          }];
+        },
+        useRef(initial) {
+          const index = refIndex++;
+          return refs[index] ??= { current: initial };
+        },
+        useCallback: (callback) => callback,
+        useMemo: (compute) => compute(),
+        useEffect: () => {},
+        useId: () => 'test-id',
+      };
+      const ui = new Proxy({}, { get: (_target, name) => name });
+      const published = [];
+      const saved = [];
+      let canRead = true;
+      const props = {
+        React,
+        ui,
+        pickPath: async () => ({ path: source }),
+        invoke: async (operation, input) => {
+          assert.equal(operation, 'review-state');
+          assert.deepEqual(input, { source });
+          if (!canRead) throw new Error('원문을 읽을 수 없습니다.');
+          return review;
+        },
+        storage: { set: async (...entry) => saved.push(entry) },
+        ...(mode === '속성 없음' ? {} : { setCurrentFile(path) {
+          published.push(path);
+          if (mode === '호출 거절') throw new Error('열린 폴더 밖입니다.');
+        } }),
+      };
+      const render = () => {
+        stateIndex = refIndex = 0;
+        return Screen(props);
+      };
+      const pickSource = (view) => view.props.actions.children
+        .find((child) => child?.children[0] === '원문 고르기');
+
+      await pickSource(render()).props.onClick();
+      const opened = render();
+      assert.equal(opened.props.details, sourceName);
+      assert.equal(pickSource(opened).props.disabled, false);
+      assert.deepEqual(opened.children[1].props.items, []);
+      assert.deepEqual(saved, [['lastSource', source]]);
+      assert.deepEqual(published, mode === '속성 없음' ? [] : [source]);
+
+      if (mode === '정상 연결 후 읽기 실패') {
+        canRead = false;
+        await pickSource(opened).props.onClick();
+        assert.deepEqual(published, [source, null]);
+        assert.equal(render().props.status.props.label, '읽기 실패');
+      }
+    });
+  }
 });
 
 test('줄 동작(채택·고치기·제외)과 묶어 채택은 대상 칸만 바꾸고 다른 행·ID·사람이 고친 칸을 보존한다', () => {

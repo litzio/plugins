@@ -79,7 +79,7 @@ function emptyFilterMessage(filter) {
   }
 }
 
-export default function Screen({ React, ui, invoke, storage, pickPath, openDocument, fileOpen }) {
+export default function Screen({ React, ui, invoke, storage, pickPath, openDocument, fileOpen, setCurrentFile }) {
   const { useState, useEffect, useMemo, useRef, useCallback } = React;
 
   const [sourcePath, setSourcePath] = useState(null);
@@ -148,14 +148,16 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
     setExcludingKey(null);
     setEditing(null);
     clearNotifications('load');
+    let currentFile = null;
     try {
       const result = await invoke('review-state', { source: targetPath });
       if (seq !== loadSeq.current) return null;
       selectionPolicy.current = selection;
-      setSourcePath(result.source.path);
+      currentFile = result.source.path;
+      setSourcePath(currentFile);
       setData(result);
       if (bumpDoc) setReloadKey((value) => value + 1);
-      storage?.set(STORAGE_KEY, result.source.path).catch(() => {});
+      storage?.set(STORAGE_KEY, currentFile).catch(() => {});
       return result;
     } catch (error) {
       if (seq !== loadSeq.current) return null;
@@ -164,9 +166,18 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
       notify('error', message, 'load');
       return null;
     } finally {
-      if (seq === loadSeq.current && !silent) setLoading(false);
+      if (seq === loadSeq.current) {
+        if (typeof setCurrentFile === 'function') {
+          try {
+            setCurrentFile(currentFile);
+          } catch {
+            // 비서에 원문을 알리지 못해도 검토 화면은 계속 동작한다.
+          }
+        }
+        if (!silent) setLoading(false);
+      }
     }
-  }, [invoke, storage, clearNotifications, notify]);
+  }, [invoke, storage, clearNotifications, notify, setCurrentFile]);
 
   // 탐색기 파일 동작으로 열기
   useEffect(() => {
