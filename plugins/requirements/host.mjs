@@ -10,7 +10,7 @@ import { FileChangedError, readDocument, writeDocument } from "@litzio/plugin-sd
 import { findCandidates } from "./candidates.mjs";
 import { checkCoverage } from "./coverage.mjs";
 import { authoringFor, clauseHeadings, editsFor, idRecordBlock, keepsLines, planProposals } from "./proposals.mjs";
-import { buildReviewState, keepsOtherLines, planBulkAccept, planRowUpdate, resolveReviewPaths } from "./review.mjs";
+import { buildReviewState, keepsOtherLines, planBulkAccept, planRowUpdate, requirementsPathFor } from "./review.mjs";
 
 function checkPath(path, role) {
   if (typeof path !== "string" || !isAbsolute(path) || !/\.md$/i.test(path)) {
@@ -101,8 +101,12 @@ function commitCellUpdates(path, snapshot, updates, changedIds) {
 }
 
 function loadCheckedRevision(path, expectedRevision) {
+  if (typeof expectedRevision !== "string" || !expectedRevision.trim()) {
+    throw new PluginPublicError("missing_revision",
+      "요구사항 문서를 읽을 때 받은 revision(expectedRevision)이 필요합니다. check-coverage 출력의 revision을 함께 보내세요.");
+  }
   const snapshot = load(path, "요구사항 문서");
-  if (expectedRevision && snapshot.revision !== expectedRevision) {
+  if (snapshot.revision !== expectedRevision) {
     throw new PluginPublicError("document_changed",
       `요구사항 문서가 밖에서 바뀌어 저장하지 않았습니다: ${basename(path)}. 다시 읽은 뒤 진행하세요.`);
   }
@@ -115,7 +119,8 @@ export function activate(context = {}) {
     operations: {
       "review-state": ({ source }) => {
         checkPath(source, "원문");
-        const { sourcePath, requirementsPath } = resolveReviewPaths(source, existsSync);
+        const sourcePath = source;
+        const requirementsPath = requirementsPathFor(sourcePath);
         const original = read(sourcePath, "원문");
         const requirementsExists = existsSync(requirementsPath);
         const requirementsDoc = requirementsExists ? read(requirementsPath, "요구사항 문서") : null;
@@ -138,7 +143,7 @@ export function activate(context = {}) {
       "check-coverage": ({ source, requirements }) => {
         const original = read(source, "원문");
         const document = read(requirements, "요구사항 문서");
-        return { title: original.title, ...checkCoverage(findCandidates(original.nodes), document.nodes) };
+        return { title: original.title, revision: document.revision, ...checkCoverage(findCandidates(original.nodes), document.nodes) };
       },
       "update-requirement": ({ requirements, id, action, reason, requirement, expectedRevision }) => {
         const snapshot = loadCheckedRevision(requirements, expectedRevision);

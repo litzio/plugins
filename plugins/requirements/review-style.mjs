@@ -318,6 +318,10 @@ export default `
   white-space: nowrap;
 }
 
+.req-action-slot {
+  display: inline-flex;
+}
+
 .req-text {
   margin: 0;
   font-size: var(--font-size-sm, 14px);

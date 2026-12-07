@@ -6,29 +6,26 @@ import { referenceTexts, visibleText } from './text.mjs';
 
 export const REQUIREMENTS_SUFFIX = ' 요구사항';
 
-// 3단계 규칙: 원문과 같은 폴더의 `<원문 파일 이름> 요구사항.md`
+// 3단계 규칙: 고른 원문과 같은 폴더의 `<원문 파일 이름> 요구사항.md`
 export function requirementsPathFor(sourcePath) {
   const ext = extname(sourcePath);
   const stem = basename(sourcePath, ext);
   return join(dirname(sourcePath), `${stem}${REQUIREMENTS_SUFFIX}${ext || '.md'}`);
 }
 
-// 탐색기에서 요구사항 문서를 직접 고른 경우에도 같은 폴더의 원문 문서를 찾는다.
-export function resolveReviewPaths(selectedPath, exists) {
-  const ext = extname(selectedPath);
-  const stem = basename(selectedPath, ext);
-  if (stem.endsWith(REQUIREMENTS_SUFFIX) && stem.length > REQUIREMENTS_SUFFIX.length) {
-    const candidateSource = join(dirname(selectedPath), `${stem.slice(0, -REQUIREMENTS_SUFFIX.length)}${ext || '.md'}`);
-    if (exists(candidateSource)) {
-      return { sourcePath: candidateSource, requirementsPath: selectedPath };
-    }
-  }
-  return { sourcePath: selectedPath, requirementsPath: requirementsPathFor(selectedPath) };
-}
-
 const CONFIDENCE_MAP = Object.freeze({ '확신 높음': 'high', '확신 낮음': 'low' });
 const REASON_SET = new Set(REASONS);
 const ID_PATTERN = /^REQ-\d{4,}$/;
+
+// 평문(글자와 줄바꿈만)인지 확인한다. 서식·링크·수식 등이 있으면 false다.
+export function isPlainInlineContent(content) {
+  return (content ?? []).every((item) => item.kind === 'text' || item.kind === 'break');
+}
+
+// ID 칸이 서식 없는 단일 글자 노드인지 확인한다.
+export function isPlainIdCell(content) {
+  return Array.isArray(content) && content.length === 1 && content[0].kind === 'text';
+}
 
 // 요구사항 문서 계약의 상태 문자열을 화면과 연산에서 쓰기 쉬운 구조로 해석한다.
 export function parseStatus(raw) {
@@ -59,13 +56,15 @@ export function parseStatus(raw) {
   return { kind: 'invalid', processed: false, confidence: null, reason: null };
 }
 
-// 묶어 채택 대상: 비서가 확신 높음으로 제안했고 요구사항 문장이 비어 있지 않은 유효한 제안 행.
+// 묶어 채택 대상: 비서가 확신 높음으로 제안했고 요구사항 문장이 비어 있지 않으며,
+// 중복 ID·서식 있는 ID 등 쓰기를 막는 조건이 없는 유효한 제안 행.
 // 제외 제안(정보성, 확신 높음)은 제외 후보이므로 묶어 채택에 넣지 않는다.
 export function isBulkAcceptTarget(row) {
   const parsed = row.parsed ?? parseStatus(row.status);
   if (parsed.kind !== 'proposal' || parsed.confidence !== 'high') return false;
   if (!row.requirement?.trim()) return false;
   if (!ID_PATTERN.test(row.id ?? '')) return false;
+  if (row.plainId === false || row.duplicateId === true) return false;
   if (row.violations?.some((v) => v.rule === 'id' || v.rule === 'duplicate-id')) return false;
   return true;
 }
@@ -79,6 +78,45 @@ export function matchesReviewFilter(row, filter) {
     case 'excluded': return parsed.kind === 'excluded';
     default: return true;
   }
+}
+
+// 열 머리가 맞는 요구사항 표의 각 행에 대해 Core 블록 경로와 원시 칸 서식 여부를 읽는다.
+function locateTableRows(nodes) {
+  const references = referenceTexts(nodes);
+  const text = (content) => visibleText(content, references);
+  const tables = [];
+  for (const node of nodes) {
+    if (node.type === 'table' && node.path.length === 1) {
+      tables.push({ tableIndex: node.path[0], cells: [] });
+    } else if (node.type === 'cell' && node.path.length === 3 && tables.at(-1)?.tableIndex === node.path[0]) {
+      const [, row, column] = node.path;
+      const cells = tables.at(-1).cells;
+      (cells[row] ??= [])[column] = node.content ?? [];
+    }
+  }
+
+  const located = [];
+  tables.forEach(({ tableIndex, cells }, tableOffset) => {
+    const [header = [], ...body] = cells;
+    if (header.length !== COLUMNS.length || header.some((content, col) => text(content).trim() !== COLUMNS[col])) return;
+    body.forEach((rowCells, offset) => {
+      const [idContent = [], reqContent = [], statusContent = [], sourceContent = [], quoteContent = []] = rowCells;
+      located.push({
+        table: tableOffset + 1,
+        row: offset + 1,
+        tableIndex,
+        rowIndex: offset + 1,
+        id: text(idContent).trim(),
+        plainId: isPlainIdCell(idContent),
+        plainRequirement: isPlainInlineContent(reqContent),
+        requirement: text(reqContent),
+        status: text(statusContent).trim(),
+        source: text(sourceContent).trim(),
+        quote: text(quoteContent),
+      });
+    });
+  });
+  return located;
 }
 
 export function buildReviewState({
@@ -133,13 +171,20 @@ export function buildReviewState({
   const { rows, violations } = readRequirements(requirementsNodes);
   const { candidatesByKey } = matchRequirements(candidates, rows);
 
-  const violationsByRow = new Map();
+  const cellInfoByPos = new Map();
+  const idCounts = new Map();
+  for (const entry of locateTableRows(requirementsNodes)) {
+    cellInfoByPos.set(`${entry.table}:${entry.row}`, entry);
+    if (entry.id) idCounts.set(entry.id, (idCounts.get(entry.id) ?? 0) + 1);
+  }
+
+  const violationsByPos = new Map();
   for (const violation of violations) {
     if (violation.row === null) continue;
-    const rowKey = `${violation.table}:${violation.row}`;
-    const list = violationsByRow.get(rowKey) ?? [];
+    const posKey = `${violation.table}:${violation.row}`;
+    const list = violationsByPos.get(posKey) ?? [];
     list.push(violation);
-    violationsByRow.set(rowKey, list);
+    violationsByPos.set(posKey, list);
   }
 
   // 같은 조항·인용의 후보가 여럿이면 행 차례에 맞춰 원문 블록 경로를 연결한다.
@@ -163,8 +208,14 @@ export function buildReviewState({
       : null;
 
     const parsed = parseStatus(row.status);
-    const rowKey = `${row.table}:${row.row}`;
-    const rowViolations = violationsByRow.get(rowKey) ?? [];
+    const posKey = `${row.table}:${row.row}`;
+    const cellInfo = cellInfoByPos.get(posKey);
+    const rowViolations = violationsByPos.get(posKey) ?? [];
+    const duplicateId = Boolean(row.id && (idCounts.get(row.id) ?? 0) > 1);
+    const plainId = cellInfo ? cellInfo.plainId : true;
+    const plainRequirement = cellInfo ? cellInfo.plainRequirement : true;
+    const rowKey = ID_PATTERN.test(row.id) && !duplicateId ? `id:${row.id}` : `pos:${posKey}`;
+
     const item = {
       key: rowKey,
       id: row.id,
@@ -175,6 +226,9 @@ export function buildReviewState({
       requirement: row.requirement,
       status: row.status,
       parsed,
+      plainId,
+      plainRequirement,
+      duplicateId,
       source: row.source,
       quote: row.quote,
       targetPath: matched?.path ?? null,
@@ -215,41 +269,6 @@ export function buildReviewState({
   };
 }
 
-// 열 머리가 맞는 요구사항 표의 각 행에 대해 Core 블록 경로(tableIndex, rowIndex)를 계산한다.
-function locateTableRows(nodes) {
-  const references = referenceTexts(nodes);
-  const text = (content) => visibleText(content, references);
-  const tables = [];
-  for (const node of nodes) {
-    if (node.type === 'table' && node.path.length === 1) {
-      tables.push({ tableIndex: node.path[0], cells: [] });
-    } else if (node.type === 'cell' && node.path.length === 3 && tables.at(-1)?.tableIndex === node.path[0]) {
-      const [, row, column] = node.path;
-      const cells = tables.at(-1).cells;
-      (cells[row] ??= [])[column] = text(node.content);
-    }
-  }
-
-  const located = [];
-  for (const { tableIndex, cells } of tables) {
-    const [header = [], ...body] = cells;
-    if (header.length !== COLUMNS.length || header.some((name, col) => name?.trim() !== COLUMNS[col])) continue;
-    body.forEach((rowCells, offset) => {
-      const [id = '', requirement = '', status = '', source = '', quote = ''] = rowCells.map((v) => v ?? '');
-      located.push({
-        tableIndex,
-        rowIndex: offset + 1,
-        id: id.trim(),
-        requirement,
-        status: status.trim(),
-        source: source.trim(),
-        quote,
-      });
-    });
-  }
-  return located;
-}
-
 // 한 행의 채택·고치기·제외 변경을 계획한다. ID·출처·인용 칸과 다른 행은 건드리지 않는다.
 export function planRowUpdate({ nodes, id, action, reason, requirement }) {
   if (!idRecord(nodes)) return { error: INVALID_ID_RECORD };
@@ -268,11 +287,29 @@ export function planRowUpdate({ nodes, id, action, reason, requirement }) {
   }
 
   const [target] = matches;
+  if (!target.plainId) {
+    return {
+      error: {
+        code: 'rich_id',
+        message: `${target.id} 행의 ID 칸에 서식이 들어 있어 여기서는 저장할 수 없습니다. 요구사항 문서를 편집기에서 열어 ID 칸의 서식을 지운 뒤 다시 시도하세요.`,
+      },
+    };
+  }
+
+  const currentStatus = parseStatus(target.status);
   const updates = [];
   let nextStatus = target.status;
   let nextRequirement = target.requirement;
 
   if (action === 'edit') {
+    if (!target.plainRequirement) {
+      return {
+        error: {
+          code: 'rich_requirement',
+          message: `${target.id} 행의 요구사항 칸에 서식·링크·수식 등이 들어 있어 여기서는 고칠 수 없습니다. 서식을 지키려면 요구사항 문서를 편집기에서 직접 고치세요.`,
+        },
+      };
+    }
     const trimmed = typeof requirement === 'string' ? requirement.trim() : '';
     if (!trimmed) {
       return { error: { code: 'empty_requirement', message: '요구사항 문장이 비어 있습니다. 문장을 입력한 뒤 저장하세요.' } };
@@ -282,7 +319,23 @@ export function planRowUpdate({ nodes, id, action, reason, requirement }) {
       nextRequirement = trimmed;
     }
   } else if (action === 'accept') {
+    if (currentStatus.kind === 'invalid') {
+      return {
+        error: {
+          code: 'invalid_status',
+          message: `${target.id} 행의 상태가 요구사항 문서 계약에 맞지 않아 변경하지 않았습니다. 요구사항 문서를 편집기에서 열어 상태를 바로잡으세요.`,
+        },
+      };
+    }
     const hasOverride = typeof requirement === 'string';
+    if (hasOverride && !target.plainRequirement) {
+      return {
+        error: {
+          code: 'rich_requirement',
+          message: `${target.id} 행의 요구사항 칸에 서식·링크·수식 등이 들어 있어 여기서는 고칠 수 없습니다. 서식을 지키려면 요구사항 문서를 편집기에서 직접 고치세요.`,
+        },
+      };
+    }
     const trimmed = hasOverride ? requirement.trim() : target.requirement.trim();
     if (!trimmed) {
       return { error: { code: 'empty_requirement', message: '요구사항 문장이 비어 있어 채택할 수 없습니다. 문장을 입력한 뒤 채택하세요.' } };
@@ -296,6 +349,14 @@ export function planRowUpdate({ nodes, id, action, reason, requirement }) {
       nextStatus = '채택';
     }
   } else if (action === 'exclude') {
+    if (currentStatus.kind === 'invalid') {
+      return {
+        error: {
+          code: 'invalid_status',
+          message: `${target.id} 행의 상태가 요구사항 문서 계약에 맞지 않아 변경하지 않았습니다. 요구사항 문서를 편집기에서 열어 상태를 바로잡으세요.`,
+        },
+      };
+    }
     const label = EXCLUDE[reason];
     if (!label) {
       return { error: { code: 'invalid_reason', message: '제외 사유는 informative, duplicate, out-of-scope, other 중 하나여야 합니다.' } };
@@ -318,7 +379,8 @@ export function planRowUpdate({ nodes, id, action, reason, requirement }) {
   };
 }
 
-// 확신 높은 제안(`제안(확신 높음)`)을 한 번에 채택한다. 제외 제안·확신 낮음·중복 ID·빈 문장은 건드리지 않는다.
+// 확신 높은 제안(`제안(확신 높음)`)을 한 번에 채택한다.
+// 제외 제안·확신 낮음·중복 ID·서식 있는 ID·빈 문장은 건드리지 않는다.
 export function planBulkAccept({ nodes }) {
   if (!idRecord(nodes)) return { error: INVALID_ID_RECORD };
   const located = locateTableRows(nodes);
@@ -330,8 +392,8 @@ export function planBulkAccept({ nodes }) {
   const ids = [];
   const updates = [];
   for (const row of located) {
-    if (!isBulkAcceptTarget(row)) continue;
-    if ((idCounts.get(row.id) ?? 0) !== 1) continue;
+    const duplicateId = Boolean(row.id && (idCounts.get(row.id) ?? 0) > 1);
+    if (!isBulkAcceptTarget({ ...row, duplicateId })) continue;
     ids.push(row.id);
     updates.push({ path: [row.tableIndex, row.rowIndex, 2], content: '채택' });
   }

@@ -14,7 +14,6 @@ import {
   planBulkAccept,
   planRowUpdate,
   requirementsPathFor,
-  resolveReviewPaths,
 } from '../review.mjs';
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
@@ -73,14 +72,11 @@ function applyCellUpdates(blocks, updates) {
   return next;
 }
 
-test('요구사항 문서 경로는 3단계 규칙으로 원문에서 알아내고, 요구사항 문서를 고르면 원문을 찾는다', () => {
+test('요구사항 문서 경로는 고른 원문에서 3단계 규칙대로 정하고 접미사 역추적을 하지 않는다', () => {
   const dir = join('sample', 'obc');
-  const source = join(dir, 'obc-customer-spec.md');
-  const req = join(dir, 'obc-customer-spec 요구사항.md');
-  assert.equal(requirementsPathFor(source), req);
-  assert.deepEqual(resolveReviewPaths(source, () => false), { sourcePath: source, requirementsPath: req });
-  assert.deepEqual(resolveReviewPaths(req, (p) => p === source), { sourcePath: source, requirementsPath: req });
-  assert.deepEqual(resolveReviewPaths(req, () => false), { sourcePath: req, requirementsPath: requirementsPathFor(req) });
+  const source = join(dir, '충전기 요구사항.md');
+  assert.equal(requirementsPathFor(source), join(dir, '충전기 요구사항 요구사항.md'));
+  assert.equal(requirementsPathFor(join(dir, 'obc-customer-spec.md')), join(dir, 'obc-customer-spec 요구사항.md'));
 });
 
 test('상태 파싱은 계약의 모든 상태와 확신도를 해석한다', () => {
@@ -238,4 +234,145 @@ test('keepsOtherLines는 대상 행 외의 모든 Markdown 줄이 바이트 그�
   // ID 기록이 바뀌면 거절한다.
   const badRecord = okAfter.replace('REQ-0002\n\n#', 'REQ-0003\n\n#');
   assert.ok(!keepsOtherLines(before, badRecord, ['REQ-0001']));
+});
+
+test('계약 밖 상태의 행은 채택·제외를 거절하고 편집기 안내를 돌려준다', () => {
+  const blocks = makeDraftBlocks().map((b) => b.kind !== 'table' ? b : {
+    ...b,
+    rows: b.rows.map((r) => r[0] === 'REQ-0005' ? [r[0], r[1], '별도 확인 중', r[3], r[4]] : r),
+  });
+  const nodes = project(blocks);
+  const acceptRes = planRowUpdate({ nodes, id: 'REQ-0005', action: 'accept' });
+  assert.equal(acceptRes.error?.code, 'invalid_status');
+  const excludeRes = planRowUpdate({ nodes, id: 'REQ-0005', action: 'exclude', reason: 'other' });
+  assert.equal(excludeRes.error?.code, 'invalid_status');
+  // 묶어 채택 대상에도 들지 않는다.
+  const bulk = planBulkAccept({ nodes });
+  assert.ok(!bulk.ids.includes('REQ-0005'));
+});
+
+test('요구사항 칸에 서식·링크·수식이 있으면 고치기를 거절하고 화면에서도 평문 아님을 표시한다', () => {
+  const rich = [
+    { kind: 'text', text: 'OBC는 ' },
+    { kind: 'strong', children: [{ kind: 'text', text: '11 kW' }] },
+    { kind: 'text', text: '를 지원해야 한다.' },
+  ];
+  const blocks = makeDraftBlocks().map((b) => b.kind !== 'table' ? b : {
+    ...b,
+    rows: b.rows.map((r) => r[0] === 'REQ-0005' ? [r[0], rich, r[2], r[3], r[4]] : r),
+  });
+  const nodes = project(blocks);
+  const editRes = planRowUpdate({ nodes, id: 'REQ-0005', action: 'edit', requirement: '평문으로 덮어쓰기' });
+  assert.equal(editRes.error?.code, 'rich_requirement');
+  const acceptWithReq = planRowUpdate({ nodes, id: 'REQ-0005', action: 'accept', requirement: '평문으로 덮어쓰기' });
+  assert.equal(acceptWithReq.error?.code, 'rich_requirement');
+  // 상태만 바꾸는 채택은 계속 허용돼 서식을 보존한다.
+  const acceptOnly = planRowUpdate({ nodes, id: 'REQ-0005', action: 'accept' });
+  assert.equal(acceptOnly.error, undefined);
+
+  const state = buildReviewState({
+    sourcePath: '/spec/obc-customer-spec.md',
+    sourceRevision: 'rev-src',
+    sourceTitle: 'OBC 사양',
+    sourceNodes: specNodes,
+    requirementsPath: '/spec/obc-customer-spec 요구사항.md',
+    requirementsRevision: 'rev-req',
+    requirementsExists: true,
+    requirementsNodes: nodes,
+  });
+  const row5 = state.sections.flatMap((s) => s.rows).find((r) => r.id === 'REQ-0005');
+  assert.equal(row5.plainRequirement, false);
+});
+
+test('ID 칸에 서식이 있는 행은 묶어 채택 대상과 화면 대상 수에서 함께 빼고 정상 행은 채택한다', () => {
+  const boldId = [{ kind: 'strong', children: [{ kind: 'text', text: 'REQ-0005' }] }];
+  const blocks = makeDraftBlocks().map((b) => b.kind !== 'table' ? b : {
+    ...b,
+    rows: b.rows.map((r) => r[0] === 'REQ-0005' ? [boldId, r[1], '제안(확신 높음)', r[3], r[4]] : r),
+  });
+  const nodes = project(blocks);
+  const bulk = planBulkAccept({ nodes });
+  assert.equal(bulk.error, undefined);
+  assert.ok(!bulk.ids.includes('REQ-0005'));
+  assert.ok(bulk.ids.length > 0);
+  assert.equal(planRowUpdate({ nodes, id: 'REQ-0005', action: 'accept' }).error?.code, 'rich_id');
+
+  const state = buildReviewState({
+    sourcePath: '/spec/obc-customer-spec.md',
+    sourceRevision: 'rev-src',
+    sourceTitle: 'OBC 사양',
+    sourceNodes: specNodes,
+    requirementsPath: '/spec/obc-customer-spec 요구사항.md',
+    requirementsRevision: 'rev-req',
+    requirementsExists: true,
+    requirementsNodes: nodes,
+  });
+  const row5 = state.sections.flatMap((s) => s.rows).find((r) => r.id === 'REQ-0005');
+  assert.equal(row5.plainId, false);
+  assert.equal(state.filterCounts.highConfidenceProposals, bulk.ids.length);
+});
+
+test('중복 ID는 첫 행과 뒤 행 모두 화면 대상 수에서 제외되고, 고유 ID 행은 위치가 바뀌어도 같은 key를 유지한다', () => {
+  const baseBlocks = makeDraftBlocks();
+  // REQ-0005와 REQ-0006을 둘 다 REQ-0005로 중복시킨다.
+  const dupBlocks = baseBlocks.map((b) => b.kind !== 'table' ? b : {
+    ...b,
+    rows: b.rows.map((r) => r[0] === 'REQ-0006' ? ['REQ-0005', r[1], '제안(확신 높음)', r[3], r[4]]
+      : r[0] === 'REQ-0005' ? [r[0], r[1], '제안(확신 높음)', r[3], r[4]] : r),
+  });
+  const dupNodes = project(dupBlocks);
+  const dupState = buildReviewState({
+    sourcePath: '/spec/obc-customer-spec.md',
+    sourceRevision: 'rev-src',
+    sourceTitle: 'OBC 사양',
+    sourceNodes: specNodes,
+    requirementsPath: '/spec/obc-customer-spec 요구사항.md',
+    requirementsRevision: 'rev-req',
+    requirementsExists: true,
+    requirementsNodes: dupNodes,
+  });
+  const dupBulk = planBulkAccept({ nodes: dupNodes });
+  assert.equal(dupState.filterCounts.highConfidenceProposals, dupBulk.ids.length);
+  const dupRows = dupState.sections.flatMap((s) => s.rows).filter((r) => r.id === 'REQ-0005');
+  assert.equal(dupRows.length, 2);
+  assert.ok(dupRows.every((r) => r.duplicateId === true));
+
+  // 행 순서를 바꿔도 고유 ID 행의 key는 동일하다.
+  const reordered = baseBlocks.map((b) => b.kind !== 'table' ? b : {
+    ...b,
+    rows: b.rows.some((r) => r[0] === 'REQ-0005')
+      ? [b.rows[0], b.rows[2], b.rows[1], ...b.rows.slice(3)]
+      : b.rows,
+  });
+  const beforeState = buildReviewState({
+    sourcePath: '/spec/obc-customer-spec.md',
+    sourceRevision: 'rev-src',
+    sourceTitle: 'OBC 사양',
+    sourceNodes: specNodes,
+    requirementsPath: '/spec/obc-customer-spec 요구사항.md',
+    requirementsRevision: 'rev-req',
+    requirementsExists: true,
+    requirementsNodes: project(baseBlocks),
+  });
+  const afterState = buildReviewState({
+    sourcePath: '/spec/obc-customer-spec.md',
+    sourceRevision: 'rev-src',
+    sourceTitle: 'OBC 사양',
+    sourceNodes: specNodes,
+    requirementsPath: '/spec/obc-customer-spec 요구사항.md',
+    requirementsRevision: 'rev-req',
+    requirementsExists: true,
+    requirementsNodes: project(reordered),
+  });
+  const beforeKey = beforeState.sections.flatMap((s) => s.rows).find((r) => r.id === 'REQ-0005').key;
+  const afterKey = afterState.sections.flatMap((s) => s.rows).find((r) => r.id === 'REQ-0005').key;
+  assert.equal(beforeKey, afterKey);
+});
+
+test('공개 쓰기 연산 스키마는 expectedRevision을 필수로 요구하고 check-coverage 출력에 revision을 포함한다', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../litzio-plugin.json', import.meta.url), 'utf8'));
+  const op = (id) => manifest.operations.find((entry) => entry.id === id);
+  assert.ok(op('update-requirement').inputSchema.required.includes('expectedRevision'));
+  assert.ok(op('accept-high-confidence').inputSchema.required.includes('expectedRevision'));
+  assert.ok(op('check-coverage').outputSchema.required.includes('revision'));
 });

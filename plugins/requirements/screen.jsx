@@ -102,6 +102,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
   const notifySeq = useRef(0);
   const handledFileOpen = useRef(null);
   const preferredIndex = useRef(null);
+  const selectionPolicy = useRef('init'); // 'init' | 'advance' | 'preserve-or-clear' | 'idle'
   const docWrapRef = useRef(null);
   const editErrorId = React.useId();
 
@@ -135,7 +136,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
     if (moveDoc) setTargetRequest((value) => value + 1);
   }, []);
 
-  const loadReview = useCallback(async (targetPath, { bumpDoc = false, silent = false } = {}) => {
+  const loadReview = useCallback(async (targetPath, { bumpDoc = false, silent = false, selection = 'init' } = {}) => {
     if (!targetPath) return null;
     const seq = ++loadSeq.current;
     if (!silent) {
@@ -149,6 +150,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
     try {
       const result = await invoke('review-state', { source: targetPath });
       if (seq !== loadSeq.current) return null;
+      selectionPolicy.current = selection;
       setSourcePath(result.source.path);
       setData(result);
       if (bumpDoc) setReloadKey((value) => value + 1);
@@ -169,7 +171,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
   useEffect(() => {
     if (!fileOpen?.path || fileOpen.request === handledFileOpen.current) return;
     handledFileOpen.current = fileOpen.request;
-    loadReview(fileOpen.path, { bumpDoc: true });
+    loadReview(fileOpen.path, { bumpDoc: true, selection: 'init' });
   }, [fileOpen, loadReview]);
 
   // 마지막으로 본 원문 복원 (파일 동작으로 열린 경우가 아닐 때)
@@ -179,7 +181,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
     storage?.get(STORAGE_KEY).then((saved) => {
       if (!active || handledFileOpen.current !== null) return;
       if (typeof saved === 'string' && saved.length > 0) {
-        loadReview(saved);
+        loadReview(saved, { selection: 'init' });
       }
     }).catch(() => {});
     return () => { active = false; };
@@ -190,7 +192,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
       const picked = await pickPath({ kind: 'document' });
       if (!picked?.path) return;
       preferredIndex.current = null;
-      await loadReview(picked.path, { bumpDoc: true });
+      await loadReview(picked.path, { bumpDoc: true, selection: 'init' });
     } catch (error) {
       if (error?.name === 'AbortError') return;
       notify('error', error?.message || '원문 문서를 고르지 못했습니다.', 'pick');
@@ -214,7 +216,8 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
     if (!sourcePath) return;
     clearNotifications('write');
     setSaveState(null);
-    loadReview(sourcePath, { bumpDoc: true });
+    preferredIndex.current = null;
+    loadReview(sourcePath, { bumpDoc: true, selection: 'preserve-or-clear' });
   }, [sourcePath, loadReview, clearNotifications]);
 
   // 현재 보기에 맞는 조항별 목록
@@ -252,23 +255,41 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
     return items;
   }, [visibleSections, showMissing, data]);
 
-  // 현재 보기에서 선택된 항목 유지, 빠졌으면 같은 자리(다음 행)로 자연스럽게 이동
+  // 선택 유지 규칙:
+  // - 다시 읽기(preserve-or-clear): 중복 없는 고유 ID로만 선택을 유지하고, 사라졌으면 선택을 비운다.
+  // - 행 처리 후(advance): 같은 자리(다음 행)로 자연스럽게 이동한다.
+  // - 초기 진입·보기 전환(init): 현재 선택이 없으면 첫 항목을 고른다.
   useEffect(() => {
+    if (!data) return;
+    const policy = selectionPolicy.current;
     if (!visibleItems.length) {
       preferredIndex.current = null;
+      selectionPolicy.current = 'idle';
+      if (selectedKey !== null) setSelectedKey(null);
+      return;
+    }
+    if (policy === 'preserve-or-clear') {
+      preferredIndex.current = null;
+      selectionPolicy.current = 'idle';
+      if (selectedKey && selectedKey.startsWith('id:') && visibleItems.some((item) => item.key === selectedKey)) {
+        return;
+      }
       if (selectedKey !== null) setSelectedKey(null);
       return;
     }
     if (selectedKey && visibleItems.some((item) => item.key === selectedKey)) {
       preferredIndex.current = null;
+      selectionPolicy.current = 'idle';
       return;
     }
-    const nextIndex = preferredIndex.current !== null
+    if (policy === 'idle') return;
+    const nextIndex = policy === 'advance' && preferredIndex.current !== null
       ? Math.min(preferredIndex.current, visibleItems.length - 1)
       : 0;
     preferredIndex.current = null;
+    selectionPolicy.current = 'idle';
     selectItem(visibleItems[nextIndex].key, { moveDoc: true });
-  }, [visibleItems, selectedKey, selectItem]);
+  }, [data, visibleItems, selectedKey, selectItem]);
 
   const selectedItem = useMemo(
     () => visibleItems.find((item) => item.key === selectedKey) ?? null,
@@ -304,7 +325,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
         expectedRevision: data.requirements.revision,
         ...input,
       });
-      await loadReview(data.source.path, { bumpDoc: false, silent: true });
+      await loadReview(data.source.path, { bumpDoc: false, silent: true, selection: 'advance' });
       setSaveState('saved');
       if (successMessage) notify('info', successMessage, 'write');
       return true;
@@ -383,7 +404,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
         requirements: data.requirements.path,
         expectedRevision: data.requirements.revision,
       });
-      await loadReview(data.source.path, { bumpDoc: false, silent: true });
+      await loadReview(data.source.path, { bumpDoc: false, silent: true, selection: 'advance' });
       setSaveState('saved');
       notify('info', `확신 높은 제안 ${result.accepted}행을 채택했습니다.`, 'write');
     } catch (error) {
@@ -559,6 +580,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
                       setExcludingKey(null);
                       setEditing(null);
                       preferredIndex.current = null;
+                      selectionPolicy.current = 'init';
                     }}
                   >
                     <span>{entry.label}</span>
@@ -622,7 +644,20 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
                           const showReasons = excludingKey === row.key;
                           const isEditing = editing?.key === row.key;
                           const proposedReason = row.parsed.kind === 'exclude-proposal' ? row.parsed.reason : null;
-                          const hasIdIssue = row.violations.some((v) => v.rule === 'id' || v.rule === 'duplicate-id');
+                          const hasInvalidId = row.violations.some((v) => v.rule === 'id');
+                          const idBlockedReason = row.duplicateId
+                            ? '문서에 같은 ID의 행이 여러 개 있어 여기서 바꿀 수 없습니다. 요구사항 문서를 편집기에서 열어 중복 ID를 먼저 바로잡으세요.'
+                            : hasInvalidId
+                              ? '유효한 ID 형식이 아니어서 여기서 바꿀 수 없습니다. 요구사항 문서를 편집기에서 열어 ID를 바로잡으세요.'
+                              : row.plainId === false
+                                ? 'ID 칸에 서식이 들어 있어 여기서는 저장할 수 없습니다. 요구사항 문서를 편집기에서 열어 ID 칸의 서식을 지우세요.'
+                                : undefined;
+                          const statusBlockedReason = idBlockedReason ?? (row.parsed.kind === 'invalid'
+                            ? '상태가 요구사항 문서 계약에 맞지 않아 여기서 바꿀 수 없습니다. 요구사항 문서를 편집기에서 열어 상태를 바로잡으세요.'
+                            : undefined);
+                          const editBlockedReason = idBlockedReason ?? (row.plainRequirement === false
+                            ? '요구사항 칸에 서식·링크·수식 등이 들어 있어 여기서 고칠 수 없습니다. 서식을 지키려면 요구사항 문서를 편집기에서 직접 고치세요.'
+                            : undefined);
                           return (
                             <div
                               key={row.key}
@@ -653,31 +688,37 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
                                   className="req-row-actions"
                                   onClick={(event) => event.stopPropagation()}
                                 >
-                                  <ui.Button
-                                    size="sm"
-                                    disabled={busy || hasIdIssue || row.parsed.kind === 'accepted'}
-                                    onClick={() => handleAcceptRow(row)}
-                                  >
-                                    채택
-                                  </ui.Button>
-                                  <ui.Button
-                                    size="sm"
-                                    disabled={busy || hasIdIssue}
-                                    onClick={() => handleStartEdit(row)}
-                                  >
-                                    고치기
-                                  </ui.Button>
-                                  <ui.Button
-                                    size="sm"
-                                    disabled={busy || hasIdIssue}
-                                    onClick={() => {
-                                      selectItem(row.key, { moveDoc: true });
-                                      setEditing(null);
-                                      setExcludingKey(showReasons ? null : row.key);
-                                    }}
-                                  >
-                                    제외
-                                  </ui.Button>
+                                  <span className="req-action-slot" title={statusBlockedReason}>
+                                    <ui.Button
+                                      size="sm"
+                                      disabled={busy || Boolean(statusBlockedReason) || row.parsed.kind === 'accepted'}
+                                      onClick={() => handleAcceptRow(row)}
+                                    >
+                                      채택
+                                    </ui.Button>
+                                  </span>
+                                  <span className="req-action-slot" title={editBlockedReason}>
+                                    <ui.Button
+                                      size="sm"
+                                      disabled={busy || Boolean(editBlockedReason)}
+                                      onClick={() => handleStartEdit(row)}
+                                    >
+                                      고치기
+                                    </ui.Button>
+                                  </span>
+                                  <span className="req-action-slot" title={statusBlockedReason}>
+                                    <ui.Button
+                                      size="sm"
+                                      disabled={busy || Boolean(statusBlockedReason)}
+                                      onClick={() => {
+                                        selectItem(row.key, { moveDoc: true });
+                                        setEditing(null);
+                                        setExcludingKey(showReasons ? null : row.key);
+                                      }}
+                                    >
+                                      제외
+                                    </ui.Button>
+                                  </span>
                                 </div>
                               </div>
 

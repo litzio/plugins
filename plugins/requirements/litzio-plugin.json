@@ -137,6 +137,7 @@
         "additionalProperties": false,
         "required": [
           "title",
+          "revision",
           "counts",
           "remaining",
           "missing",
@@ -149,6 +150,9 @@
               "string",
               "null"
             ]
+          },
+          "revision": {
+            "type": "string"
           },
           "counts": {
             "type": "object",
@@ -545,7 +549,8 @@
         "required": [
           "requirements",
           "id",
-          "action"
+          "action",
+          "expectedRevision"
         ],
         "properties": {
           "requirements": {
@@ -619,7 +624,8 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "requirements"
+          "requirements",
+          "expectedRevision"
         ],
         "properties": {
           "requirements": {

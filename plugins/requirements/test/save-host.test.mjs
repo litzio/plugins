@@ -159,8 +159,16 @@ test('SDK 통합: 검토 화면 쓰기 연산(채택·고치기·제외·묶어 
     document = updateTableCell(document, req5Cell, [{ kind: 'strong', children: [{ kind: 'text', text: '사람이 고친 | 요구사항' }] }]);
     ({ revision } = writeDocument(requirements, document, revision));
 
-    // 이전 revision으로 쓰면 덮어쓰지 않고 document_changed로 거절한다.
+    // expectedRevision을 생략하면 missing_revision으로, 이전 revision이면 document_changed로 거절한다.
     const beforeConflict = await readFile(requirements, 'utf8');
+    assert.throws(() => operations['update-requirement']({
+      requirements,
+      id: 'REQ-0005',
+      action: 'accept',
+    }), { code: 'missing_revision' });
+    assert.throws(() => operations['accept-high-confidence']({
+      requirements,
+    }), { code: 'missing_revision' });
     assert.throws(() => operations['update-requirement']({
       requirements,
       id: 'REQ-0005',
@@ -173,7 +181,17 @@ test('SDK 통합: 검토 화면 쓰기 연산(채택·고치기·제외·묶어 
     }), { code: 'document_changed' });
     assert.equal(await readFile(requirements, 'utf8'), beforeConflict);
 
-    // 최신 revision으로 사람이 고친 행(REQ-0005)을 채택해도 요구사항 칸의 서식과 |가 바이트 그대로 남는다.
+    // check-coverage가 현재 요구사항 문서의 revision을 돌려준다.
+    assert.equal(operations['check-coverage']({ source, requirements }).revision, revision);
+
+    // 서식 있는 요구사항 칸(REQ-0005)은 고치기를 거절하고, 상태만 바꾸는 채택은 서식과 |를 보존한다.
+    assert.throws(() => operations['update-requirement']({
+      requirements,
+      id: 'REQ-0005',
+      action: 'edit',
+      requirement: '평문으로 덮어쓰기',
+      expectedRevision: revision,
+    }), { code: 'rich_requirement' });
     const accepted5 = operations['update-requirement']({
       requirements,
       id: 'REQ-0005',
@@ -187,13 +205,29 @@ test('SDK 통합: 검토 화면 쓰기 연산(채택·고치기·제외·묶어 
     const untouchedAfter = lines(afterAccept5).filter((line) => !line.startsWith('| REQ-0005 |'));
     assert.deepEqual(untouchedAfter, untouchedBefore);
 
+    // ID 칸에 서식이 있는 행(REQ-0009)은 묶어 채택에서 건너뛰고 나머지 정상 행은 모두 채택된다.
+    let { revision: revBeforeBoldId, document: docBeforeBoldId } = readDocument(requirements);
+    const req9IdCell = machineNodes(getEditableDocument(docBeforeBoldId)).find((node) =>
+      node.type === 'cell' && node.path[2] === 0 && node.text === 'REQ-0009').path;
+    docBeforeBoldId = updateTableCell(docBeforeBoldId, req9IdCell, [{ kind: 'strong', children: [{ kind: 'text', text: 'REQ-0009' }] }]);
+    const { revision: revWithBoldId } = writeDocument(requirements, docBeforeBoldId, revBeforeBoldId);
+    const stateWithBoldId = operations['review-state']({ source });
+    const row9State = stateWithBoldId.sections.flatMap((s) => s.rows).find((r) => r.id === 'REQ-0009');
+    assert.equal(row9State.plainId, false);
+    assert.throws(() => operations['update-requirement']({
+      requirements,
+      id: 'REQ-0009',
+      action: 'accept',
+      expectedRevision: revWithBoldId,
+    }), { code: 'rich_id' });
+
     // 고치기(줄바꿈과 | 포함)와 제외(사유 고르기)가 해당 칸만 바꾼다.
     const edited6 = operations['update-requirement']({
       requirements,
       id: 'REQ-0006',
       action: 'edit',
       requirement: '고친 | 첫 줄\n둘째 줄',
-      expectedRevision: accepted5.revision,
+      expectedRevision: revWithBoldId,
     });
     assert.equal(edited6.requirement, '고친 | 첫 줄\n둘째 줄');
     const excluded1 = operations['update-requirement']({
@@ -208,20 +242,26 @@ test('SDK 통합: 검토 화면 쓰기 연산(채택·고치기·제외·묶어 
     assert.match(afterSingle, /^\| REQ-0006 \| 고친 \\\| 첫 줄<br>둘째 줄 \|/m);
     assert.match(afterSingle, /^\| REQ-0001 \| \| 제외\(정보성\) \|/m);
 
-    // 묶어 채택은 제안(확신 높음)만 채택하고 제외 제안과 확신 낮음은 남긴다.
+    // 묶어 채택은 서식 있는 ID(REQ-0009)·제외 제안·확신 낮음을 건드리지 않고 나머지 제안(확신 높음)을 채택한다.
     const beforeBulk = operations['review-state']({ source });
     const bulk = operations['accept-high-confidence']({
       requirements,
       expectedRevision: excluded1.revision,
     });
     assert.equal(bulk.accepted, beforeBulk.filterCounts.highConfidenceProposals);
+    assert.ok(!bulk.ids.includes('REQ-0009'));
     assert.ok(bulk.accepted > 0);
     await run(cli, 'check', requirements);
+    assert.match(await readFile(requirements, 'utf8'), /^\| \*\*REQ-0009\*\* \| .* \| 제안\(확신 높음\) \|/m);
 
-    // 나머지 미처리 행(확신 낮음 제안은 채택, 제외 제안은 제외)을 모두 처리하면 남은 후보가 0이 된다.
-    let current = operations['review-state']({ source });
-    assert.equal(current.filterCounts.highConfidenceProposals, 0);
-    let rev = bulk.revision;
+    // REQ-0009의 ID 서식을 편집기에서 지운 뒤 정상 처리하면 남은 후보가 0이 된다.
+    let { revision: revFix9, document: docFix9 } = readDocument(requirements);
+    docFix9 = updateTableCell(docFix9, req9IdCell, 'REQ-0009');
+    let rev = writeDocument(requirements, docFix9, revFix9).revision;
+
+    // 나머지 미처리 행(확신 낮음 제안·복구한 REQ-0009는 채택, 제외 제안은 제외)을 모두 처리하면 남은 후보가 0이 된다.
+    const current = operations['review-state']({ source });
+    assert.equal(current.filterCounts.highConfidenceProposals, 1);
     for (const row of current.sections.flatMap((section) => section.rows)) {
       if (row.parsed.processed) continue;
       if (row.parsed.kind === 'exclude-proposal') {
@@ -252,6 +292,12 @@ test('SDK 통합: 검토 화면 쓰기 연산(채택·고치기·제외·묶어 
       done.sections.flatMap((s) => s.rows.map((r) => r.id)),
       allInitialRows.map((r) => r.id),
     );
+
+    // 고른 원문 파일 이름이 ' 요구사항.md'로 끝나도 접미사 역추적 없이 그대로 원문으로 연다.
+    const directState = operations['review-state']({ source: requirements });
+    assert.equal(directState.source.path, requirements);
+    assert.equal(directState.requirements.path, join(folder, 'obc-customer-spec 요구사항 요구사항.md'));
+    assert.equal(directState.requirements.exists, false);
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
