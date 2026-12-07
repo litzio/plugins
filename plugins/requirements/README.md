@@ -1,6 +1,34 @@
 # 요구사항 도출
 
-정형화된 리치오 문서에서 요구사항을 도출해 요구사항 문서와 ReqIF를 만드는 플러그인이다. 계획은 [`docs/requirements-design/plan.md`](../../docs/requirements-design/plan.md)에 있다. 지금은 1단계의 검사 자료만 있고 플러그인 선언·화면·처리 코드는 없다.
+정형화된 리치오 문서에서 요구사항을 도출해 요구사항 문서와 ReqIF를 만드는 플러그인이다. 계획은 [`docs/requirements-design/plan.md`](../../docs/requirements-design/plan.md)에 있다. 지금은 계획 2단계까지다. 규칙으로 하는 두 연산(후보 찾기, 누락 점검)이 있고, 비서 스킬·검토 화면·ReqIF 내보내기는 아직 없다. 플러그인 SDK 0.35.0 이상을 포함한 리치오가 필요하다.
+
+리치오는 화면 없는 플러그인을 받지 않으므로 화면(`screen.jsx`)은 검토 화면이 아직 없다는 안내 한 줄만 보인다.
+
+## 연산
+
+두 연산 모두 문서를 읽기만 한다. 비서(`assistant: true`)와 리치오 CLI가 부를 수 있다. 플러그인은 AI를 부르지 않는다.
+
+```
+litzio operation invoke local.requirements.find-candidates --input <json 파일> --host <Host 주소> --json
+```
+
+| 연산 | 입력 | 출력 |
+| --- | --- | --- |
+| `find-candidates` | `source`: 원문 리치오 문서(`.md`)의 절대 경로 | `title`: 원문 제목, `count`: 후보 수, `candidates`: `[{clause, location, quote}]` 문서 순서 |
+| `check-coverage` | `source`: 원문, `requirements`: 요구사항 문서의 절대 경로 | `title`, `counts`: `{candidates, processed, remaining}`, `remaining`: 남은 후보 `[{clause, location, quote}]`, `unmatchedRows`: 어느 후보와도 맞지 않는 행 `[{heading, table, row, id, source, quote}]`, `violations`: 표 규칙 위반 `[{rule, message, heading, table, row, id?}]` |
+
+- **후보 찾기**는 원문의 본문 문단·목록 항목(중첩 포함)·표 칸(머리 행 포함)·표 캡션·표 주석·그림 캡션·알림 상자·미주에서 규범 표현이 든 문장을 모두 낸다. 제목 글자는 보지 않는다. 규범/정보성 판단, 복합 문장 나누기, 다시 쓰기는 하지 않는다(비서의 일). 조항, 놓인 곳(`location`), 글자, 문장 나누기는 [입력 계약](../../contracts/requirements-input.md)을 따른다.
+- **누락 점검**은 원문의 후보를 다시 찾고 요구사항 문서의 표와 맞춰 센다. 처리의 정의와 표 규칙 위반은 [요구사항 문서 계약](../../contracts/requirements-document.md)을 따른다. `table`은 문서 안 표의 차례(1부터), `row`는 머리 행을 뺀 행 차례(1부터), `heading`은 표 바로 위 제목 글자다.
+- 경로가 절대 경로의 `.md`가 아니면 `invalid_path`, 리치오 문서로 읽지 못하면 `document_unreadable` 오류다. 문서는 저장된 파일을 읽는다(편집기의 저장하지 않은 내용은 보지 않는다).
+
+규범 표현은 `candidates.mjs`의 `NORMATIVE_EXPRESSIONS` 한 곳에 있다. 합성 사양 1.2절의 표와 정답표에서 정했다.
+
+| 표현 | 예 |
+| --- | --- |
+| `shall`, `must`, `should`, `may`(영어 낱말, 대소문자 무관) | The OBC shall … |
+| `~야 한다` 꼴(`야` 뒤에 `한다`·`함`·`하며`·`하고`·`합니다`) | 해야 한다, 하여야 한다, 않아야 한다, 250 V여야 한다, 지원해야 하며 |
+| `~수 있다` | 할 수 있다 |
+| `바람직하다` | 하는 것이 바람직하다 |
 
 ## 합성 사양과 정답표
 
@@ -17,15 +45,20 @@
 | `crossReference` | 다른 조항·표·그림을 가리키는 문장 |
 | `mixedLanguage` | 한 문장에 한국어 규범 표현과 영어 shall이 함께 있음 |
 
-정보성으로 본 것은 용어 정의 표, NOTE(표 주석과 참고 상자), `예:`로 시작하는 예시, 경고 상자, 정보성 부록, 배경을 적은 미주다. 규범 표현은 `shall`, `must`, `should`, `may`와 `~야 한다`(`해야 한다`, `하여야 한다`, `않아야 한다` 등), `~수 있다`, `바람직하다`다.
+정보성으로 본 것은 용어 정의 표, NOTE(표 주석과 참고 상자), `예:`로 시작하는 예시, 경고 상자, 정보성 부록, 배경을 적은 미주다.
 
 ## 검사
 
-`npm test`는 리치오 없이 돈다. 검사 전용 읽기 도우미(`test/spec-reader.mjs`)가 합성 사양이 쓰는 문법만 읽고, 모르는 모양을 만나면 멈춘다.
+`npm test`는 리치오 없이 돈다. 처리 코드는 리치오의 공개 노드 투영(SDK `machineNodes`, CLI `inspect --format json`의 `nodes`)을 받으므로, 검사는 리치오로 만들어 고정해 둔 `inspect` 결과를 쓴다.
 
-- 정답표의 인용문이 사양의 한 문장과 글자 그대로 같고, 조항과 놓인 곳도 같다.
-- 정답표의 조항 번호가 사양의 제목에 있다.
-- 규범 표현이 든 사양의 문장이 모두 정답표에 있다.
-- 장 수, 규범 문장 수, 계획의 어려운 경우가 모두 들어 있다.
+| 고정 자료 | 만든 곳 |
+| --- | --- |
+| `obc-customer-spec.inspect.json` | `test/fixtures/obc-customer-spec.md` |
+| `requirements-by-table.inspect.json` | 1단계의 [조항마다 표 예시](../../docs/requirements-design/examples/requirements-by-table.md) |
+| `requirements-altered.inspect.json` | `test/fixtures/requirements-altered.md`: 위 예시를 일부러 고친 것(틀린 상태, 중복 ID, ID 모양, 빠진 행, 인용 오타, 확신도 표기, 열 머리가 틀린 표) |
 
-읽기 도우미가 내는 블록 153개의 글자는 리치오 `inspect --format json`의 인라인 내용에서 만든 글자와 같음을 확인했다(리치오 6a8feac).
+원본 문서를 고치면 `litzio inspect <문서> --format json > <고정 자료>`로 다시 만든다. 지금 자료는 리치오 b856437로 만들었다.
+
+- 후보 찾기: 고정한 `inspect` 결과의 블록이 지금의 합성 사양과 같고, 후보가 정답표 81문장과 문서 순서까지 같다. 링크·참조·서식·줄바꿈·중첩 목록·부록 번호·번호 없는 제목·미주 조항을 따로 확인한다.
+- 누락 점검: 표 예시와 고친 문서의 수, 남은 후보, 맞지 않는 행, 위반. 모든 후보를 처리한 문서(499행 표에 이어 둔 표 포함)와 499행을 넘는 표 하나. 같은 인용의 후보 둘. 조항 없는 출처.
+- 1단계 검사: 정답표의 인용문이 사양의 한 문장과 글자 그대로 같고 조항과 놓인 곳도 같다. 정답표의 조항 번호가 사양의 제목에 있다. 규범 표현이 든 사양의 문장이 모두 정답표에 있다. 장 수, 규범 문장 수, 계획의 어려운 경우가 모두 들어 있다. 검사 전용 읽기 도우미(`test/spec-reader.mjs`)가 합성 사양이 쓰는 문법만 읽고, 모르는 모양을 만나면 멈춘다.
