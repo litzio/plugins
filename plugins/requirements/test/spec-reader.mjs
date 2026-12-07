@@ -3,16 +3,9 @@
 
 const CLAUSE = /^(?:부록 ([A-Z])\b|([A-Z](?:\.\d+)+|\d+(?:\.\d+)*)\s)/;
 
-export const NORMATIVE_EXPRESSION =
-  /\b(?:shall|must|should|may)\b|야\s*(?:한다|함|하며|하고|합니다)|\s수\s*있다|바람직하다/i;
-
 export function headingClause(text) {
   const match = CLAUSE.exec(text);
   return match ? (match[1] ?? match[2]) : null;
-}
-
-export function splitSentences(text) {
-  return text.split(/(?<=[.!?])\s+/).filter((sentence) => sentence.length > 0);
 }
 
 // 블록마다 { kind, clause, text } 를 문서 순서로 낸다. text는 리치오가 보여 주는 글자다:

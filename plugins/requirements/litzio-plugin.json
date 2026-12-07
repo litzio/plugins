@@ -1,0 +1,284 @@
+{
+  "id": "local.requirements",
+  "name": "요구사항 도출",
+  "version": "0.1.0",
+  "repository": "https://github.com/litzio/plugins",
+  "description": "리치오 문서에서 규범 문장 후보를 찾고, 요구사항 문서가 모든 후보를 처리했는지 셉니다. 플러그인 SDK 0.35.0 이상이 필요합니다.",
+  "icon": "FileText",
+  "entry": "host.mjs",
+  "screen": "screen.jsx",
+  "operations": [
+    {
+      "id": "find-candidates",
+      "version": 1,
+      "effect": "read",
+      "scope": "host",
+      "assistant": true,
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "count",
+          "candidates"
+        ],
+        "properties": {
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "clause",
+                "location",
+                "quote"
+              ],
+              "properties": {
+                "clause": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "location": {
+                  "enum": [
+                    "paragraph",
+                    "list-item",
+                    "table-cell",
+                    "table-caption",
+                    "table-note",
+                    "figure-caption",
+                    "admonition",
+                    "endnote"
+                  ]
+                },
+                "quote": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "check-coverage",
+      "version": 1,
+      "effect": "read",
+      "scope": "host",
+      "assistant": true,
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "requirements"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "requirements": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "counts",
+          "remaining",
+          "unmatchedRows",
+          "violations"
+        ],
+        "properties": {
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "counts": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "candidates",
+              "processed",
+              "remaining"
+            ],
+            "properties": {
+              "candidates": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "processed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "remaining": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "remaining": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "clause",
+                "location",
+                "quote"
+              ],
+              "properties": {
+                "clause": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "location": {
+                  "enum": [
+                    "paragraph",
+                    "list-item",
+                    "table-cell",
+                    "table-caption",
+                    "table-note",
+                    "figure-caption",
+                    "admonition",
+                    "endnote"
+                  ]
+                },
+                "quote": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "unmatchedRows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "heading",
+                "table",
+                "row",
+                "id",
+                "source",
+                "quote"
+              ],
+              "properties": {
+                "heading": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "table": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "row": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1
+                },
+                "id": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "quote": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "violations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "rule",
+                "message",
+                "heading",
+                "table",
+                "row"
+              ],
+              "properties": {
+                "rule": {
+                  "enum": [
+                    "header",
+                    "rows",
+                    "id",
+                    "duplicate-id",
+                    "status"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                },
+                "heading": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "table": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "row": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1
+                },
+                "id": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

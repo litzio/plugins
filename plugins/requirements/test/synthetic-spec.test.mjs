@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { NORMATIVE_EXPRESSION, readSpec, splitSentences } from './spec-reader.mjs';
+import { NORMATIVE_EXPRESSION, splitSentences } from '../candidates.mjs';
+import { readSpec } from './spec-reader.mjs';
 
 const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const spec = readSpec(fixture('obc-customer-spec.md'));
