@@ -1,9 +1,9 @@
 {
   "id": "local.requirements",
   "name": "요구사항 도출",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "repository": "https://github.com/litzio/plugins",
-  "description": "리치오 문서에서 규범 문장 후보를 찾고, 요구사항 문서가 모든 후보를 처리했는지 셉니다. 플러그인 SDK 0.35.0 이상이 필요합니다.",
+  "description": "리치오 문서에서 규범 문장 후보를 찾고, 비서의 요구사항 제안을 요구사항 문서에 저장하며, 모든 후보를 처리했는지 셉니다. 플러그인 SDK 0.35.0 이상이 필요합니다.",
   "icon": "FileText",
   "entry": "host.mjs",
   "screen": "screen.jsx",
@@ -118,6 +118,7 @@
           "title",
           "counts",
           "remaining",
+          "missing",
           "unmatchedRows",
           "violations"
         ],
@@ -134,7 +135,8 @@
             "required": [
               "candidates",
               "processed",
-              "remaining"
+              "remaining",
+              "missing"
             ],
             "properties": {
               "candidates": {
@@ -148,10 +150,49 @@
               "remaining": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "missing": {
+                "type": "integer",
+                "minimum": 0
               }
             }
           },
           "remaining": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "clause",
+                "location",
+                "quote"
+              ],
+              "properties": {
+                "clause": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "location": {
+                  "enum": [
+                    "paragraph",
+                    "list-item",
+                    "table-cell",
+                    "table-caption",
+                    "table-note",
+                    "figure-caption",
+                    "admonition",
+                    "endnote"
+                  ]
+                },
+                "quote": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "missing": {
             "type": "array",
             "items": {
               "type": "object",
@@ -279,6 +320,142 @@
           }
         }
       }
+    },
+    {
+      "id": "save-proposals",
+      "version": 1,
+      "effect": "write",
+      "scope": "host",
+      "assistant": true,
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "requirements",
+          "proposals"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "requirements": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "proposals": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2000,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "clause",
+                "quote",
+                "confidence"
+              ],
+              "properties": {
+                "clause": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 64
+                },
+                "quote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 10000
+                },
+                "requirement": {
+                  "type": "string",
+                  "maxLength": 10000
+                },
+                "confidence": {
+                  "enum": [
+                    "high",
+                    "low"
+                  ]
+                },
+                "exclude": {
+                  "enum": [
+                    "informative",
+                    "duplicate",
+                    "out-of-scope",
+                    "other"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "created",
+          "added",
+          "skipped",
+          "rejected",
+          "lastId"
+        ],
+        "properties": {
+          "created": {
+            "type": "boolean"
+          },
+          "added": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rejected": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "clause",
+                "quote",
+                "reason"
+              ],
+              "properties": {
+                "clause": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "quote": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "lastId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "skills": [
+    {
+      "id": "propose-requirements",
+      "directory": "skills/propose-requirements"
     }
   ]
 }
