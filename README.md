@@ -10,6 +10,8 @@
 
 [회의록](plugins/meeting-notes/README.md)은 Windows x64에서 녹음을 전사해 원본 옆에 시각별 회의록을 만든다.
 
+[요구사항 도출](plugins/requirements/README.md)은 정형화된 리치오 문서에서 요구사항 후보를 찾고, 비서의 제안을 원문과 나란히 검토해 요구사항 문서로 만든다.
+
 작업 규칙은 [AGENTS.md](AGENTS.md)에 있다.
 
 ## 공식 배포처
