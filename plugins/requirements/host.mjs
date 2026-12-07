@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { PluginOperationError, PluginPublicError, bodyEndIndex, getEditableDocument, insertHeading, insertParagraph,
-  insertTable, machineNodes, removeBlock, serialize } from "@litzio/plugin-sdk";
+  insertTable, machineNodes, removeBlock, serialize, updateTableCell } from "@litzio/plugin-sdk";
 import { FileChangedError, readDocument, writeDocument } from "@litzio/plugin-sdk/node";
 import { findCandidates } from "./candidates.mjs";
 import { checkCoverage } from "./coverage.mjs";
 import { authoringFor, clauseHeadings, editsFor, idRecordBlock, keepsLines, planProposals } from "./proposals.mjs";
+import { buildReviewState, keepsOtherLines, planBulkAccept, planRowUpdate, resolveReviewPaths } from "./review.mjs";
 
 function checkPath(path, role) {
   if (typeof path !== "string" || !isAbsolute(path) || !/\.md$/i.test(path)) {
@@ -28,8 +29,9 @@ function load(path, role) {
 }
 
 function read(path, role) {
-  const editable = getEditableDocument(load(path, role).document);
-  return { title: editable.title ?? null, nodes: machineNodes(editable) };
+  const snapshot = load(path, role);
+  const editable = getEditableDocument(snapshot.document);
+  return { revision: snapshot.revision, title: editable.title ?? null, nodes: machineNodes(editable) };
 }
 
 const insert = {
@@ -77,10 +79,57 @@ function append(path, snapshot, nodes, plan) {
   }
 }
 
+// 요구사항 문서의 지정 칸만 공식 SDK로 고친다. 대상 행 밖의 원래 줄이 하나라도 바뀌면 쓰지 않는다.
+function commitCellUpdates(path, snapshot, updates, changedIds) {
+  let document = snapshot.document;
+  for (const { path: cellPath, content } of updates) {
+    document = updateTableCell(document, cellPath, content);
+  }
+  if (!keepsOtherLines(serialize(snapshot.document), serialize(document), changedIds)) {
+    throw new PluginPublicError("unsafe_write",
+      `요구사항 문서의 다른 줄을 그대로 두고 고칠 수 없어 저장하지 않았습니다: ${basename(path)}.`);
+  }
+  try {
+    return writeDocument(path, document, snapshot.revision).revision;
+  } catch (error) {
+    if (error instanceof FileChangedError) {
+      throw new PluginPublicError("document_changed",
+        `요구사항 문서가 밖에서 바뀌어 저장하지 않았습니다: ${basename(path)}. 다시 읽은 뒤 진행하세요.`);
+    }
+    throw error;
+  }
+}
+
+function loadCheckedRevision(path, expectedRevision) {
+  const snapshot = load(path, "요구사항 문서");
+  if (expectedRevision && snapshot.revision !== expectedRevision) {
+    throw new PluginPublicError("document_changed",
+      `요구사항 문서가 밖에서 바뀌어 저장하지 않았습니다: ${basename(path)}. 다시 읽은 뒤 진행하세요.`);
+  }
+  return snapshot;
+}
+
 export function activate(context = {}) {
   return {
     status: () => ({ available: true, message: "준비됨" }),
     operations: {
+      "review-state": ({ source }) => {
+        checkPath(source, "원문");
+        const { sourcePath, requirementsPath } = resolveReviewPaths(source, existsSync);
+        const original = read(sourcePath, "원문");
+        const requirementsExists = existsSync(requirementsPath);
+        const requirementsDoc = requirementsExists ? read(requirementsPath, "요구사항 문서") : null;
+        return buildReviewState({
+          sourcePath,
+          sourceRevision: original.revision,
+          sourceTitle: original.title,
+          sourceNodes: original.nodes,
+          requirementsPath,
+          requirementsRevision: requirementsDoc?.revision ?? null,
+          requirementsExists,
+          requirementsNodes: requirementsDoc?.nodes ?? null,
+        });
+      },
       "find-candidates": ({ source }) => {
         const { title, nodes } = read(source, "원문");
         const candidates = findCandidates(nodes);
@@ -90,6 +139,26 @@ export function activate(context = {}) {
         const original = read(source, "원문");
         const document = read(requirements, "요구사항 문서");
         return { title: original.title, ...checkCoverage(findCandidates(original.nodes), document.nodes) };
+      },
+      "update-requirement": ({ requirements, id, action, reason, requirement, expectedRevision }) => {
+        const snapshot = loadCheckedRevision(requirements, expectedRevision);
+        const nodes = machineNodes(getEditableDocument(snapshot.document));
+        const plan = planRowUpdate({ nodes, id, action, reason, requirement });
+        if (plan.error) throw new PluginPublicError(plan.error.code, plan.error.message);
+        const revision = plan.updates.length
+          ? commitCellUpdates(requirements, snapshot, plan.updates, plan.changedIds)
+          : snapshot.revision;
+        return { id: plan.id, status: plan.status, requirement: plan.requirement, revision };
+      },
+      "accept-high-confidence": ({ requirements, expectedRevision }) => {
+        const snapshot = loadCheckedRevision(requirements, expectedRevision);
+        const nodes = machineNodes(getEditableDocument(snapshot.document));
+        const plan = planBulkAccept({ nodes });
+        if (plan.error) throw new PluginPublicError(plan.error.code, plan.error.message);
+        const revision = plan.updates.length
+          ? commitCellUpdates(requirements, snapshot, plan.updates, plan.changedIds)
+          : snapshot.revision;
+        return { accepted: plan.accepted, ids: plan.ids, revision };
       },
       "save-proposals": async ({ source, requirements, proposals }) => {
         const original = read(source, "원문");

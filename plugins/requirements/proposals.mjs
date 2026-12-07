@@ -33,7 +33,12 @@ export function clauseHeadings(nodes) {
   return headings;
 }
 
-function idRecord(nodes) {
+export const INVALID_ID_RECORD = Object.freeze({
+  code: 'invalid_id_record',
+  message: '요구사항 문서의 ID 기록이 없거나 형식이 다릅니다. 첫 제목 앞에 마지막으로 붙인 ID를 정확한 `마지막으로 붙인 ID: REQ-0042` 형식의 문단 하나로 복구하세요. 메모가 있으면 별도 문단으로 옮기세요.',
+});
+
+export function idRecord(nodes) {
   const text = topText(nodes);
   const firstHeading = nodes.find((node) => node.type === 'heading' && node.path.length === 1)?.path[0] ?? Infinity;
   const records = nodes.filter((node) => node.type === 'paragraph' && node.path.length === 1
@@ -60,10 +65,7 @@ function largestId(nodes, recorded) {
 // 저장할 행을 정한다. nodes는 요구사항 문서의 노드 투영이며 문서가 없으면 null이다.
 export function planProposals({ sourceName, candidates, headings, proposals, nodes }) {
   const recorded = nodes && idRecord(nodes);
-  if (nodes && !recorded) return { error: {
-    code: 'invalid_id_record',
-    message: '요구사항 문서의 ID 기록이 없거나 형식이 다릅니다. 첫 제목 앞에 마지막으로 붙인 ID를 정확한 `마지막으로 붙인 ID: REQ-0042` 형식의 문단 하나로 복구하세요. 메모가 있으면 별도 문단으로 옮기세요.',
-  } };
+  if (nodes && !recorded) return { error: INVALID_ID_RECORD };
   const { rowsByKey, candidatesByKey, missing, unmatchedRows } = matchRequirements(candidates, nodes ? readRequirements(nodes).rows : []);
   const order = new Map([...candidatesByKey.keys()].map((at, index) => [at, index]));
   const unmatchedClauses = new Set(unmatchedRows.map((row) => row.clause));

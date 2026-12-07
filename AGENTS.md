@@ -34,7 +34,7 @@
 - `plugins/jira-dashboard/` — Jira Data Center 이슈의 기한과 추이를 보는 플러그인.
 - plugins/meeting-notes/ — 녹음을 전사해 시각별 회의록을 만드는 플러그인.
 - plugins/engineering-lifecycle/ — 요구사항, 설계, 검증 증거와 평가 준비를 탐색하는 플러그인.
-- `plugins/requirements/` — 리치오 문서에서 요구사항을 도출하는 플러그인. 지금은 후보 찾기·제안 저장·누락 점검 연산과 비서용 제안 스킬까지 있다. 요구사항 문서의 모양은 `contracts/requirements-document.md`다.
+- `plugins/requirements/` — 리치오 문서에서 요구사항을 도출하고 검토하는 플러그인. 후보 찾기·제안 저장·누락 점검·검토 쓰기 연산, 비서용 제안 스킬, 원문 대조 검토 화면까지 있다. 요구사항 문서의 모양은 `contracts/requirements-document.md`다.
 - `contracts/` — 플러그인 사이에서 주고받는 파일의 모양.
 - `plugins/document-import/pdf/cases.md` — PDF 변환이 틀리는 모양을 유형별로 모은 사례집. 소유자가 써 보다 찾은 것과 작업자가 검증하다 찾은 것을 그 PR에서 더한다. 틀린 곳 하나하나가 아니라 유형을 적고, 고쳐진 뒤에도 줄을 지우지 않는다. 사례를 고치는 PR의 단위 검사는 이름에 사례 번호를 넣는다.
 
