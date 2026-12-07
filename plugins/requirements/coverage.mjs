@@ -2,8 +2,12 @@ import { isClause, referenceTexts, visibleText } from './text.mjs';
 
 // 요구사항 문서의 규칙. contracts/requirements-document.md를 따른다.
 export const COLUMNS = Object.freeze(['ID', '요구사항', '상태', '출처', '인용']);
-export const PROPOSED = Object.freeze(['제안', '제안(확신 높음)', '제안(확신 낮음)']);
-export const FINISHED = Object.freeze(['채택', '제외(정보성)', '제외(중복)', '제외(범위 밖)', '제외(기타)']);
+export const CONFIDENCES = Object.freeze(['확신 높음', '확신 낮음']);
+export const REASONS = Object.freeze(['정보성', '중복', '범위 밖', '기타']);
+// 비서가 요구사항이 아니라고 본 것은 사람이 정하기 전까지 제안이다: "제외 제안(사유)" 또는 "제외 제안(사유, 확신 …)".
+export const PROPOSED = Object.freeze(['제안', ...CONFIDENCES.map((sure) => `제안(${sure})`),
+  ...REASONS.flatMap((reason) => [`제외 제안(${reason})`, ...CONFIDENCES.map((sure) => `제외 제안(${reason}, ${sure})`)])]);
+export const FINISHED = Object.freeze(['채택', ...REASONS.map((reason) => `제외(${reason})`)]);
 export const MAX_ROWS = 499;
 const ID = /^REQ-\d{4,}$/;
 
@@ -61,29 +65,40 @@ export function readRequirements(nodes) {
   return { rows, violations };
 }
 
-const key = (clause, quote) => JSON.stringify([clause, quote]);
+export const key = (clause, quote) => JSON.stringify([clause, quote]);
 
-// 후보마다 처리됐는지 센다. 출처의 조항 번호와 인용이 후보와 같은 행이 그 후보의 행이다.
+// 누락 점검과 제안 저장은 같은 조항 번호와 인용으로 후보와 행을 맞춘다.
+export function matchRequirements(candidates, rows) {
+  const rowsByKey = Map.groupBy(rows, (row) => key(row.clause, row.quote));
+  const candidatesByKey = Map.groupBy(candidates, (candidate) => key(candidate.clause, candidate.quote));
+  // 행이 아예 없는 후보. 같은 인용의 후보가 n개인데 행이 m개(m < n)면 뒤의 n - m개다.
+  const seen = new Map();
+  const missing = candidates.filter((candidate) => {
+    const at = key(candidate.clause, candidate.quote);
+    seen.set(at, (seen.get(at) ?? 0) + 1);
+    return seen.get(at) > (rowsByKey.get(at)?.length ?? 0);
+  });
+  const unmatchedRows = rows.filter((row) => !candidatesByKey.has(key(row.clause, row.quote)));
+  return { rowsByKey, candidatesByKey, missing, unmatchedRows };
+}
+
+export const unmatchedRow = ({ heading, table, row, id, source, quote }) => ({ heading, table, row, id, source, quote });
+
 // 같은 조항에 같은 인용의 후보가 n개면 그 행이 n개 이상이고 모두 채택 또는 제외일 때 n개가 처리된 것이다.
 export function checkCoverage(candidates, requirementNodes) {
   const { rows, violations } = readRequirements(requirementNodes);
-  const rowsByKey = Map.groupBy(rows, (row) => key(row.clause, row.quote));
-  const countByKey = new Map();
-  for (const candidate of candidates) {
-    const at = key(candidate.clause, candidate.quote);
-    countByKey.set(at, (countByKey.get(at) ?? 0) + 1);
-  }
+  const { rowsByKey, candidatesByKey, missing, unmatchedRows } = matchRequirements(candidates, rows);
   const done = (at) => {
     const matched = rowsByKey.get(at) ?? [];
-    return matched.length >= countByKey.get(at) && matched.every((row) => FINISHED.includes(row.status));
+    return matched.length >= candidatesByKey.get(at).length && matched.every((row) => FINISHED.includes(row.status));
   };
   const remaining = candidates.filter((candidate) => !done(key(candidate.clause, candidate.quote)));
-  const unmatchedRows = rows.filter((row) => !countByKey.has(key(row.clause, row.quote)))
-    .map(({ heading, table, row, id, source, quote }) => ({ heading, table, row, id, source, quote }));
   return {
-    counts: { candidates: candidates.length, processed: candidates.length - remaining.length, remaining: remaining.length },
+    counts: { candidates: candidates.length, processed: candidates.length - remaining.length, remaining: remaining.length,
+      missing: missing.length },
     remaining,
-    unmatchedRows,
+    missing,
+    unmatchedRows: unmatchedRows.map(unmatchedRow),
     violations,
   };
 }

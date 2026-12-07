@@ -1,12 +1,12 @@
 # 요구사항 도출
 
-정형화된 리치오 문서에서 요구사항을 도출해 요구사항 문서와 ReqIF를 만드는 플러그인이다. 계획은 [`docs/requirements-design/plan.md`](../../docs/requirements-design/plan.md)에 있다. 지금은 계획 2단계까지다. 규칙으로 하는 두 연산(후보 찾기, 누락 점검)이 있고, 비서 스킬·검토 화면·ReqIF 내보내기는 아직 없다. 플러그인 SDK 0.35.0 이상을 포함한 리치오가 필요하다.
+정형화된 리치오 문서에서 요구사항을 도출해 요구사항 문서와 ReqIF를 만드는 플러그인이다. 계획은 [`docs/requirements-design/plan.md`](../../docs/requirements-design/plan.md)에 있다. 지금은 계획 3단계까지다. 규칙으로 하는 세 연산(후보 찾기, 제안 저장, 누락 점검)과 비서용 스킬(요구사항 제안)이 있고, 검토 화면·ReqIF 내보내기는 아직 없다. 플러그인 SDK 0.35.0 이상을 포함한 리치오가 필요하다.
 
 리치오는 화면 없는 플러그인을 받지 않으므로 화면(`screen.jsx`)은 검토 화면이 아직 없다는 안내 한 줄만 보인다.
 
 ## 연산
 
-두 연산 모두 문서를 읽기만 한다. 비서(`assistant: true`)와 리치오 CLI가 부를 수 있다. 플러그인은 AI를 부르지 않는다.
+후보 찾기와 누락 점검은 문서를 읽기만 한다. 비서는 전용 읽기 도구나 CLI로 부른다. 제안 저장은 요구사항 문서를 쓰므로 비서도 CLI로만 부른다. 플러그인은 AI를 부르지 않는다. 요구사항인지, 몇 개로 나눌지, 어떻게 쓸지, 확신도는 비서가 판단한다.
 
 ```
 litzio operation invoke local.requirements.find-candidates --input <json 파일> --host <Host 주소> --json
@@ -15,11 +15,24 @@ litzio operation invoke local.requirements.find-candidates --input <json 파일>
 | 연산 | 입력 | 출력 |
 | --- | --- | --- |
 | `find-candidates` | `source`: 원문 리치오 문서(`.md`)의 절대 경로 | `title`: 원문 제목, `count`: 후보 수, `candidates`: `[{clause, location, quote}]` 문서 순서 |
-| `check-coverage` | `source`: 원문, `requirements`: 요구사항 문서의 절대 경로 | `title`, `counts`: `{candidates, processed, remaining}`, `remaining`: 남은 후보 `[{clause, location, quote}]`, `unmatchedRows`: 어느 후보와도 맞지 않는 행 `[{heading, table, row, id, source, quote}]`, `violations`: 표 규칙 위반 `[{rule, message, heading, table, row, id?}]` |
+| `save-proposals`(쓰기) | `source`: 원문, `requirements`: 요구사항 문서의 절대 경로(없으면 만든다), `proposals`: `[{clause, quote, requirement?, confidence, exclude?}]` | `created`: 문서를 새로 만들었는지, `added`: 더한 행 수, `skipped`: 필요한 행 수를 충족해 건너뛴 제안 수, `rejected`: 저장하지 않은 제안 `[{clause, quote, reason}]`, `lastId`: 이번에 붙인 마지막 ID(없으면 `null`), `blocked`: 누락 보충을 보류한 조항의 `missing`과 `unmatchedRows`(해당할 때만) |
+| `check-coverage` | `source`: 원문, `requirements`: 요구사항 문서의 절대 경로 | `title`, `counts`: `{candidates, processed, remaining, missing}`, `remaining`: 남은 후보 `[{clause, location, quote}]`, `missing`: 그중 행이 하나도 없는 후보, `unmatchedRows`: 어느 후보와도 맞지 않는 행 `[{heading, table, row, id, source, quote}]`, `violations`: 표 규칙 위반 `[{rule, message, heading, table, row, id?}]` |
 
 - **후보 찾기**는 원문의 본문 문단·목록 항목(중첩 포함)·표 칸(머리 행 포함)·표 캡션·표 주석·그림 캡션·알림 상자·미주에서 규범 표현이 든 문장을 모두 낸다. 제목 글자는 보지 않는다. 규범/정보성 판단, 복합 문장 나누기, 다시 쓰기는 하지 않는다(비서의 일). 조항, 놓인 곳(`location`), 글자, 문장 나누기는 [입력 계약](../../contracts/requirements-input.md)을 따른다.
 - **누락 점검**은 원문의 후보를 다시 찾고 요구사항 문서의 표와 맞춰 센다. 처리의 정의와 표 규칙 위반은 [요구사항 문서 계약](../../contracts/requirements-document.md)을 따른다. `table`은 문서 안 표의 차례(1부터), `row`는 머리 행을 뺀 행 차례(1부터), `heading`은 표 바로 위 제목 글자다.
-- 경로가 절대 경로의 `.md`가 아니면 `invalid_path`, 리치오 문서로 읽지 못하면 `document_unreadable` 오류다. 문서는 저장된 파일을 읽는다(편집기의 저장하지 않은 내용은 보지 않는다).
+- **제안 저장**은 제안 하나를 요구사항 문서의 한 행으로 더한다. 규칙은 [요구사항 문서 계약](../../contracts/requirements-document.md#제안-저장)을 따른다.
+  - `clause`·`quote`는 `find-candidates`가 낸 후보의 것을 글자 그대로 쓴다. 한 후보를 여러 요구사항으로 나누면 같은 `clause`·`quote`로 제안을 여러 개 낸다.
+  - `confidence`: `high`, `low`. 상태 칸에 `제안(확신 높음)`, `제안(확신 낮음)`으로 쓴다.
+  - `exclude`: 요구사항이 아니라는 판단의 사유. `informative`, `duplicate`, `out-of-scope`, `other`이며 상태 칸에 `제외 제안(정보성, 확신 높음)`처럼 쓴다. 사람이 `제외(정보성)`으로 바꾸기 전에는 처리로 세지 않는다. `exclude`가 없으면 `requirement`가 있어야 한다.
+  - 새 행에만 ID를 붙인다. 본문의 ID 기록과 표의 ID 중 큰 번호 다음부터 매기고 기록을 갱신한다. 기존 문서의 기록이 없거나 형식이 다르면 `invalid_id_record`로 기록 복구를 요청한다.
+  - 같은 조항·인용의 후보 수에 비해 행이 모자라면 보충한다. 해당 조항에 원문 후보와 맞지 않는 기존 행이 있으면 누락 후보와 맞지 않는 행을 함께 반환한다. 원문 후보에 없는 제안은 거절한다.
+  - 새 문서는 공식 CLI의 `create`(플러그인 처리 코드가 받는 `context.cli`)로 한 번에 만든다. 있는 문서는 공개 SDK의 `readDocument` → 표 연산 → `writeDocument`(revision 확인)로 고친다. SDK에 표의 행 넣기가 없어서 행을 더할 표는 기존 칸 내용 그대로에 새 행을 붙인 표로 바꿔 넣는다. 쓰기 전에 원래 Markdown 줄이 모두 바이트 그대로 남는지 확인하고, 아니면 `unsafe_write`로 쓰지 않는다.
+  - 그 밖의 오류: 요구사항 문서가 원문과 같은 파일이면 `invalid_path`, 읽은 뒤 문서가 바뀌었으면 `document_changed`, 새 문서를 만들지 못하면 `write_failed`.
+- 경로가 절대 경로의 `.md`가 아니면 `invalid_path`, 리치오 문서로 읽지 못하면 `document_unreadable` 오류다. 문서는 저장된 파일을 읽고 쓴다(편집기의 저장하지 않은 내용은 보지 않는다). 요구사항 문서를 편집기에서 고치는 중이면 저장한 뒤 제안을 저장한다.
+
+## 비서 스킬
+
+`skills/propose-requirements/SKILL.md`(요구사항 제안). 사용자가 원문 문서의 요구사항 도출을 부탁하면 비서가 후보 찾기 → 후보마다 판단 → 제안 저장 → 누락 점검(`missing` 0 확인) 순서로 일한다. 판단 기준은 원문에 규범 표현의 뜻을 정한 절이 있으면 그것을, 없으면 합성 사양 1.2절의 표와 같은 기본 표를 쓴다. 원문 인용은 바꾸지 않고, 큰 문서는 조항 몇 개씩 나눠 저장하게 한다.
 
 규범 표현은 `candidates.mjs`의 `NORMATIVE_EXPRESSIONS` 한 곳에 있다. 합성 사양 1.2절의 표와 정답표에서 정했다.
 
@@ -57,8 +70,11 @@ litzio operation invoke local.requirements.find-candidates --input <json 파일>
 | `requirements-by-table.inspect.json` | 1단계의 [조항마다 표 예시](../../docs/requirements-design/examples/requirements-by-table.md) |
 | `requirements-altered.inspect.json` | `test/fixtures/requirements-altered.md`: 위 예시를 일부러 고친 것(틀린 상태, 중복 ID, ID 모양, 빠진 행, 인용 오타, 확신도 표기, 열 머리가 틀린 표) |
 
+SDK 통합 검사(`test/save-host.test.mjs`)는 `REQUIREMENTS_TEST_CLI_ARGS`가 있을 때만 돈다. CI의 SDK 통합 검사가 리치오 master를 받아 공개 SDK와 공식 CLI로 실제 파일을 만들고 고친다. 사람이 공식 쓰기 경로로 고친 행 셋(서식·`|`·줄바꿈)과 지운 행 둘이 있는 문서에 다시 저장해도 원래 줄이 바이트 그대로 순서대로 남고, ID가 겹치거나 다시 쓰이지 않으며, `litzio check`를 통과하는지 본다. 공식 작성과 행 더하기가 499행에서 표를 이어 두는지도 본다.
+
 원본 문서를 고치면 `litzio inspect <문서> --format json > <고정 자료>`로 다시 만든다. 지금 자료는 리치오 b856437로 만들었다.
 
 - 후보 찾기: 고정한 `inspect` 결과의 블록이 지금의 합성 사양과 같고, 후보가 정답표 81문장과 문서 순서까지 같다. 링크·참조·서식·줄바꿈·중첩 목록·부록 번호·번호 없는 제목·미주 조항을 따로 확인한다.
 - 누락 점검: 표 예시와 고친 문서의 수, 남은 후보, 맞지 않는 행, 위반. 모든 후보를 처리한 문서(499행 표에 이어 둔 표 포함)와 499행을 넘는 표 하나. 같은 인용의 후보 둘. 조항 없는 출처.
+- 제안 저장(`test/proposals.test.mjs`): 정답표로 정해 둔 제안 목록(규범 문장은 요구사항, 나눌 수 있으면 둘, 정보성은 제외 제안)을 새 문서로 저장하면 원문 순서의 조항 표, 연속 ID, 허용 상태, 누락 점검 81 / 0 / 81 / missing 0. 제외 제안을 사람이 제외로 바꾸면 처리로 센다. 사람이 일부 행을 채택·고치고(서식과 `|` 포함) 가장 큰 ID의 행을 지운 문서에 다시 저장하면 그 행들은 그대로이고 지운 행의 후보만 새 ID(지운 번호 다음)로 들어온다. 후보와 맞지 않는 제안(빈칸 하나가 바뀐 인용, 없는 조항)과 빈 요구사항 제안 거절. 499행 이어 두기, 새 조항의 자리, 쓰기 전 줄 보존 확인.
 - 1단계 검사: 정답표의 인용문이 사양의 한 문장과 글자 그대로 같고 조항과 놓인 곳도 같다. 정답표의 조항 번호가 사양의 제목에 있다. 규범 표현이 든 사양의 문장이 모두 정답표에 있다. 장 수, 규범 문장 수, 계획의 어려운 경우가 모두 들어 있다. 검사 전용 읽기 도우미(`test/spec-reader.mjs`)가 합성 사양이 쓰는 문법만 읽고, 모르는 모양을 만나면 멈춘다.
