@@ -61,6 +61,7 @@
 | 화면의 공개 `invoke`가 실행 중인 작업에 취소 신호를 전달하지 않는다. | jira-dashboard, 화면 전환과 담당자 자동완성. | 화면에서 이전 응답을 버리고 별도 작업으로 Host의 요청을 취소한다. | 기록 |
 | 신분증의 `screen`이 필수라 공개 연산만 내는 플러그인을 선언할 수 없다. | requirements, 2단계의 후보 찾기·누락 점검 연산(화면은 4단계). SDK 신분증 검증이 `screen`을 요구한다. | 검토 화면이 아직 없다는 안내 한 줄만 보이는 화면을 둔다. | 기록 |
 | 공개 SDK에 표의 행 넣기가 없다. 공식 CLI에는 `insert-table-row`가 있다. | requirements, 요구사항 문서의 조항 표에 제안 행을 더할 때. SDK 0.35.0 루트의 표 연산은 `insertTable`·`updateTableCell`·`removeBlock`뿐이다. | 표를 빼고 기존 칸 내용(노드 투영의 `content`) 그대로에 새 행을 붙인 표로 다시 넣는다. 쓰기 전에 원래 Markdown 줄이 모두 그대로 남는지 확인하고, 아니면(캡션·열 정렬·주석) 쓰지 않는다. | 기록 |
+| `pickPath({kind:"newFile"})`가 `.md` 확장자를 거절한다(`.md`는 `saveDocument` 사용 안내). | requirements, 샘플 리치오 문서(`.md`)를 사용자가 고른 폴더와 이름으로 저장하려 할 때. 격리 Host(b856437)에서 `For .md use saveDocument.` 오류와 화면 계약(#2098)을 확인함. | `pickPath({kind:"folder"})`로 폴더만 고르고 처리 코드가 고정 이름(`OBC 고객 사양 샘플.md`, 중복 시 `(2)`·`(3)`…)으로 배타 저장한다. | 기록 |
 
 ## 저장과 설치 (리치오 본체: Host와 공용 작업)
 

@@ -188,6 +188,14 @@ export default `
   padding: var(--space-6, 24px);
 }
 
+.req-empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+}
+
 .req-group {
   border-bottom: 1px solid var(--id-color-border-subtle);
 }

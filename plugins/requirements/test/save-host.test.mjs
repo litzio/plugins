@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 const args = process.env.REQUIREMENTS_TEST_CLI_ARGS;
 const exec = promisify(execFile);
 const fixture = (name) => new URL(`./fixtures/${name}`, import.meta.url);
+const sample = (name) => new URL(`../samples/${name}`, import.meta.url);
 const answers = JSON.parse(await readFile(fixture('obc-customer-spec.answers.json'), 'utf8')).sentences;
 const proposals = answers.flatMap(({ clause, quote, normative, splittable }, at) => !normative
   ? [{ clause, quote, confidence: 'high', exclude: 'informative' }]
@@ -18,7 +19,7 @@ const proposals = answers.flatMap(({ clause, quote, normative, splittable }, at)
 async function setup() {
   const folder = await mkdtemp(join(tmpdir(), 'requirements-save-'));
   const source = join(folder, 'obc-customer-spec.md');
-  await copyFile(fixture('obc-customer-spec.md'), source);
+  await copyFile(sample('obc-customer-spec.md'), source);
   const cli = { bin: process.execPath, args: JSON.parse(args) };
   const { activate } = await import('../host.mjs');
   const { operations } = activate({ cli });
@@ -298,6 +299,50 @@ test('SDK 통합: 검토 화면 쓰기 연산(채택·고치기·제외·묶어 
     assert.equal(directState.source.path, requirements);
     assert.equal(directState.requirements.path, join(folder, 'obc-customer-spec 요구사항 요구사항.md'));
     assert.equal(directState.requirements.exists, false);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test('SDK 통합: save-sample은 리치오 정규 샘플 문서를 배타 저장하고, 이미 있으면 기존 파일을 보존하며 다음 번호로 만들고 check·format을 통과한다', { skip: !args, timeout: 120000 }, async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'requirements-sample-host-'));
+  try {
+    const cli = { bin: process.execPath, args: JSON.parse(args) };
+    const { activate } = await import('../host.mjs');
+    const { operations } = activate({ cli });
+
+    const first = await operations['save-sample']({ folder });
+    assert.deepEqual(first, { path: join(folder, 'OBC 고객 사양 샘플.md'), name: 'OBC 고객 사양 샘플.md' });
+
+    const expectedBytes = await readFile(sample('obc-customer-spec.md'));
+    const savedBytes = await readFile(first.path);
+    assert.deepEqual(savedBytes, expectedBytes);
+
+    // 저장한 샘플이 리치오 canonical 문서이며 check와 format --dry-run, SDK serialize 왕복을 통과한다.
+    await run(cli, 'check', first.path);
+    const formatted = JSON.parse((await run(cli, 'format', first.path, '--dry-run', '--format', 'json')).stdout);
+    const expectedText = expectedBytes.toString('utf8');
+    assert.equal(formatted.markdown, expectedText);
+    const { readDocument } = await import('@litzio/plugin-sdk/node');
+    const { serialize } = await import('@litzio/plugin-sdk');
+    const { document } = readDocument(first.path);
+    assert.equal(serialize(document), expectedText);
+
+    // 저장한 문서를 원문으로 열면 기존 빈 상태(후보 81건, 요구사항 문서 없음)를 보여 준다.
+    const review = operations['review-state']({ source: first.path });
+    assert.equal(review.source.path, first.path);
+    assert.equal(review.requirements.exists, false);
+    assert.deepEqual(review.counts, { candidates: 81, processed: 0, remaining: 81, missing: 81 });
+
+    // 같은 폴더에 이미 파일이 있으면 기존 파일을 바꾸지 않고 (2) 이름으로 새로 만든다.
+    await writeFile(first.path, '기존 내용\n', 'utf8');
+    const second = await operations['save-sample']({ folder });
+    assert.deepEqual(second, { path: join(folder, 'OBC 고객 사양 샘플 (2).md'), name: 'OBC 고객 사양 샘플 (2).md' });
+    assert.equal(await readFile(first.path, 'utf8'), '기존 내용\n');
+    assert.deepEqual(await readFile(second.path), expectedBytes);
+    await run(cli, 'check', second.path);
+
+    await assert.rejects(() => operations['save-sample']({ folder: 'relative-folder' }), { code: 'invalid_path' });
   } finally {
     await rm(folder, { recursive: true, force: true });
   }

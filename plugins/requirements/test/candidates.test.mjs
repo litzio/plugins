@@ -5,11 +5,12 @@ import { findCandidates, sourceBlocks } from '../candidates.mjs';
 import { readSpec } from './spec-reader.mjs';
 
 const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
+const sample = (name) => readFileSync(new URL(`../samples/${name}`, import.meta.url), 'utf8');
 const nodes = JSON.parse(fixture('obc-customer-spec.inspect.json')).nodes;
 const answers = JSON.parse(fixture('obc-customer-spec.answers.json')).sentences;
 
 test('고정해 둔 inspect 결과는 지금의 합성 사양과 같은 블록을 낸다', () => {
-  const fromSpec = readSpec(fixture('obc-customer-spec.md')).blocks
+  const fromSpec = readSpec(sample('obc-customer-spec.md')).blocks
     .map(({ kind, clause, text }) => ({ location: kind, clause, text }));
   const actual = sourceBlocks(nodes);
   assert.deepEqual(actual.map(({ location, clause, text }) => ({ location, clause, text })), fromSpec);

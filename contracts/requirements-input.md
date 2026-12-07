@@ -1,6 +1,6 @@
 # 요구사항 도출의 입력 문서
 
-요구사항 도출 플러그인(`plugins/requirements/`)이 원문으로 받는 리치오 문서의 모양이다. 문서 가져오기가 PDF·워드에서 만든 결과를 가정한다. 이 모양을 따르는 합성 사양이 `plugins/requirements/test/fixtures/obc-customer-spec.md`다.
+요구사항 도출 플러그인(`plugins/requirements/`)이 원문으로 받는 리치오 문서의 모양이다. 문서 가져오기가 PDF·워드에서 만든 결과를 가정한다. 이 모양을 따르는 합성 사양이 `plugins/requirements/samples/obc-customer-spec.md`다.
 
 **확인 필요**는 문서 가져오기의 실제 출력에서 아직 확인하지 않았거나 어긋날 수 있는 가정이다. 실제 문서 시험(계획 6단계) 전에 확인한다.
 

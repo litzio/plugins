@@ -11,6 +11,7 @@ import { findCandidates } from "./candidates.mjs";
 import { checkCoverage } from "./coverage.mjs";
 import { authoringFor, clauseHeadings, editsFor, idRecordBlock, keepsLines, planProposals } from "./proposals.mjs";
 import { buildReviewState, keepsOtherLines, planBulkAccept, planRowUpdate, requirementsPathFor } from "./review.mjs";
+import { saveSample } from "./sample.mjs";
 
 function checkPath(path, role) {
   if (typeof path !== "string" || !isAbsolute(path) || !/\.md$/i.test(path)) {
@@ -164,6 +165,11 @@ export function activate(context = {}) {
           ? commitCellUpdates(requirements, snapshot, plan.updates, plan.changedIds)
           : snapshot.revision;
         return { accepted: plan.accepted, ids: plan.ids, revision };
+      },
+      "save-sample": async ({ folder }) => {
+        const result = await saveSample(folder);
+        if (result.error) throw new PluginPublicError(result.error.code, result.error.message);
+        return result;
       },
       "save-proposals": async ({ source, requirements, proposals }) => {
         const original = read(source, "원문");
