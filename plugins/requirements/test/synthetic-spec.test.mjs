@@ -5,7 +5,8 @@ import { NORMATIVE_EXPRESSION, splitSentences } from '../candidates.mjs';
 import { readSpec } from './spec-reader.mjs';
 
 const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
-const spec = readSpec(fixture('obc-customer-spec.md'));
+const sample = (name) => readFileSync(new URL(`../samples/${name}`, import.meta.url), 'utf8');
+const spec = readSpec(sample('obc-customer-spec.md'));
 const answers = JSON.parse(fixture('obc-customer-spec.answers.json'));
 
 // 사양의 모든 문장을 문서 순서로 늘어놓는다.

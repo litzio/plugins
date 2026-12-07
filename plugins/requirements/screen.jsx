@@ -86,7 +86,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [saveState, setSaveState] = useState(null); // null | 'saved' | 'conflict' | 'error'
+  const [saveState, setSaveState] = useState(null); // null | 'saved' | 'sample-saved' | 'conflict' | 'error'
   const [loadError, setLoadError] = useState(null);
   const [filter, setFilter] = useState('remaining');
   const [selectedKey, setSelectedKey] = useState(null);
@@ -100,6 +100,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
 
   const loadSeq = useRef(0);
   const notifySeq = useRef(0);
+  const pickingRef = useRef(false);
   const handledFileOpen = useRef(null);
   const preferredIndex = useRef(null);
   const selectionPolicy = useRef('init'); // 'init' | 'advance' | 'preserve-or-clear' | 'idle'
@@ -188,6 +189,9 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
   }, [storage, fileOpen, sourcePath, loadReview]);
 
   const handlePickSource = useCallback(async () => {
+    if (loading || saving || pickingRef.current) return;
+    pickingRef.current = true;
+    clearNotifications('sample');
     try {
       const picked = await pickPath({ kind: 'document' });
       if (!picked?.path) return;
@@ -196,8 +200,45 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
     } catch (error) {
       if (error?.name === 'AbortError') return;
       notify('error', error?.message || '원문 문서를 고르지 못했습니다.', 'pick');
+    } finally {
+      pickingRef.current = false;
     }
-  }, [pickPath, loadReview, notify]);
+  }, [loading, saving, pickPath, loadReview, clearNotifications, notify]);
+
+  const handleSaveSample = useCallback(async () => {
+    if (loading || saving || pickingRef.current) return;
+    pickingRef.current = true;
+    clearNotifications('sample');
+    let picked;
+    try {
+      picked = await pickPath({ kind: 'folder' });
+    } catch (error) {
+      if (error?.name === 'AbortError') return;
+      setSaveState('error');
+      notify('error', error?.message || '샘플 문서를 저장할 폴더를 고르지 못했습니다.', 'sample');
+      return;
+    } finally {
+      pickingRef.current = false;
+    }
+    if (!picked?.path) return;
+    setSaving(true);
+    setSaveState(null);
+    try {
+      const saved = await invoke('save-sample', { folder: picked.path });
+      setSaving(false);
+      preferredIndex.current = null;
+      const loaded = await loadReview(saved.path, { bumpDoc: true, selection: 'init' });
+      if (loaded) {
+        setSaveState('sample-saved');
+        notify('info', `샘플 문서를 저장하고 원문으로 열었습니다: ${saved.name}`, 'sample');
+      }
+    } catch (error) {
+      setSaving(false);
+      if (error?.name === 'AbortError') return;
+      setSaveState('error');
+      notify('error', error?.message || '샘플 문서를 저장하지 못했습니다.', 'sample');
+    }
+  }, [loading, saving, pickPath, invoke, loadReview, clearNotifications, notify]);
 
   const handleOpenRequirements = useCallback(async () => {
     if (!data?.requirements?.path) return;
@@ -215,6 +256,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
   const handleReload = useCallback(() => {
     if (!sourcePath) return;
     clearNotifications('write');
+    clearNotifications('sample');
     setSaveState(null);
     preferredIndex.current = null;
     loadReview(sourcePath, { bumpDoc: true, selection: 'preserve-or-clear' });
@@ -448,6 +490,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
     if (saveState === 'error') return <ui.Status variant="plain" tone="error" label="저장 실패" />;
     if (loadError) return <ui.Status variant="plain" tone="error" label="읽기 실패" />;
     if (!data) return <ui.Status variant="plain" tone="neutral" label="원문 선택 대기" />;
+    if (saveState === 'sample-saved') return <ui.Status variant="plain" tone="ok" label="샘플 저장함" />;
     if (!data.requirements.exists) return <ui.Status variant="plain" tone="warning" label="제안 없음" />;
     if (data.counts.remaining === 0 && data.counts.candidates > 0) {
       return <ui.Status variant="plain" tone="ok" label="검토 완료" />;
@@ -469,6 +512,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
   const busy = loading || saving;
   const headerActions = data ? (
     <>
+      <ui.Button onClick={handleSaveSample} disabled={busy}>샘플 문서 저장</ui.Button>
       <ui.Button onClick={handlePickSource} disabled={busy}>원문 고르기</ui.Button>
       {data.requirements.exists ? (
         <ui.Button onClick={handleOpenRequirements} disabled={busy}>요구사항 문서 열기</ui.Button>
@@ -483,7 +527,10 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
       </ui.Button>
     </>
   ) : (
-    <ui.Button variant="default" onClick={handlePickSource} disabled={busy}>원문 고르기</ui.Button>
+    <>
+      <ui.Button onClick={handleSaveSample} disabled={busy}>샘플 문서 저장</ui.Button>
+      <ui.Button variant="default" onClick={handlePickSource} disabled={busy}>원문 고르기</ui.Button>
+    </>
   );
 
   const selectedSourceHint = selectedItem
@@ -511,8 +558,13 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
       {!data && !loading && !loadError ? (
         <ui.EmptyState
           title="검토할 원문 문서를 고르세요"
-          description="탐색기에서 원문 문서를 우클릭해 '요구사항 검토'로 열거나 아래에서 고를 수 있습니다."
-          action={<ui.Button variant="default" onClick={handlePickSource}>원문 문서 고르기</ui.Button>}
+          description="탐색기에서 원문 문서를 우클릭해 '요구사항 검토'로 열거나, 아래에서 원문을 고르거나 샘플 문서를 저장할 수 있습니다."
+          action={(
+            <div className="req-empty-actions">
+              <ui.Button variant="default" onClick={handlePickSource} disabled={busy}>원문 문서 고르기</ui.Button>
+              <ui.Button onClick={handleSaveSample} disabled={busy}>샘플 문서 저장</ui.Button>
+            </div>
+          )}
         />
       ) : null}
 
@@ -526,8 +578,9 @@ export default function Screen({ React, ui, invoke, storage, pickPath, openDocum
         <div className="req-list-empty">
           <ui.InPlaceStatus tone="error">
             {loadError}
-            <div style={{ marginTop: 'var(--space-3)' }}>
-              <ui.Button onClick={handlePickSource}>다른 원문 고르기</ui.Button>
+            <div className="req-empty-actions" style={{ marginTop: 'var(--space-3)' }}>
+              <ui.Button onClick={handlePickSource} disabled={busy}>다른 원문 고르기</ui.Button>
+              <ui.Button onClick={handleSaveSample} disabled={busy}>샘플 문서 저장</ui.Button>
             </div>
           </ui.InPlaceStatus>
         </div>

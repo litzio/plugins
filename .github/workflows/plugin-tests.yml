@@ -101,6 +101,6 @@ jobs:
           REQUIREMENTS_TEST_CLI_ARGS=$(node -p 'JSON.stringify(process.argv.slice(1))' -- --import "$loader" "$litzio/packages/cli/src/cli.ts")
           report="$RUNNER_TEMP/requirements-sdk.tap"
           node --import "$loader" --test --test-reporter=tap test/*-host.test.mjs | tee "$report"
-          grep -Fx '# tests 3' "$report"
-          grep -Fx '# pass 3' "$report"
+          grep -Fx '# tests 4' "$report"
+          grep -Fx '# pass 4' "$report"
           grep -Fx '# skipped 0' "$report"
