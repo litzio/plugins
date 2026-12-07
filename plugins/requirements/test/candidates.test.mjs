@@ -11,13 +11,19 @@ const answers = JSON.parse(fixture('obc-customer-spec.answers.json')).sentences;
 test('고정해 둔 inspect 결과는 지금의 합성 사양과 같은 블록을 낸다', () => {
   const fromSpec = readSpec(fixture('obc-customer-spec.md')).blocks
     .map(({ kind, clause, text }) => ({ location: kind, clause, text }));
-  assert.deepEqual(sourceBlocks(nodes), fromSpec);
+  const actual = sourceBlocks(nodes);
+  assert.deepEqual(actual.map(({ location, clause, text }) => ({ location, clause, text })), fromSpec);
+  assert.ok(actual.every((block) => Array.isArray(block.path) && block.path.length >= 1 && block.path.every(Number.isInteger)));
 });
 
 test('합성 사양의 후보는 정답표 81문장과 같다(문서 순서까지)', () => {
   const expected = answers.map(({ clause, location, quote }) => ({ clause, location, quote }));
   assert.equal(expected.length, 81);
-  assert.deepEqual(findCandidates(nodes), expected);
+  const found = findCandidates(nodes);
+  assert.deepEqual(found.map(({ clause, location, quote }) => ({ clause, location, quote })), expected);
+  assert.ok(found.every((candidate) => Array.isArray(candidate.path) && candidate.path.length >= 1 && candidate.path.every(Number.isInteger)));
+  assert.deepEqual(found.find((c) => c.location === 'table-cell').path, [8, 1, 0]);
+  assert.deepEqual(found.find((c) => c.location === 'endnote').path, [94]);
 });
 
 const text = (value) => [{ kind: 'text', text: value }];
@@ -45,14 +51,14 @@ test('리치오가 보여 주는 글자로 문장을 찾는다', () => {
     { path: [4], type: 'footnote', label: 'n', content: text('미주는 부르는 곳의 조항을 따라야 한다.') },
   ].map((node) => node.type === 'heading' ? { ...node, referenceText: '§ B 정보성' } : node));
   assert.deepEqual(found, [
-    { clause: 'B', location: 'paragraph', quote: 'The OBC shall follow § B 정보성 and §1 with MODE_A.' },
-    { clause: 'B', location: 'paragraph', quote: '다음 줄은\n그대로 두어야 한다.' },
-    { clause: 'B', location: 'list-item', quote: '안쪽 항목은 쓸 수 있다' },
-    { clause: 'B', location: 'endnote', quote: '미주는 부르는 곳의 조항을 따라야 한다.' },
+    { clause: 'B', location: 'paragraph', path: [2], quote: 'The OBC shall follow § B 정보성 and §1 with MODE_A.' },
+    { clause: 'B', location: 'paragraph', path: [2], quote: '다음 줄은\n그대로 두어야 한다.' },
+    { clause: 'B', location: 'list-item', path: [3], quote: '안쪽 항목은 쓸 수 있다' },
+    { clause: 'B', location: 'endnote', path: [4], quote: '미주는 부르는 곳의 조항을 따라야 한다.' },
   ]);
 });
 
 test('번호 없는 제목 아래의 문장은 조항이 없다', () => {
   assert.deepEqual(findCandidates([heading(0, '개정 이력'), paragraph(1, text('공급자는 이력을 남겨야 한다.'))]),
-    [{ clause: null, location: 'paragraph', quote: '공급자는 이력을 남겨야 한다.' }]);
+    [{ clause: null, location: 'paragraph', path: [1], quote: '공급자는 이력을 남겨야 한다.' }]);
 });
