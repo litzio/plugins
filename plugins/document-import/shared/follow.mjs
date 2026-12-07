@@ -19,6 +19,79 @@ export function blockSignatures(nodes) {
   return Array.from(groups, g => JSON.stringify(g || []));
 }
 
+const MIN_UNCHANGED = 0.5;
+export const RELINKED_REASON = '밖에서 바뀐 블록입니다. 이어받은 원본 위치를 확인해 주세요.';
+
+// Keep the exact prefix and suffix, then find a longest common subsequence in the middle.
+// `at` is the document path, which need not be the ordinal of a block in the sequence.
+export function compareBlocks(before, after) {
+  const equal = (i, j) => before[i].signature === after[j].signature;
+  let start = 0, end = before.length, stop = after.length;
+  while (start < end && start < stop && equal(start, start)) start++;
+  while (end > start && stop > start && equal(end - 1, stop - 1)) { end--; stop--; }
+
+  const width = stop - start + 1;
+  const lengths = new Uint32Array((end - start + 1) * width);
+  const cell = (i, j) => (i - start) * width + j - start;
+  for (let i = end - 1; i >= start; i--) {
+    for (let j = stop - 1; j >= start; j--) {
+      lengths[cell(i, j)] = equal(i, j) ? 1 + lengths[cell(i + 1, j + 1)]
+        : Math.max(lengths[cell(i + 1, j)], lengths[cell(i, j + 1)]);
+    }
+  }
+  if (start + lengths[0] + before.length - end < before.length * MIN_UNCHANGED) return null;
+
+  const paths = new Map(), ranges = [];
+  let from = start, to = start, shifted = end !== stop && end < before.length;
+  const match = (i, j) => paths.set(before[i].at, after[j].at);
+  const gap = (i, j) => {
+    if (i > from || j > to) ranges.push({ old: before.slice(from, i), next: after.slice(to, j) });
+  };
+  for (let i = 0; i < start; i++) match(i, i);
+  for (let i = start, j = start; i < end && j < stop;) {
+    if (equal(i, j)) {
+      gap(i, j);
+      match(i, j);
+      shifted ||= i !== j;
+      from = ++i;
+      to = ++j;
+    } else if (lengths[cell(i + 1, j)] >= lengths[cell(i, j + 1)]) i++;
+    else j++;
+  }
+  gap(end, stop);
+  for (let i = end, j = stop; i < before.length; i++, j++) match(i, j);
+  return { paths, ranges, structural: shifted || !sameStructure(before.map(b => b.kind), after.map(b => b.kind)) };
+}
+
+// Keep identical blocks' source entries intact. For a changed span, distribute whole boxes
+// in order. When there are fewer boxes than blocks, adjacent blocks can share a box.
+export function relinkSource({ paths, ranges }, blocks, revision) {
+  const groups = new Map(), affected = [];
+  const mapped = [];
+  for (const block of blocks) {
+    const at = block.path[0];
+    if (paths.has(at)) mapped.push({ ...block, path: [paths.get(at), ...block.path.slice(1)] });
+    else {
+      if (!groups.has(at)) groups.set(at, []);
+      groups.get(at).push(...block.boxes);
+    }
+  }
+  const changed = [];
+  for (const { old, next } of ranges) {
+    const boxesAt = block => groups.get(block.at) ?? [];
+    const boxes = old.flatMap(boxesAt);
+    for (const box of boxes) affected.push(box.page);
+    const targets = next.filter(block => block.kind !== 'target');
+    targets.forEach((block, i) => {
+      const start = Math.floor(i * boxes.length / targets.length);
+      const end = Math.floor((i + 1) * boxes.length / targets.length);
+      changed.push({ ...block, id: `outside:${revision}:${block.at}`, path: [block.at],
+        boxes: old.length === targets.length ? boxesAt(old[i]) : boxes.slice(start, Math.max(start + 1, end)) });
+    });
+  }
+  return { mapped, changed, affected };
+}
+
 // The blocks a correction made, as a range of the corrected document: everything between the
 // unchanged blocks before and after it. delta is how many more blocks the document had before.
 // One block of margin on each side covers equal neighbours, which the comparison cannot tell apart.

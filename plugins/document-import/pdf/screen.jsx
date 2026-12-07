@@ -823,7 +823,7 @@ function Screen({
           excluded={mapping.excluded || result?.excluded || none} excludedPages={frontPages}
           document={file.document} revision={mapping.revision} reloadKey={reloadKey}
           checks={checks} legend={mapping.blocks.some(b=>b.kind==='equation') ? [...legend,'equation'] : legend} sourceLabel="원본 PDF" busy={busy || !!equation} stale={stale}
-          guide={stale ? "문서가 바뀌어 대응을 표시할 수 없음" : splitting ? "새 문단이 시작될 줄을 고르세요." : note || (completedWithUnread && documentStatus === "approved" && unreviewed > 0 ? `안 본 쪽 ${unreviewed}쪽이 남아 있습니다.` : undefined)}
+          guide={stale ? "문서가 바뀌어 대응을 표시할 수 없음. 다시 변환하면 새로 연결합니다." : splitting ? "새 문단이 시작될 줄을 고르세요." : note || (completedWithUnread && documentStatus === "approved" && unreviewed > 0 ? `안 본 쪽 ${unreviewed}쪽이 남아 있습니다.` : undefined)}
           onViewState={viewState} contentEdit={content} apply={apply} onApplyStateChange={onApplyStateChange}
           onEditorLayoutChange={equation && !busy ? ()=>editEquation(equation.value,equation.composing) : undefined}
           editor={equation && <form onSubmit={e=>{e.preventDefault();applyEquation();}}

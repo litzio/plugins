@@ -1,5 +1,6 @@
 import { koreanTime } from "../shared/time.mjs";
 import { referenceText } from "./references.mjs";
+import { blockSignatures, compareBlocks, relinkSource, RELINKED_REASON } from '../shared/follow.mjs';
 // Source mapping transformations are independent of the Host and document engine.
 export function boxesFor(lines) {
   const boxes = [];
@@ -251,6 +252,29 @@ export function assertMapping(mapping, snapshot) {
   if (mapping.blocks.some(b=>b.noteIndex !== undefined &&
     (!Number.isInteger(b.noteIndex) || b.noteIndex < 0 || b.noteIndex >= (tables.get(b.path[0]) ?? 0))))
     throw Error('표 주석 위치가 대응 자료와 다릅니다.');
+}
+
+export function followPdfMapping(before, snapshot, contentSave = false) {
+  const next = { ...before, revision: snapshot.revision, snapshotNodes: snapshotNodes(snapshot) };
+  let valid = true;
+  try { assertMapping(before, snapshot); } catch { valid = false; }
+  if (contentSave || before.revision === snapshot.revision || !before.snapshotNodes)
+    return valid ? { next } : null;
+  const sequence = nodes => {
+    const signatures = blockSignatures(nodes);
+    return nodes.map(n => ({ at: n.path[0], kind: n.type, level: n.level, signature: signatures[n.path[0]] }));
+  };
+  const plan = compareBlocks(sequence(before.snapshotNodes), sequence(next.snapshotNodes));
+  if (!plan) return null;
+  if (valid && !plan.structural) return { next };
+
+  const { mapped, changed, affected } = relinkSource(plan, before.blocks, snapshot.revision);
+  next.blocks = [...mapped, ...changed.map(({ id, path, kind, level, boxes }) => ({
+    id, path, kind: kind === 'admonition' ? 'note' : kind, documentKind: kind, level, boxes, lines: [],
+    ...(boxes.length ? { warning: { code: 'outside-relinked', reason: RELINKED_REASON } } : {}),
+  }))].sort((a, b) => a.path[0] - b.path[0]);
+  assertMapping(next, snapshot);
+  return { next, affected };
 }
 export function transformMapping(mapping, { action, ids, line, kind, level, plan, at, removeCount, newCount, time, tables }) {
   const m = structuredClone(mapping), selected = m.blocks.filter(b => ids.includes(b.id));

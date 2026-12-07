@@ -10,7 +10,7 @@ import { startImages, imageResult, disposeImages } from "./images.mjs";
 import { outputPaths, backupOutput, recordImages, finishReplacement, blockPaths, documentExists, sha } from "./output.mjs";
 import { listConverted } from "./recent.mjs";
 import { prepareSource } from "./source.mjs";
-import { structureOf, sameStructure, savedStructure, topsOf } from "../shared/follow.mjs";
+import { structureOf, sameStructure, savedStructure, topsOf, compareBlocks, relinkSource, RELINKED_REASON } from "../shared/follow.mjs";
 import { outlineHeadings } from "../shared/outline.mjs";
 import { invalidateReview, pagesForPaths, reviewProgress, reviewSignatures, updatedReviewSignatures } from "../shared/review-progress.mjs";
 import { correctionHandler } from "../pdf/correct-host.mjs";
@@ -285,8 +285,8 @@ export function activate(context = {}) {
         finally { s.following = false; }
       },
       // The comparison view saved content edits, or the file may have changed elsewhere. The places
-      // to check and the source places stay with the file when its blocks keep their number and
-      // kinds. revision: the one the places are at, for a save of the view the one it started from.
+      // to check and the source places follow external changes when enough blocks still match.
+      // revision: the one the places are at, for a save of the view the one it started from.
       // saved (optional): {revision, blocks} of the view's save (onSave of SDK 0.17.0); its blocks
       // stand in for reading the file while it still holds that save.
       follow: async ({ id, revision, saved }) => {
@@ -296,7 +296,7 @@ export function activate(context = {}) {
         timings.hashMs = performance.now() - t;
         if (disk === revision && s.structureKnown) return { unchanged: true, timings };
         if (s.refused?.revision === disk && s.refused.from === revision) return { stale: true, message: STALE, timings };
-        if (s.following) return { busy: true };
+        if (s.following || sources.get(s.side)?.state === "preparing") return { busy: true };
         s.following = true;
         try {
           const side = JSON.parse(await optional(readFile(s.side, "utf8")) ?? "null");
@@ -346,25 +346,49 @@ export function activate(context = {}) {
             edited = side.reviewSignatures ? tops.filter(index => signatures[index] !== side.reviewSignatures[index]) : [];
             timings.nodesMs = performance.now() - started;
           }
-          if (!sameStructure(side.structure, structure)) {
+          const same = sameStructure(side.structure, structure);
+          const sequence = (kinds, indexes, signatures) => indexes.map((at, i) => ({ at, kind: kinds[i], signature: signatures[at] }));
+          const canCompare = saved?.revision !== current && side.tops?.length === side.structure.length &&
+            side.tops.every(at => typeof side.reviewSignatures?.[at] === "string");
+          const plan = canCompare ? compareBlocks(sequence(side.structure, side.tops, side.reviewSignatures),
+            sequence(structure, tops, signatures)) : null;
+          if (canCompare ? !plan : !same) {
             s.refused = { revision: current, from: revision };
             return { stale: true, message: STALE, timings };
           }
           started = performance.now();
-          const next = { ...side, revision: current, tops, reviewSignatures: signatures, ...(side.source ? { source: { ...side.source, revision: current } } : {}) };
+          const next = { ...side, revision: current, structure, tops, reviewSignatures: signatures,
+            ...(side.source ? { source: { ...side.source, revision: current } } : {}) };
+          let affected = pagesForPaths(side.source?.blocks ?? [], edited);
+          if (plan?.structural) {
+            const moved = relinkSource(plan, side.source?.blocks ?? [], current);
+            const inherited = moved.changed.filter(block => block.boxes.length);
+            if (side.source?.blocks) next.source.blocks = [...moved.mapped, ...inherited.map(({ id, kind, path, boxes }) => ({ id, kind, path, page: boxes[0].page, boxes }))]
+              .sort((a, b) => a.path[0] - b.path[0]);
+            next.warnings = side.warnings.flatMap(w => {
+              if (!w.path) return [w];
+              const at = plan.paths.get(w.path[0]);
+              return at === undefined ? [] : [{ ...w, path: [at, ...w.path.slice(1)] }];
+            });
+            next.warnings.push(...inherited.map(({ path }) => ({ path, kind: "outside-relinked",
+              label: "밖에서 바뀐 블록", detail: RELINKED_REASON })));
+            affected = moved.affected;
+          }
           await writeSide(s.side, next);
-          const reviewChange = await invalidateReview(s.side, next, pagesForPaths(side.source?.blocks ?? [], edited));
+          const reviewChange = await invalidateReview(s.side, next, affected);
           timings.writeMs = performance.now() - started;
           if (job?.source) {
             job.source = next.source;
             job.headings = headings;
             job.paragraphs = paragraphs;
           }
-          if (s.converted) s.converted.revision = current;
+          if (plan?.structural) s.converted = null;
+          else if (s.converted) s.converted.revision = current;
           s.structureKnown = true;
           timings.totalMs = performance.now() - t;
-          const undoCount = s.correct?.followHistory(s.doc, revision, current, edited, "word") ?? 0;
-          return { revision: current, timings, reviewChange, headings, paragraphs, undoCount };
+          const undoCount = s.correct?.followHistory(s.doc, revision, current, plan?.structural ? null : edited, "word") ?? 0;
+          return { revision: current, timings, reviewChange, headings, paragraphs, undoCount,
+            ...(plan?.structural ? { source: next.source, warnings: next.warnings } : {}) };
         } finally { s.following = false; }
       },
       sourcePdf: async ({ id }) => {

@@ -27,7 +27,7 @@ async function save(doc,change) {
   return writeDocument(doc,change(document),revision).revision;
 }
 
-test('SDK integration: T-10 a table cell filled in the view, content saves move the PDF correspondence, keep undo away from edited blocks, and stop on structure changes', {skip:!args},async()=>{
+test('SDK integration: T-10 content saves keep unrelated PDF undo and outside deletions follow while anchors remain', {skip:!args},async()=>{
   const sdk=await import('@litzio/plugin-sdk');
   const {inspectDocument}=await import('../document-io.mjs');
   const {correctionHandler}=await import('../correct-host.mjs');
@@ -73,8 +73,13 @@ test('SDK integration: T-10 a table cell filled in the view, content saves move 
     r=await follow(first);
     assert.equal(r.stale,true); assert.equal(JSON.parse(await readFile(side,'utf8')).revision,m.revision);
     r=await follow(m.revision); assert.ok(r.revision,JSON.stringify(r)); m=r.mapping;
-    // A block removed elsewhere: the block count differs and the correspondence stops at once.
+    // Deleting one block moves the remaining correspondence; deleting most of it stops.
     await save(doc,d=>sdk.removeBlock(d,p1));
+    r=await follow(m.revision);
+    assert.deepEqual(r.mapping.blocks.map(b=>b.path[0]),[1,2,3,4]);
+    assert.ok(!r.mapping.blocks.some(b=>b.id==='b2'));
+    m=r.mapping;
+    await save(doc,d=>sdk.removeBlock(sdk.removeBlock(sdk.removeBlock(d,1),1),1));
     r=await follow(m.revision);
     assert.equal(r.stale,true); assert.equal(r.message,'문서가 바뀌어 대응을 표시할 수 없음');
     assert.equal(JSON.parse(await readFile(side,'utf8')).revision,m.revision);
@@ -84,7 +89,7 @@ test('SDK integration: T-10 a table cell filled in the view, content saves move 
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
 
-test('SDK integration: Word places follow content saves and stop on structure changes', {skip:!args},async()=>{
+test('SDK integration: Word places follow content saves and a figure changed to an equation', {skip:!args},async()=>{
   const sdk=await import('@litzio/plugin-sdk');
   const {readDocument}=await import('@litzio/plugin-sdk/node');
   const {activate}=await import('../../word/host.mjs');
@@ -94,15 +99,17 @@ test('SDK integration: Word places follow content saves and stop on structure ch
     const folder=path.join(dir,'sample');
     await mkdir(folder);
     const {doc}=await create(folder,'sample'), side=path.join(folder,'sample.word-source.json');
-    const revision=readDocument(doc).revision;
+    await writeFile(path.join(folder,'crop.png'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR0sAAAAASUVORK5CYII=','base64'));
+    const revision=await save(doc,d=>sdk.insertFigure(d,7,{imageUrl:'crop.png',imageAlt:'Formula',caption:[]}));
     // A list written before kinds were kept, with prepared source places.
     await writeFile(side,JSON.stringify({word:{name:'sample.docx',sha256:'w'},revision,warnings:[{kind:'k',label:'l',detail:'d',path:[2]}],
-      source:{revision,pdf:{sha256:'p',wordSha256:'w'},pages:[{},{}],blocks:[{path:[1],kind:'paragraph',boxes:[{page:0}]}],excluded:[]}}));
+      source:{revision,pdf:{sha256:'p',wordSha256:'w'},pages:[{},{}],blocks:[{path:[1],kind:'paragraph',boxes:[{page:0}]},
+        {path:[7],kind:'figure',boxes:[{page:1,x0:10,x1:30,top:20,bottom:40}]}],excluded:[]}}));
     const {id}=await word.operations.load({path:path.join(dir,'sample.docx')});
     // Unchanged: the kinds are kept now, while the file is the list's.
     assert.equal((await word.operations.follow({id,revision})).unchanged,true);
     const kept=JSON.parse(await readFile(side,'utf8'));
-    assert.deepEqual(kept.structure,['paragraph','paragraph','paragraph','paragraph','table','paragraph']);
+    assert.deepEqual(kept.structure,['paragraph','paragraph','paragraph','paragraph','table','paragraph','figure']);
     const progress=await word.operations["review-progress"]({id});
     await word.operations["review-progress"]({id,update:{token:progress.token,revision,pages:[0,1],checks:[]}});
     // A table cell filled in the view: the list and the source places move together.
@@ -119,10 +126,16 @@ test('SDK integration: Word places follow content saves and stop on structure ch
     r=await word.operations.follow({id,revision:filled}); assert.ok(r.revision);
     assert.deepEqual(r.reviewChange.removedPages,[0]);
     assert.deepEqual((await word.operations["review-progress"]({id})).pages,[1]);
-    // A paragraph removed elsewhere stops at once.
-    await save(doc,d=>sdk.removeBlock(d,2));
-    assert.equal((await word.operations.follow({id,revision:r.revision})).stale,true);
-    assert.equal(JSON.parse(await readFile(side,'utf8')).revision,r.revision);
+    const equation=await save(doc,d=>sdk.insertEquation(sdk.removeBlock(d,7),7,'x = y'));
+    r=await word.operations.follow({id,revision:r.revision});
+    assert.equal(r.revision,equation);
+    assert.deepEqual(r.source.blocks[1].boxes,kept.source.blocks[1].boxes);
+    assert.equal(r.source.blocks[1].kind,'equation');
+    assert.deepEqual(r.warnings.map(w=>[w.path,w.kind]),[[[2],'k'],[[7],'outside-relinked']]);
+    assert.deepEqual(r.reviewChange.removedPages,[1]);
+    const persisted=JSON.parse(await readFile(side,'utf8'));
+    assert.equal(persisted.source.revision,equation);
+    assert.deepEqual(persisted.warnings,r.warnings);
   } finally { await word.dispose(); await rm(dir,{recursive:true,force:true}); }
 });
 

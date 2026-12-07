@@ -23,7 +23,7 @@ test('T-09 SDK integration: LSR figure preview, replacement, references and byte
   const dir = await mkdtemp(join(tmpdir(),'pdf-equation-'));
   const document = join(dir,'lsr.md'), side = join(dir,'lsr.pdf-source.json'), image = join(dir,'crop.png');
   t.after(async () => {
-    for (const file of [document,side,image,join(dir,'lsr.pdf-review.json')]) await rm(file,{force:true});
+    for (const file of [document,side,image,join(dir,'lsr.pdf-review.json'),join(dir,'outside.json')]) await rm(file,{force:true});
     await rmdir(dir);
   });
   await writeFile(image,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR0sAAAAASUVORK5CYII=','base64'));
@@ -91,4 +91,20 @@ test('T-09 SDK integration: LSR figure preview, replacement, references and byte
     assert.deepEqual(undone.mapping.blocks.map(({edited,...x})=>x),initialBlocks);
     mapping = undone.mapping;
   }
+  // The CLI changes the saved document while the comparison is still at its old revision.
+  const {token} = await reviewProgress(side);
+  await reviewProgress(side,{token,revision:mapping.revision,pages:[0,source[0].page],checks:[]});
+  const operations = join(dir,'outside.json');
+  await writeFile(operations, JSON.stringify([
+    {command:'remove-block',at:2}, {command:'insert-equation',at:2,latex:'x = y'},
+  ]));
+  const {stdout} = await promisify(execFile)(process.execPath,[...JSON.parse(cli),'apply-batch',document,
+    '--operations',operations,'--if-revision',mapping.revision,'--format','json']);
+  const followed = await correct.follow({document,revision:mapping.revision,historyId:'screen'});
+  assert.equal(followed.revision,JSON.parse(stdout).revision);
+  assertMapping(followed.mapping,inspectDocument(document));
+  const relinked = followed.mapping.blocks.find(b=>b.path[0]===2);
+  assert.deepEqual([relinked.kind,relinked.boxes,relinked.warning?.code],['equation',source[0].boxes,'outside-relinked']);
+  assert.deepEqual(followed.reviewChange.removedPages,[source[0].page]);
+  assert.deepEqual((await reviewProgress(side)).pages,[0]);
 });

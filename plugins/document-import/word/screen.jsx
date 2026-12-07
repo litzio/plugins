@@ -10,7 +10,7 @@ import { footnotePlan } from "../pdf/structure.mjs";
 import { references } from "../pdf/corrections.mjs";
 
 const STEPS = ["구조 읽기", "그림 만들기", "문서 저장"];
-const GROUPS = WARNING_KINDS.map(([id, title]) => ({ id, title, tone: "warning" }));
+const GROUPS = [...WARNING_KINDS, ["outside-relinked", "밖에서 바뀐 블록"]].map(([id, title]) => ({ id, title, tone: "warning" }));
 const REPLACE = {
   title: "다시 변환",
   message: "워드 문서를 다시 변환해 지금 문서를 바꿉니다. 문서에서 고친 내용과 검수 기록은 사라집니다. 새 문서를 저장하면 이전 문서를 지우고, 실패하면 이전 문서를 남깁니다.",
@@ -58,14 +58,17 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
   }, [source, saved]);
   const checks = useMemo(() => {
     const ids = new Map(blocks.map(b => [key(b.path), b.id]));
-    return warnings.map((w,flowId) => ({ flowId, blockId: w.path ? ids.get(key(w.path)) ?? null : null, path: w.path, reason: w.label + " · " + w.detail }));
+    return warnings.map((w, index) => {
+      const blockId = w.path ? ids.get(key(w.path)) ?? null : null;
+      return { flowId: w.kind === "outside-relinked" ? blockId : index, blockId, path: w.path, reason: w.label + " · " + w.detail };
+    });
   }, [blocks]);
   const comparing = !!pdf && source?.state === "ready";
   revision.current = source?.source?.revision;
   const review = useReview(React, invoke, file?.id, saved?.convertedAt, source?.source?.revision, comparing);
   const reviewBlocks = useMemo(() => new Map(blocks.map(b => [b.id, b])), [blocks]);
   const remaining = review.data ? remainingChecks(checks, reviewBlocks, new Set(review.data.pages), new Set(review.data.checks)).length
-    : warnings.filter((_, i) => !seen.has(i)).length;
+    : checks.filter(check => !seen.has(check.flowId)).length;
   // Content edits in the compared document. The view saves them; the handler checks the saved file
   // and moves the places to its revision. The same check follows the file changed elsewhere.
   const content = useContentEdit(React, {
@@ -80,7 +83,8 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
       revision.current = r.revision;
       setUndoCount(r.undoCount);
       setSource(old => old?.source ? { ...old, headings: r.headings, paragraphs: r.paragraphs,
-        source: { ...old.source, revision: r.revision } } : old);
+        source: r.source ?? { ...old.source, revision: r.revision } } : old);
+      if (r.warnings) { setSaved(old => ({ ...old, warnings: r.warnings })); setSeen(new Set()); }
       if (outcome.reload) { setReloadKey(k => k + 1); compare.current?.keepPlace(); }
       setFollowNote(trigger === "save" ? "저장됨" : "밖에서 고친 내용을 반영함");
     },
@@ -341,7 +345,7 @@ function Screen({ React, ui, invoke, pickPath, saveDocument, openDocument, confi
             {saved && notice && <ui.Status tone="warning" label={notice} />}
           </div>
           {!saved ? <ui.InPlaceStatus>{notice}</ui.InPlaceStatus> : items.length
-            ? <ui.ItemList items={items} groups={GROUPS} onOpen={item => { markSeen(+item.id); show(warnings[+item.id]); }} />
+            ? <ui.ItemList items={items} groups={GROUPS} onOpen={item => { markSeen(checks[+item.id].flowId); show(warnings[+item.id]); }} />
             : <ui.EmptyState title="확인할 곳이 없습니다" description="워드 문서의 모든 내용을 그대로 옮겼습니다." />}
         </section>
         <div className="word-import-doc">

@@ -4,7 +4,7 @@ import { koreanTime } from "../shared/time.mjs";
 import { readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { detachedTarget, assertMapping, previewCorrection, restoreMapping, splitOffset, splitContent, inlineLength, snapshotNodes, references, titleText, tableNotePlan } from './corrections.mjs';
+import { detachedTarget, assertMapping, followPdfMapping, previewCorrection, restoreMapping, splitOffset, splitContent, inlineLength, snapshotNodes, references, titleText, tableNotePlan } from './corrections.mjs';
 import { readDocument, writeDocument, FileChangedError } from '@litzio/plugin-sdk/node';
 import { inspectDocument, applyCorrections, fileRevision, documentRevision, snapshotOf, documentNodes } from './document-io.mjs';
 import { listPlan, tablePlan, unlistPlan, joinPlan, relabel, footnotePlan, tableRows, tableShapes, tableFits } from './structure.mjs';
@@ -483,8 +483,8 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
     } finally {locks.delete(doc);}
   };
   // The file on disk is no longer the mapping's revision: the comparison view saved its content
-  // edits, or a document tab or the assistant changed the file. The correspondence moves to the
-  // file when its blocks keep their number and kinds; otherwise it stops. revision: the revision
+  // edits, or a document tab or the assistant changed the file. The correspondence follows
+  // external changes when enough blocks still match. revision: the revision
   // the mapping is at, for a save of the view the one the save started from. A file refused once
   // is not read again while it stays the same.
   // saved (optional): {revision, blocks} of the view's save, blocks being the top-level blocks it
@@ -521,24 +521,24 @@ export function correctionHandler({cli, write = writeDocument, limits = DOCUMENT
         timings.nodesMs = performance.now()-started;
       }
       started = performance.now();
-      try { assertMapping(before,snapshot); }
-      catch {
+      const followed = followPdfMapping(before, snapshot, saved?.revision === snapshot.revision);
+      if (!followed) {
         refused = {doc,revision:snapshot.revision,from:revision};
         timings.checkMs = performance.now()-started;
         return {stale:true,message:STALE,timings};
       }
       timings.checkMs = performance.now()-started;
       started = performance.now();
-      const next = {...before,revision:snapshot.revision,snapshotNodes:snapshotNodes(snapshot)};
+      const { next, affected } = followed;
       await persist(side,next);
       const edited = nodes && saved?.blocks?.length ? saved.blocks.map(block => block.path[0])
         : old ? editedBlocks(old.nodes, snapshot.nodes)
         : editedBlocks(before.snapshotNodes ?? next.snapshotNodes, next.snapshotNodes);
-      const reviewChange = await invalidateReview(side, next, pagesForPaths(before.blocks, edited));
+      const reviewChange = await invalidateReview(side, next, affected ?? pagesForPaths(before.blocks, edited));
       timings.writeMs = performance.now()-started;
       memory = {doc,snapshot};
       started = performance.now();
-      followHistory(doc,revision,snapshot.revision,old ? editedBlocks(old.nodes,snapshot.nodes) : null);
+      followHistory(doc,revision,snapshot.revision,!affected && old ? editedBlocks(old.nodes,snapshot.nodes) : null);
       timings.historyMs = performance.now()-started;
       timings.totalMs = performance.now()-t;
       return {revision:snapshot.revision,status:snapshot.status,mapping:{...next,tables:tableShapes(snapshot.nodes)},
