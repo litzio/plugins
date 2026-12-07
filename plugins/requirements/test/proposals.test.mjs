@@ -211,19 +211,40 @@ test('새 조항은 원문 순서의 자리에 들어가고, 사람이 더한 �
   assert.equal(blocks[blocks.indexOf(target) + 1].text, headings.get('5.1'));
 });
 
-test('같은 조항과 인용의 후보 둘에 행이 하나만 남으면 한 행을 보충하고 재요청은 건너뛴다', () => {
-  const twins = fixedProposals.filter(({ quote }) => quote === '정격 출력에서 0.98 이상이어야 한다.');
-  assert.equal(twins.length, 2);
+test('동일 인용의 일부 행이 남으면 원래 배치를 보류하고 빠진 제외 제안만 보충한다', () => {
+  const quote = '정격 출력에서 0.98 이상이어야 한다.';
+  const twins = [
+    { clause: '2.1', quote, requirement: '정격 출력에서 역률은 0.98 이상이어야 한다.', confidence: 'high' },
+    { clause: '2.1', quote, exclude: 'duplicate', confidence: 'high' },
+  ];
   const { blocks } = save(null, twins);
+  blocks[2].rows[1][2] = '채택';
   blocks[2].rows.pop();
-  assert.equal(checkCoverage(candidates, project(blocks)).missing.filter(({ quote }) => quote === twins[0].quote).length, 1);
-  const filled = save(blocks, twins);
-  assert.deepEqual([filled.plan.added, filled.plan.skipped, filled.plan.lastId], [1, 1, 'REQ-0003']);
+  const missingTwins = (document) => checkCoverage(candidates, project(document)).missing.filter((candidate) => candidate.quote === quote);
+  assert.equal(missingTwins(blocks).length, 1);
+
+  const replay = save(blocks, twins);
+  assert.deepEqual([replay.plan.added, replay.plan.skipped, replay.plan.lastId], [0, 0, null]);
+  assert.equal(replay.plan.rejected.length, 2);
+  assert.ok(replay.plan.rejected.every(({ reason }) => /빠진 제안만/.test(reason)));
+  assert.deepEqual(replay.blocks, blocks);
+
+  const other = fixedProposals.find((proposal) => proposal.clause === '2.1' && proposal.quote !== quote);
+  const mixed = save(blocks, [...twins, other]);
+  assert.equal(mixed.plan.added, 1);
+  assert.deepEqual(mixed.plan.rejected, replay.plan.rejected);
+  assert.deepEqual(readRequirements(project(mixed.blocks)).rows.map((row) => row.quote), [quote, other.quote]);
+  assert.equal(missingTwins(mixed.blocks).length, 1);
+
+  const filled = save(blocks, [twins[1]]);
+  assert.deepEqual([filled.plan.added, filled.plan.skipped, filled.plan.lastId], [1, 0, 'REQ-0003']);
+  assert.deepEqual(filled.plan.rejected, []);
   assert.deepEqual(filled.blocks[2].rows[1], blocks[2].rows[1].map(content));
-  assert.ok(!checkCoverage(candidates, project(filled.blocks)).missing.some(({ quote }) => quote === twins[0].quote));
+  const [, { id, requirement, status, source, quote: savedQuote }] = readRequirements(project(filled.blocks)).rows;
+  assert.deepEqual([id, requirement, status, source, savedQuote], ['REQ-0003', '', '제외 제안(중복, 확신 높음)', `${sourceName} 2.1`, quote]);
+  assert.equal(missingTwins(filled.blocks).length, 0);
   const repeated = save(filled.blocks, twins);
   assert.deepEqual([repeated.plan.added, repeated.plan.skipped], [0, 2]);
-  assert.equal(save(blocks, [twins[1]]).plan.added, 1);
 });
 
 test('인용이 바뀐 기존 행과 같은 조항의 누락을 함께 돌려주고 다른 조항은 저장한다', () => {

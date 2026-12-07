@@ -88,11 +88,10 @@ export function planProposals({ sourceName, candidates, headings, proposals, nod
     } else if (unmatchedClauses.has(clause)) {
       blockedClauses.add(clause);
       reject('이 조항에 원문 후보와 맞지 않는 기존 행이 있어 누락을 보충하지 않았습니다. 인용을 원문대로 바로잡거나 직접 처리하세요.');
+    } else if (existing > 0 && group.length > count - existing) {
+      reject('같은 조항과 인용의 제안 수가 부족한 행 수보다 많아 이 그룹을 저장하지 않았습니다. 빠진 제안만 담아 다시 부르세요.');
     } else {
-      // 행이 없다면 한 후보를 여러 요구사항으로 나눈 제안을 모두 받는다. 일부 행이 남았다면 부족한 수만 받는다.
-      const add = existing === 0 ? group.length : Math.min(group.length, count - existing);
-      accepted.push(...group.slice(0, add));
-      skipped += group.length - add;
+      accepted.push(...group);
     }
   }
 
