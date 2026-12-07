@@ -11,7 +11,7 @@ import { createExtractionCache } from "./extraction-cache.mjs";
 import { convert, RotatedPageError, suggestExcludedPages } from "./rules.mjs";
 import { listConverted } from "./recent.mjs";
 import { correctionHandler } from "./correct-host.mjs";
-import { snapshotNodes, assertMapping } from "./corrections.mjs";
+import { snapshotNodes, followPdfMapping } from "./corrections.mjs";
 import { tableShapes } from "./structure.mjs";
 import { invalidateReview, pagesForPaths, reviewProgress } from "../shared/review-progress.mjs";
 import { editedBlocks } from "../shared/follow.mjs";
@@ -130,19 +130,16 @@ export function activate(context = {}) {
           if (s.pdf.sha256 === digest) {
             const current = await inspect(doc);
             documentStatus = current.status;
-            // A document whose content changed elsewhere while closed keeps its correspondence
-            // when its blocks keep their number and kinds.
-            cached = { ...s, stale: false };
-            try { assertMapping(s,current); } catch { cached.stale=true; }
-            if (!cached.stale) {
+            const followed = followPdfMapping(s, current);
+            cached = { ...(followed?.next ?? s), stale: !followed };
+            if (followed) {
               correct.remember(doc, current);
-              cached.revision = current.revision;
-              cached.snapshotNodes=snapshotNodes(current);
               cached.verificationPending=false;
               if (s.revision !== cached.revision || !s.snapshotNodes || s.verificationPending)
                 await refreshMapping(side, cached);
               if (s.revision !== cached.revision && s.snapshotNodes) {
-                cached.reviewChange = await invalidateReview(side, cached, pagesForPaths(s.blocks, editedBlocks(s.snapshotNodes, cached.snapshotNodes)));
+                const affected = followed.affected ?? pagesForPaths(s.blocks, editedBlocks(s.snapshotNodes, cached.snapshotNodes));
+                cached.reviewChange = await invalidateReview(side, cached, affected);
               }
               cached.tables=tableShapes(current.nodes);
             }

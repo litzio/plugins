@@ -1,8 +1,46 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { structureOf, sameStructure, changedRange, editedBlocks, keepHistory, savedNodes, savedStructure, topsOf } from '../follow.mjs';
+import { structureOf, sameStructure, changedRange, editedBlocks, keepHistory, savedNodes, savedStructure, topsOf, compareBlocks, relinkSource } from '../follow.mjs';
 import { applyTracker, SHOWN_WAIT_MS } from '../document-apply.mjs';
 import { followOutcome, editStatus, editReason, useContentEdit } from '../content-edit.mjs';
+
+test('outside changes keep exact matches and distribute the original boxes within each changed span', () => {
+  const sequence = names => names.map((signature, i) => ({ at: 2 * i + 1, signature,
+    kind: signature === 'figure' || signature === 'equation' ? signature : 'paragraph' }));
+  const cases = [
+    { old: ['figure'], next: ['equation'], inherited: [[1]], affected: [1] },
+    { old: ['figure', 'B'], next: ['equation', 'C'], inherited: [[1], [2]], affected: [1, 2] },
+    { old: ['B', 'C'], next: ['BC'], inherited: [[1, 2]], affected: [1, 2] },
+    { old: ['BC'], next: ['B', 'C'], inherited: [[1], [1]], affected: [1] },
+    { old: [], next: ['B'], inherited: [[]], affected: [] },
+    { old: ['B'], next: [], inherited: [], affected: [1] },
+  ];
+  for (const { old, next, inherited, affected } of cases) {
+    const before = sequence(['A', ...old, 'D']);
+    const after = sequence(['A', ...next, 'D']);
+    const blocks = before.map(({ at }, page) => ({ id: 'b' + page, path: [at], boxes: [{ page }] }));
+    const plan = compareBlocks(before, after);
+    assert.equal(plan.structural, true);
+    const moved = relinkSource(plan, blocks, 'new');
+    assert.deepEqual(moved.affected, affected);
+    assert.deepEqual(moved.changed.map(b => b.boxes.map(box => box.page)), inherited);
+    assert.deepEqual(moved.mapped, [blocks[0], { ...blocks.at(-1), path: [after.at(-1).at] }]);
+  }
+
+  // Same count and kinds, but an interior anchor is moved by a deletion and an insertion.
+  const moved = compareBlocks(sequence(['A', 'B', 'C', 'D']), sequence(['A', 'C', 'E', 'D']));
+  assert.equal(moved.structural, true);
+  assert.deepEqual([...moved.paths], [[1, 1], [5, 3], [7, 7]]);
+  assert.equal(compareBlocks(sequence(['A', 'B', 'C']), sequence(['X', 'B', 'Y'])), null);
+});
+
+test('outside changes stop when the middle comparison exceeds the cell limit', () => {
+  const sequence = signatures => signatures.map((signature, at) => ({ at, signature, kind: 'paragraph' }));
+  const before = sequence(['A', 'B', 'C', 'D']);
+  const after = sequence(['A', 'X', 'Y', 'D']);
+  assert.ok(compareBlocks(before, after, 9));
+  assert.equal(compareBlocks(before, after, 8), null);
+});
 import { mountHook } from './hook-harness.mjs';
 
 const p = (i, text, type = 'paragraph') => ({ path: [i], type, content: [{ kind: 'text', text }] });
