@@ -67,21 +67,10 @@ export function readRequirements(nodes) {
 
 export const key = (clause, quote) => JSON.stringify([clause, quote]);
 
-// 후보마다 처리됐는지 센다. 출처의 조항 번호와 인용이 후보와 같은 행이 그 후보의 행이다.
-// 같은 조항에 같은 인용의 후보가 n개면 그 행이 n개 이상이고 모두 채택 또는 제외일 때 n개가 처리된 것이다.
-export function checkCoverage(candidates, requirementNodes) {
-  const { rows, violations } = readRequirements(requirementNodes);
+// 누락 점검과 제안 저장은 같은 조항 번호와 인용으로 후보와 행을 맞춘다.
+export function matchRequirements(candidates, rows) {
   const rowsByKey = Map.groupBy(rows, (row) => key(row.clause, row.quote));
-  const countByKey = new Map();
-  for (const candidate of candidates) {
-    const at = key(candidate.clause, candidate.quote);
-    countByKey.set(at, (countByKey.get(at) ?? 0) + 1);
-  }
-  const done = (at) => {
-    const matched = rowsByKey.get(at) ?? [];
-    return matched.length >= countByKey.get(at) && matched.every((row) => FINISHED.includes(row.status));
-  };
-  const remaining = candidates.filter((candidate) => !done(key(candidate.clause, candidate.quote)));
+  const candidatesByKey = Map.groupBy(candidates, (candidate) => key(candidate.clause, candidate.quote));
   // 행이 아예 없는 후보. 같은 인용의 후보가 n개인데 행이 m개(m < n)면 뒤의 n - m개다.
   const seen = new Map();
   const missing = candidates.filter((candidate) => {
@@ -89,14 +78,27 @@ export function checkCoverage(candidates, requirementNodes) {
     seen.set(at, (seen.get(at) ?? 0) + 1);
     return seen.get(at) > (rowsByKey.get(at)?.length ?? 0);
   });
-  const unmatchedRows = rows.filter((row) => !countByKey.has(key(row.clause, row.quote)))
-    .map(({ heading, table, row, id, source, quote }) => ({ heading, table, row, id, source, quote }));
+  const unmatchedRows = rows.filter((row) => !candidatesByKey.has(key(row.clause, row.quote)));
+  return { rowsByKey, candidatesByKey, missing, unmatchedRows };
+}
+
+export const unmatchedRow = ({ heading, table, row, id, source, quote }) => ({ heading, table, row, id, source, quote });
+
+// 같은 조항에 같은 인용의 후보가 n개면 그 행이 n개 이상이고 모두 채택 또는 제외일 때 n개가 처리된 것이다.
+export function checkCoverage(candidates, requirementNodes) {
+  const { rows, violations } = readRequirements(requirementNodes);
+  const { rowsByKey, candidatesByKey, missing, unmatchedRows } = matchRequirements(candidates, rows);
+  const done = (at) => {
+    const matched = rowsByKey.get(at) ?? [];
+    return matched.length >= candidatesByKey.get(at).length && matched.every((row) => FINISHED.includes(row.status));
+  };
+  const remaining = candidates.filter((candidate) => !done(key(candidate.clause, candidate.quote)));
   return {
     counts: { candidates: candidates.length, processed: candidates.length - remaining.length, remaining: remaining.length,
       missing: missing.length },
     remaining,
     missing,
-    unmatchedRows,
+    unmatchedRows: unmatchedRows.map(unmatchedRow),
     violations,
   };
 }

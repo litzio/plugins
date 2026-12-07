@@ -15,7 +15,7 @@ litzio operation invoke local.requirements.find-candidates --input <json 파일>
 | 연산 | 입력 | 출력 |
 | --- | --- | --- |
 | `find-candidates` | `source`: 원문 리치오 문서(`.md`)의 절대 경로 | `title`: 원문 제목, `count`: 후보 수, `candidates`: `[{clause, location, quote}]` 문서 순서 |
-| `save-proposals`(쓰기) | `source`: 원문, `requirements`: 요구사항 문서의 절대 경로(없으면 만든다), `proposals`: `[{clause, quote, requirement?, confidence, exclude?}]` | `created`: 문서를 새로 만들었는지, `added`: 더한 행 수, `skipped`: 이미 행이 있는 후보라 건너뛴 제안 수, `rejected`: 저장하지 않은 제안 `[{clause, quote, reason}]`, `lastId`: 이번에 붙인 마지막 ID(없으면 `null`) |
+| `save-proposals`(쓰기) | `source`: 원문, `requirements`: 요구사항 문서의 절대 경로(없으면 만든다), `proposals`: `[{clause, quote, requirement?, confidence, exclude?}]` | `created`: 문서를 새로 만들었는지, `added`: 더한 행 수, `skipped`: 필요한 행 수를 충족해 건너뛴 제안 수, `rejected`: 저장하지 않은 제안 `[{clause, quote, reason}]`, `lastId`: 이번에 붙인 마지막 ID(없으면 `null`), `blocked`: 누락 보충을 보류한 조항의 `missing`과 `unmatchedRows`(해당할 때만) |
 | `check-coverage` | `source`: 원문, `requirements`: 요구사항 문서의 절대 경로 | `title`, `counts`: `{candidates, processed, remaining, missing}`, `remaining`: 남은 후보 `[{clause, location, quote}]`, `missing`: 그중 행이 하나도 없는 후보, `unmatchedRows`: 어느 후보와도 맞지 않는 행 `[{heading, table, row, id, source, quote}]`, `violations`: 표 규칙 위반 `[{rule, message, heading, table, row, id?}]` |
 
 - **후보 찾기**는 원문의 본문 문단·목록 항목(중첩 포함)·표 칸(머리 행 포함)·표 캡션·표 주석·그림 캡션·알림 상자·미주에서 규범 표현이 든 문장을 모두 낸다. 제목 글자는 보지 않는다. 규범/정보성 판단, 복합 문장 나누기, 다시 쓰기는 하지 않는다(비서의 일). 조항, 놓인 곳(`location`), 글자, 문장 나누기는 [입력 계약](../../contracts/requirements-input.md)을 따른다.
@@ -24,8 +24,8 @@ litzio operation invoke local.requirements.find-candidates --input <json 파일>
   - `clause`·`quote`는 `find-candidates`가 낸 후보의 것을 글자 그대로 쓴다. 한 후보를 여러 요구사항으로 나누면 같은 `clause`·`quote`로 제안을 여러 개 낸다.
   - `confidence`: `high`, `low`. 상태 칸에 `제안(확신 높음)`, `제안(확신 낮음)`으로 쓴다.
   - `exclude`: 요구사항이 아니라는 판단의 사유. `informative`, `duplicate`, `out-of-scope`, `other`이며 상태 칸에 `제외 제안(정보성, 확신 높음)`처럼 쓴다. 사람이 `제외(정보성)`으로 바꾸기 전에는 처리로 세지 않는다. `exclude`가 없으면 `requirement`가 있어야 한다.
-  - 새 행에만 ID를 붙인다. 문서에 있는 가장 큰 번호(문서 첫머리의 `마지막으로 붙인 ID: …` 문단 포함) 다음부터 매기고 그 문단을 고친다. 그래서 사람이 행을 지워도 번호를 다시 쓰지 않는다.
-  - 이미 행이 있는 후보의 제안은 건너뛰고, 원문 후보에 없는 제안은 거절한다. 같은 목록을 다시 저장해도 행이 늘지 않는다.
+  - 새 행에만 ID를 붙인다. 본문의 ID 기록과 표의 ID 중 큰 번호 다음부터 매기고 기록을 갱신한다. 기존 문서의 기록이 없거나 형식이 다르면 `invalid_id_record`로 기록 복구를 요청한다.
+  - 같은 조항·인용의 후보 수에 비해 행이 모자라면 보충한다. 해당 조항에 원문 후보와 맞지 않는 기존 행이 있으면 누락 후보와 맞지 않는 행을 함께 반환한다. 원문 후보에 없는 제안은 거절한다.
   - 새 문서는 공식 CLI의 `create`(플러그인 처리 코드가 받는 `context.cli`)로 한 번에 만든다. 있는 문서는 공개 SDK의 `readDocument` → 표 연산 → `writeDocument`(revision 확인)로 고친다. SDK에 표의 행 넣기가 없어서 행을 더할 표는 기존 칸 내용 그대로에 새 행을 붙인 표로 바꿔 넣는다. 쓰기 전에 원래 Markdown 줄이 모두 바이트 그대로 남는지 확인하고, 아니면 `unsafe_write`로 쓰지 않는다.
   - 그 밖의 오류: 요구사항 문서가 원문과 같은 파일이면 `invalid_path`, 읽은 뒤 문서가 바뀌었으면 `document_changed`, 새 문서를 만들지 못하면 `write_failed`.
 - 경로가 절대 경로의 `.md`가 아니면 `invalid_path`, 리치오 문서로 읽지 못하면 `document_unreadable` 오류다. 문서는 저장된 파일을 읽고 쓴다(편집기의 저장하지 않은 내용은 보지 않는다). 요구사항 문서를 편집기에서 고치는 중이면 저장한 뒤 제안을 저장한다.

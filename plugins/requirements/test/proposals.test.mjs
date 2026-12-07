@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { findCandidates } from '../candidates.mjs';
 import { COLUMNS, MAX_ROWS, PROPOSED, checkCoverage, readRequirements } from '../coverage.mjs';
-import { ID_RECORD, authoringFor, clauseHeadings, editsFor, keepsLines, planProposals } from '../proposals.mjs';
+import { ID_RECORD, authoringFor, clauseHeadings, editsFor, idRecordBlock, keepsLines, planProposals } from '../proposals.mjs';
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
 const specNodes = fixture('obc-customer-spec.inspect.json').nodes;
@@ -22,7 +22,8 @@ const content = (value) => typeof value === 'string' ? (value ? [{ kind: 'text',
 function project(blocks) {
   return blocks.flatMap((block, at) => {
     const index = at + 1;
-    if (block.kind !== 'table') return [{ path: [index], type: block.kind, ...(block.level ? { level: block.level } : {}), content: content(block.text) }];
+    if (block.kind !== 'table') return [{ path: [index], type: block.kind, ...(block.level ? { level: block.level } : {}),
+      ...(block.label ? { label: block.label } : {}), content: content(block.text) }];
     return [{ path: [index], type: 'table' }, ...block.rows.flatMap((cells, row) => cells.map((value, column) =>
       ({ path: [index, row, column], type: 'cell', header: row === 0, content: content(value) })))];
   });
@@ -37,9 +38,40 @@ function save(blocks, proposals) {
   const nodes = blocks && project(blocks);
   const plan = planProposals({ sourceName, candidates, headings, proposals, nodes });
   const after = !plan.added ? blocks : blocks ? apply(blocks, editsFor(nodes, plan, blocks.length + 1)) : authoringFor('요구사항', plan).inputs[0].blocks;
+  if (blocks && plan.added) after[plan.recordIndex - 1] = idRecordBlock(plan);
   return { plan, blocks: after };
 }
 const ids = (blocks) => readRequirements(project(blocks)).rows.map((row) => row.id);
+
+test('기존 문서의 ID 기록이 없거나 깨졌으면 새 행을 저장하지 않고 기록 복구를 요청한다', () => {
+  const { blocks } = save(null, fixedProposals.slice(0, 1));
+  for (const edited of [blocks.slice(1), [{ kind: 'paragraph', text: `${ID_RECORD}REQ-1` }, ...blocks.slice(1)]]) {
+    const result = save(edited, fixedProposals.slice(1, 2));
+    assert.equal(result.plan.error?.code, 'invalid_id_record');
+    assert.match(result.plan.error.message, /복구/);
+    assert.deepEqual(result.blocks, edited);
+  }
+});
+
+test('ID 기록보다 표의 ID가 크면 그 다음 번호를 쓰고 메모에 나온 번호는 세지 않는다', () => {
+  const { blocks } = save(null, fixedProposals.slice(0, 1));
+  blocks[2].rows[1][0] = 'REQ-0042';
+  blocks[2].rows[1][1] = 'REQ-9000 관련 메모';
+  blocks.push({ kind: 'paragraph', text: 'REQ-9999 관련 메모' });
+  assert.equal(save(blocks, fixedProposals.slice(1, 2)).plan.lastId, 'REQ-0043');
+});
+
+test('ID 기록 문단에 덧붙인 메모나 서식이 있으면 문단을 교체하지 않는다', () => {
+  const { blocks } = save(null, fixedProposals.slice(0, 1));
+  const prefix = blocks[0].text;
+  for (const value of [`${prefix} (검증 증거 확인 필요)`, `${prefix}\n검증 증거 확인 필요`,
+    [{ kind: 'strong', children: content(prefix) }], [...content(prefix), { kind: 'footnote', label: '1' }]]) {
+    const edited = [{ kind: 'paragraph', text: value }, ...blocks.slice(1)];
+    const result = save(edited, fixedProposals.slice(1, 2));
+    assert.equal(result.plan.error?.code, 'invalid_id_record');
+    assert.deepEqual(result.blocks, edited);
+  }
+});
 
 test('정해 둔 제안 목록을 새 문서로 저장하면 계약을 지키고 누락 점검은 모든 후보에 행이 있고 처리한 것은 없다고 센다', () => {
   const { plan, blocks } = save(null, fixedProposals);
@@ -157,22 +189,77 @@ test('표는 499행까지이고 넘치면 같은 조항 제목 아래 표를 이
   assert.equal(candidates[1].clause, candidates[0].clause);
   assert.deepEqual(merged.blocks.map((block) => block.kind === 'table' ? block.rows.length - 1 : block.kind), ['paragraph', 'heading', 499, 2]);
   assert.deepEqual(checkCoverage(candidates.slice(0, 2), project(merged.blocks)).violations, []);
+
+  const target = { kind: 'target', label: 'sec-input' };
+  const next = { kind: 'heading', level: 1, text: headings.get('2.1') };
+  const full = [...created.blocks.slice(0, 3), target, next];
+  const continued = save(full, [other]).blocks;
+  assert.equal(continued.at(-3).kind, 'table');
+  assert.deepEqual(continued.slice(-2), [target, next]);
 });
 
 test('새 조항은 원문 순서의 자리에 들어가고, 사람이 더한 문단과 모르는 제목은 그대로 둔다', () => {
   const pick = (clause) => candidates.filter((candidate) => candidate.clause === clause)
     .map(({ quote }) => ({ clause, quote, requirement: `${clause} 요구사항`, confidence: 'high' }));
   const start = save(null, [...pick('2.1'), ...pick('5.1')]).blocks;
-  const human = [...start.slice(0, 3), { kind: 'paragraph', text: '사람이 더한 메모' }, ...start.slice(3), { kind: 'heading', level: 1, text: '검토 메모' }];
+  const target = { kind: 'target', label: 'sec-overvoltage' };
+  const human = [...start.slice(0, 3), { kind: 'paragraph', text: '사람이 더한 메모' }, target, ...start.slice(3), { kind: 'heading', level: 1, text: '검토 메모' }];
   const { blocks } = save(human, [...pick('7.1'), ...pick('3.1'), ...pick('1.2')]);
-  assert.deepEqual(blocks.filter((block) => block.kind !== 'table').map((block) => block.text), [
+  assert.deepEqual(blocks.filter((block) => block.kind !== 'table' && block.kind !== 'target').map((block) => block.text), [
     `${ID_RECORD}REQ-${String(blocks.flatMap((block) => block.rows?.slice(1) ?? []).length).padStart(4, '0')}`,
     headings.get('1.2'), headings.get('2.1'), '사람이 더한 메모', headings.get('3.1'), headings.get('5.1'), '검토 메모', headings.get('7.1')]);
+  assert.equal(blocks[blocks.indexOf(target) + 1].text, headings.get('5.1'));
 });
 
-test('저장 전 확인: 원래 줄이 모두 순서대로 남아야 하고 ID 기록 줄만 바뀔 수 있다', () => {
+test('같은 조항과 인용의 후보 둘에 행이 하나만 남으면 한 행을 보충하고 재요청은 건너뛴다', () => {
+  const twins = fixedProposals.filter(({ quote }) => quote === '정격 출력에서 0.98 이상이어야 한다.');
+  assert.equal(twins.length, 2);
+  const { blocks } = save(null, twins);
+  blocks[2].rows.pop();
+  assert.equal(checkCoverage(candidates, project(blocks)).missing.filter(({ quote }) => quote === twins[0].quote).length, 1);
+  const filled = save(blocks, twins);
+  assert.deepEqual([filled.plan.added, filled.plan.skipped, filled.plan.lastId], [1, 1, 'REQ-0003']);
+  assert.deepEqual(filled.blocks[2].rows[1], blocks[2].rows[1].map(content));
+  assert.ok(!checkCoverage(candidates, project(filled.blocks)).missing.some(({ quote }) => quote === twins[0].quote));
+  const repeated = save(filled.blocks, twins);
+  assert.deepEqual([repeated.plan.added, repeated.plan.skipped], [0, 2]);
+  assert.equal(save(blocks, [twins[1]]).plan.added, 1);
+});
+
+test('인용이 바뀐 기존 행과 같은 조항의 누락을 함께 돌려주고 다른 조항은 저장한다', () => {
+  const first = fixedProposals[0];
+  const other = fixedProposals.find(({ clause }) => clause !== first.clause);
+  const { blocks } = save(null, [first]);
+  const editedRow = blocks[2].rows[1];
+  editedRow[2] = '채택';
+  editedRow[4] = `${editedRow[4]} (검토자 수정)`;
+  const coverage = checkCoverage(candidates, project(blocks));
+  const missing = coverage.missing.filter(({ clause }) => clause === first.clause);
+  assert.ok(missing.some(({ quote }) => quote === first.quote));
+  const held = save(blocks, [first]);
+  assert.equal(held.plan.added, 0);
+  assert.deepEqual(held.blocks, blocks);
+  assert.deepEqual(held.plan.blocked, { missing, unmatchedRows: coverage.unmatchedRows });
+  assert.equal(held.plan.rejected.length, 1);
+
+  const mixed = save(blocks, [first, other]);
+  assert.equal(mixed.plan.added, 1);
+  assert.deepEqual(mixed.plan.blocked, held.plan.blocked);
+  assert.deepEqual(mixed.blocks[2].rows[1], editedRow);
+
+  editedRow[4] = first.quote;
+  const repaired = save(blocks, [first]);
+  assert.equal(repaired.plan.skipped, 1);
+  assert.equal(repaired.plan.blocked, undefined);
+});
+
+test('ID 기록을 갱신하기 전에는 원래 줄이 모두 순서대로 남아야 한다', () => {
   const before = `${ID_RECORD}REQ-0002\n\n# 5.1 제목\n\n| ID | 요구사항 |\n| --- | --- |\n| REQ-0001 | 가 |\n| REQ-0002 | 나 |\n`;
-  assert.ok(keepsLines(before, before.replace('REQ-0002 | 나 |\n', 'REQ-0002 | 나 |\n| REQ-0003 | 다 |\n').replace(`${ID_RECORD}REQ-0002`, `${ID_RECORD}REQ-0003`)));
+  assert.ok(keepsLines(before, before.replace('REQ-0002 | 나 |\n', 'REQ-0002 | 나 |\n| REQ-0003 | 다 |\n')));
   assert.ok(!keepsLines(before, before.replace('| 가 |', '| 가가 |')));
   assert.ok(!keepsLines(before, before.replace('| --- | --- |', '| :-- | --- |')));
+  for (const text of [`${ID_RECORD}REQ-0002 (메모)\n`, `${ID_RECORD}REQ-0002\n같은 문단의 메모\n`,
+    `\`\`\`text\n${ID_RECORD}REQ-0002\n\`\`\`\n`]) {
+    assert.ok(!keepsLines(text, text.replace(`${ID_RECORD}REQ-0002`, `${ID_RECORD}REQ-0003`)));
+  }
 });

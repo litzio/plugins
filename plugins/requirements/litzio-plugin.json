@@ -447,6 +447,44 @@
               "string",
               "null"
             ]
+          },
+          "blocked": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["missing", "unmatchedRows"],
+            "properties": {
+              "missing": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["clause", "location", "quote"],
+                  "properties": {
+                    "clause": { "type": ["string", "null"] },
+                    "location": {
+                      "enum": ["paragraph", "list-item", "table-cell", "table-caption", "table-note", "figure-caption", "admonition", "endnote"]
+                    },
+                    "quote": { "type": "string" }
+                  }
+                }
+              },
+              "unmatchedRows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["heading", "table", "row", "id", "source", "quote"],
+                  "properties": {
+                    "heading": { "type": ["string", "null"] },
+                    "table": { "type": "integer", "minimum": 1 },
+                    "row": { "type": "integer", "minimum": 1 },
+                    "id": { "type": "string" },
+                    "source": { "type": "string" },
+                    "quote": { "type": "string" }
+                  }
+                }
+              }
+            }
           }
         }
       }

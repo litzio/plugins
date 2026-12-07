@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -67,7 +67,7 @@ test('SDK 통합: 새 문서를 공식 작성으로 만들고, 사람이 고친 
     await run(cli, 'check', requirements);
     const saved = await readFile(requirements, 'utf8');
     // 원래 줄은 ID 기록 줄 말고 모두 바이트 그대로, 같은 순서로 남는다.
-    const kept = lines(edited).filter((line) => !line.startsWith('마지막으로 붙인 ID: '));
+    const kept = lines(edited).filter((line) => line !== `마지막으로 붙인 ID: ${id(proposals.length)}`);
     let at = 0;
     for (const line of lines(saved)) if (at < kept.length && line === kept[at]) at++;
     assert.equal(at, kept.length);
@@ -84,6 +84,26 @@ test('SDK 통합: 새 문서를 공식 작성으로 만들고, 사람이 고친 
     assert.deepEqual({ ...third, rejected: third.rejected.length }, { created: false, added: 0, skipped: 0, rejected: 1, lastId: null });
     assert.equal(await readFile(requirements, 'utf8'), saved);
     await assert.rejects(async () => operations['save-proposals']({ source, requirements: source, proposals: [bad] }), { code: 'invalid_path' });
+
+    const record = `마지막으로 붙인 ID: ${id(proposals.length + 2)}`;
+    for (const invalid of [saved.replace(`${record}\n\n`, ''), saved.replace(record, `${record} (검토 메모)`)]) {
+      await writeFile(requirements, invalid);
+      await assert.rejects(operations['save-proposals']({ source, requirements, proposals }), { code: 'invalid_id_record', message: /복구/ });
+      assert.equal(await readFile(requirements, 'utf8'), invalid);
+    }
+    await writeFile(requirements, saved);
+
+    ({ revision, document } = readDocument(requirements));
+    document = updateTableCell(document, cell('REQ-0001', 4), '검토자가 고친 인용');
+    writeDocument(requirements, document, revision);
+    const editedQuote = await readFile(requirements, 'utf8');
+    const coverage = operations['check-coverage']({ source, requirements });
+    assert.equal(coverage.unmatchedRows[0].id, 'REQ-0001');
+    const held = await operations['save-proposals']({ source, requirements, proposals: [proposals[0]] });
+    assert.equal(held.added, 0);
+    assert.equal(held.rejected.length, 1);
+    assert.deepEqual(held.blocked, { missing: coverage.missing, unmatchedRows: coverage.unmatchedRows });
+    assert.equal(await readFile(requirements, 'utf8'), editedQuote);
   } finally {
     await rm(folder, { recursive: true, force: true });
   }

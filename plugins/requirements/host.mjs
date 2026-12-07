@@ -9,7 +9,7 @@ import { PluginOperationError, PluginPublicError, bodyEndIndex, getEditableDocum
 import { FileChangedError, readDocument, writeDocument } from "@litzio/plugin-sdk/node";
 import { findCandidates } from "./candidates.mjs";
 import { checkCoverage } from "./coverage.mjs";
-import { authoringFor, clauseHeadings, editsFor, keepsLines, planProposals } from "./proposals.mjs";
+import { authoringFor, clauseHeadings, editsFor, idRecordBlock, keepsLines, planProposals } from "./proposals.mjs";
 
 function checkPath(path, role) {
   if (typeof path !== "string" || !isAbsolute(path) || !/\.md$/i.test(path)) {
@@ -34,7 +34,6 @@ function read(path, role) {
 
 const insert = {
   heading: (document, index, block) => insertHeading(document, index, block.level, block.text),
-  paragraph: (document, index, block) => insertParagraph(document, index, block.text),
   table: (document, index, block) => insertTable(document, index, block.rows),
 };
 
@@ -65,6 +64,9 @@ function append(path, snapshot, nodes, plan) {
     throw new PluginPublicError("unsafe_write",
       `요구사항 문서의 기존 줄을 그대로 두고 행을 더할 수 없어 저장하지 않았습니다: ${basename(path)}. 행을 더할 조항의 마지막 표에 캡션·정렬·주석이 있으면 지우거나, 그 조항 제목 아래 열 머리만 있는 표를 새로 두세요.`);
   }
+  // 행이나 제목은 ID 기록 뒤에만 들어가므로 검증한 문단의 위치는 그대로다.
+  const index = plan.recordIndex;
+  document = insertParagraph(removeBlock(document, index), index, idRecordBlock(plan).text);
   try {
     writeDocument(path, document, snapshot.revision);
   } catch (error) {
@@ -104,12 +106,13 @@ export function activate(context = {}) {
           proposals,
           nodes,
         });
+        if (plan.error) throw new PluginPublicError(plan.error.code, plan.error.message);
         if (plan.added > 0) {
           if (snapshot) append(requirements, snapshot, nodes, plan);
           else await create(context.cli, requirements, authoringFor(`${original.title ?? basename(source, ".md")} 요구사항`, plan));
         }
-        const { added, skipped, rejected, lastId } = plan;
-        return { created: !snapshot && added > 0, added, skipped, rejected, lastId };
+        const { added, skipped, rejected, lastId, blocked } = plan;
+        return { created: !snapshot && added > 0, added, skipped, rejected, lastId, ...(blocked ? { blocked } : {}) };
       },
     },
     dispose() {},
