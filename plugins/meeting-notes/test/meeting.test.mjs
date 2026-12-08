@@ -7,9 +7,10 @@ import assert from "node:assert/strict";
 import {after, test} from "node:test";
 import {decodeAudio, inspectAudio, makeResampler, rate, waveBytes} from "../audio.mjs";
 import {createMeeting, makeAuthoring} from "../document.mjs";
-import {downloadAsset, engineAssets, engineDirectory, engineDownloadBytes, MeetingError, offlineEngineHint} from "../engine.mjs";
+import {downloadAsset, engineAssets, engineDirectory, engineDownloadBytes, MeetingError, offlineEngineHint,
+  removePreviousEngine, runChild} from "../engine.mjs";
 import {threadsFor} from "../hardware.mjs";
-import {boundary, parseSpeech, stitch, transcribe, windows} from "../transcribe.mjs";
+import {boundary, stitch, timestamps, transcribe, windows} from "../transcribe.mjs";
 import {activate} from "../host.mjs";
 
 const temporaryFolders = [];
@@ -36,24 +37,26 @@ test("CUDA is additional for NVIDIA online and optional in the offline folder", 
   const gpu = engineAssets(true);
   assert.deepEqual(engineAssets(true, false), base);
   assert.deepEqual(gpu.slice(0, -1), base);
-  assert.equal(gpu.at(-1).name, "whisper-cublas-12.4.0-bin-x64.zip");
-  assert.equal(await engineDownloadBytes(dir, false), 579020142);
-  assert.equal(await engineDownloadBytes(dir, true), 1038848457);
+  assert.equal(gpu.at(-1).name, "crispasr-windows-x86_64-cuda13.zip");
+  assert.equal(await engineDownloadBytes(dir, false), 293540348);
+  assert.equal(await engineDownloadBytes(dir, true), 908609147);
   await writeFile(join(dir, gpu.at(-1).name + ".part"), "123");
-  assert.equal(await engineDownloadBytes(dir, true), 1038848454);
+  assert.equal(await engineDownloadBytes(dir, true), 908609144);
 });
 
 for (const outcome of ["launch", "memory", "internal CPU"]) {
   test(`CUDA ${outcome} continues on CPU with the correct chunk and engine choice`, async () => {
     const dir = await temporary();
     const path = join(dir, "public.wav");
-    await writeFile(path, waveBytes(new Int16Array(110 * rate).fill(1000)));
+    await writeFile(path, waveBytes(new Int16Array(310 * rate).fill(1000)));
     const inference = [];
-    const segment = (text) => ({offsets: {from: 10000, to: 12000}, text});
-    const result = await transcribe(path, dir, {exe: "cpu", gpuExe: "cuda", vadExe: "vad", model: "model", vad: "vad-model"},
+    const segment = (text) => ({text, words: [{offsets: {from: 10000, to: 12000}, text}]});
+    const result = await transcribe(path, dir, {exe: "cpu", gpuExe: "cuda", model: "model"},
       "ko", signal(), () => {}, {threads: async () => 6, run: async (bin, args, options) => {
         assert.equal(options.belowNormal, true);
-        if (bin === "vad") return {code: 0, stdout: "Detected 1 speech segments:\nSpeech segment 0: start = 0.00, end = 10000.00\n"};
+        assert.deepEqual(args.slice(0, 2), ["--backend", "cohere_v2"]);
+        assert.equal(args[args.indexOf("-l") + 1], "ko");
+        assert.ok(args.includes("-ojf"));
         inference.push(bin);
         const json = args.at(-1) + ".json";
         if (bin === "cuda") {
@@ -109,22 +112,62 @@ test("AAC-LC decodes while HE-AAC and ALAC are rejected during preflight", async
   }
 });
 
-test("Silero cuts choose the longest eligible silence, or 90 seconds with overlapping context", async () => {
-  const speech = parseSpeech("Detected 3 speech segments:\nSpeech segment 0: start = 0.00, end = 5800.00\n" +
-    "Speech segment 1: start = 6200.00, end = 7100.00\nSpeech segment 2: start = 8000.00, end = 10000.00\n");
-  assert.deepEqual(boundary(speech), {at: 75.5 * rate, context: 0});
-  assert.deepEqual(boundary([{from: 0, to: 100 * rate}]), {at: 90 * rate, context: 5 * rate});
-  assert.deepEqual(boundary([{from: 0, to: 60 * rate}, {from: 60.1 * rate, to: 100 * rate}]),
-    {at: 90 * rate, context: 5 * rate});
-  assert.throws(() => parseSpeech("Detected 1 speech segments:"), /구간을 확인하지 못했습니다/);
+test("PCM cuts use the longest eligible silence, or 300 seconds with overlapping context", async () => {
+  const audio = new Int16Array(603 * rate).fill(1000);
+  audio.fill(0, 255 * rate, 255.1 * rate);
+  assert.deepEqual(boundary(audio), {at: 300 * rate, context: 5 * rate});
+  audio.fill(30, 260 * rate, 261 * rate);
+  audio.fill(30, 290 * rate, 292 * rate);
+  assert.deepEqual(boundary(audio), {at: 291 * rate, context: 0});
 
-  const audio = new Int16Array(183 * rate);
+  audio.fill(1000);
   const bounds = [];
-  for await (const item of windows([audio.subarray(0, 22000), audio.subarray(22000)],
-    async (samples) => [{from: 0, to: samples.length}])) {
+  for await (const item of windows([audio.subarray(0, 22000), audio.subarray(22000)])) {
     bounds.push([item.start / rate, item.from / rate, item.to / rate, item.samples.length / rate]);
   }
-  assert.deepEqual(bounds, [[0, 0, 90, 95], [85, 90, 180, 98], [175, 180, 183, 8]]);
+  assert.deepEqual(bounds, [[0, 0, 300, 305], [295, 300, 600, 308], [595, 600, 603, 8]]);
+});
+
+test("full JSON retains Korean body spacing across aligned words and uses word times for headings", async () => {
+  const json = JSON.parse(await readFile(new URL("./fixtures/nano-ko.json", import.meta.url), "utf8"));
+  const segments = timestamps(json.transcription, {start: 290 * rate, samples: {length: 30 * rate}});
+  assert.deepEqual(segments.map(({from}) => from), [290200, 290600, 291000, 305000, 305400]);
+  const blocks = makeAuthoring("표본", {seconds: 320, language: "ko", segments}).inputs[0].blocks.slice(2);
+  assert.deepEqual(blocks.map((block) => block.text), [
+    "00:00", "[00:04:50] 한글 띄어쓰기, 그대로예요.", "00:05", "[00:05:05] 다음 안건입니다.",
+  ]);
+});
+
+test("old files are removed by exact name and supplied folders are preserved", async () => {
+  const root = await temporary();
+  const legacy = join(root, "whisper-v1.8.6");
+  await mkdir(join(legacy, "Release"), {recursive: true});
+  await writeFile(join(legacy, "Release", "whisper-cli.exe"), "old");
+  const model = join(legacy, "ggml-large-v3-turbo-q5_0.bin");
+  await writeFile(model, "old");
+  const unknown = join(legacy, "user-file.txt");
+  await writeFile(unknown, "keep");
+  const external = await temporary();
+  const outside = join(external, "ggml-large-v3-turbo-q5_0.bin");
+  await writeFile(outside, "keep");
+  await removePreviousEngine(root, legacy);
+  assert.equal(await readFile(model, "utf8"), "old");
+  await removePreviousEngine(root, external);
+  assert.equal(await readFile(outside, "utf8"), "keep");
+  assert.equal(await readFile(unknown, "utf8"), "keep");
+  await assert.rejects(stat(model), {code: "ENOENT"});
+  await assert.rejects(stat(join(legacy, "Release")), {code: "ENOENT"});
+});
+
+test("abort waits for a running child to exit", async () => {
+  const controller = new AbortController();
+  let pid;
+  await assert.rejects(runChild(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    signal: controller.signal,
+    onSpawn: (childPid) => { pid = childPid; controller.abort(); },
+  }), {name: "AbortError"});
+  assert.ok(pid > 0);
+  assert.throws(() => process.kill(pid, 0), {code: "ESRCH"});
 });
 
 test("seam reconciliation keeps a long number whole despite different words in the alternatives", () => {

@@ -1,6 +1,14 @@
 const languages = [
   {value: "auto", label: "자동"}, {value: "ko", label: "한국어"}, {value: "en", label: "영어"},
 ];
+const crispAsrRelease = "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.57/";
+const nanoModel = "cohere-transcribe-2-nano-q4_k.gguf";
+const offlineFiles = [
+  {name: "crispasr-windows-x86_64-cpu.zip", size: "9.9 MB", url: crispAsrRelease},
+  {name: nanoModel, size: "283.6 MB",
+    url: "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/9a191d6b52e9f34aeb69411cb801c0ec4931f857/"},
+  {name: "crispasr-windows-x86_64-cuda13.zip", size: "615.1 MB · NVIDIA 선택", url: crispAsrRelease},
+];
 const statuses = {
   not_found: {tone: "neutral", label: "대기 중"},
   setup: {tone: "progress", label: "준비 중"},
@@ -173,7 +181,7 @@ export default function Screen({React, ui, invoke, pickPath, openDocument}) {
   }
 
   return <>{notifications}<ui.ScreenLayout width="narrow"
-    description="녹음 파일을 이 PC에서 전사합니다. 다른 탭으로 이동하거나 회의록 탭을 닫은 뒤 다시 열어도 진행을 확인할 수 있습니다."
+    description="Cohere Transcribe 2 Nano로 이 PC에서 전사합니다. 다른 탭으로 이동하거나 회의록 탭을 닫은 뒤 다시 열어도 진행을 확인할 수 있습니다."
     details={running ? job.name : undefined}
     status={<ui.Status {...currentStatus}/>}
     actions={!offline && <>
@@ -206,6 +214,11 @@ export default function Screen({React, ui, invoke, pickPath, openDocument}) {
         <section style={{...spacing, marginTop: "var(--space-4)", justifyItems: "start"}}>
           <ui.Button disabled={waiting} onClick={chooseFolder}>전사 엔진 파일 위치 지정</ui.Button>
           {folder && <p style={muted}>{fileName(folder)} <ui.Button variant="ghost" onClick={() => setFolder(null)}>지정 해제</ui.Button></p>}
+          <p style={muted}>다운로드한 파일을 이름 그대로 한 폴더에 두세요.</p>
+          <ul style={{...muted, paddingInlineStart: "var(--space-4)"}}>
+            {offlineFiles.map(({name, size, url}) =>
+              <li key={name}><a href={url + name} target="_blank" rel="noreferrer">{name}</a> · {size}</li>)}
+          </ul>
         </section>
       </details>
       {job?.downloadBytes > 0 && !folder && <p style={muted}>전사를 시작하면 전사 엔진 약 {

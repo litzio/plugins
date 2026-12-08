@@ -1,0 +1,16 @@
+{
+  "crispasr": {"backend": "cohere_v2", "language": "ko"},
+  "transcription": [
+    {
+      "offsets": {"from": 200, "to": 16000},
+      "text": "한글 띄어쓰기, 그대로예요. 다음 안건입니다.",
+      "words": [
+        {"text": "한글", "offsets": {"from": 200, "to": 550}},
+        {"text": "띄어쓰기,", "offsets": {"from": 600, "to": 950}},
+        {"text": "그대로예요.", "offsets": {"from": 1000, "to": 1700}},
+        {"text": "다음", "offsets": {"from": 15000, "to": 15300}},
+        {"text": "안건입니다.", "offsets": {"from": 15400, "to": 16000}}
+      ]
+    }
+  ]
+}

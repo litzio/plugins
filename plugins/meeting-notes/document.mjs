@@ -1,9 +1,9 @@
 import {lstat, writeFile} from "node:fs/promises";
 import {basename, dirname, extname, join} from "node:path";
 import {MeetingError, runChild} from "./engine.mjs";
+import {sentenceEnd} from "./transcribe.mjs";
 
 const fiveMinutes = 300000;
-const sentenceEnd = /[.!?。！？]["'”’」』)\]]*\s*$/u;
 const time = (ms, showSeconds) => {
   const seconds = Math.floor(ms / 1000);
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, ...(showSeconds ? [seconds % 60] : [])]
@@ -17,7 +17,7 @@ export function makeAuthoring(title, transcript, now = new Date()) {
   const blocks = [
     {kind: "paragraph", text: "비서에게 “이 문서에서 결정한 일, 담당자, 기한을 정리해 줘”라고 요청해 보세요."},
     {kind: "paragraph", text: "작성일 " + date.format(now) + " · 길이 " + time(transcript.seconds * 1000, true) +
-      " · 언어 " + language + " · Whisper large-v3-turbo Q5_0 + Silero VAD"},
+      " · 언어 " + language + " · Cohere Transcribe 2 Nano"},
   ];
   const paragraphs = [];
   let endsSentence = false;
@@ -28,7 +28,7 @@ export function makeAuthoring(title, transcript, now = new Date()) {
         Math.max(segment.to, previous.to) - previous.from <= 60000 &&
         !(endsSentence && (previous.to - previous.from >= 30000 || previous.group !== group))) {
       previous.to = Math.max(previous.to, segment.to);
-      previous.text += " " + segment.text;
+      previous.text += (segment.separator ?? " ") + segment.text;
     } else {
       paragraphs.push({...segment, group});
     }
