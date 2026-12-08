@@ -25,7 +25,11 @@ export default `
 .jd .bar{height:6px;border-radius:6px;background:var(--j-soft)}
 .jd .bar span{display:block;height:100%;border-radius:inherit;background:var(--j-accent)}
 .jd .due{display:flex;width:100%;justify-content:space-between;align-items:center;gap:var(--space-2,8px);text-align:left;background:transparent;border:0;border-bottom:1px solid var(--j-border);padding:var(--space-3,12px) 0}
-.jd .due:last-child{border:0}.jd .due span:first-child{display:grid;gap:3px}
+.jd .due:last-child{border:0}
+.jd .due > span{display:grid;min-width:0;gap:3px;overflow-wrap:anywhere}
+.jd .due > small{flex:none}
+.jd .due > small,.jd .chartcol > small,.jd .ticket .between:last-child > small,
+.jd .metrics span,.jd .barrow > b,.jd .pagination > small{white-space:nowrap}
 .jd .key{color:var(--j-accent);font-family:var(--font-family-mono,monospace);font-size:var(--font-size-xs,12px);font-weight:600}
 .jd .chartbody{position:relative;min-height:192px;display:flex;align-items:stretch;margin-top:var(--space-4,16px)}
 .jd .chartlines{position:absolute;top:0;left:0;width:100%;height:168px;pointer-events:none;background:repeating-linear-gradient(to top,transparent 0,transparent 24%,var(--j-border) 24%,var(--j-border) 25%)}
