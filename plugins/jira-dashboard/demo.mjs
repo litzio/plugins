@@ -1,3 +1,4 @@
+import { translator } from "./messages.mjs";
 import { dateFields, schema } from "./jql.mjs";
 export { createJql, dateFields, schema } from "./jql.mjs";
 
@@ -81,11 +82,14 @@ export function searchDemo(filters, sort) {
 }
 
 export function parseDemoJql(source) {
+  function syntaxError(messageKey, ...messageArgs) {
+    return Object.assign(new Error(translator("en")(messageKey, ...messageArgs)), { messageKey, messageArgs });
+  }
   const tokens = source.match(/"(?:\\.|[^"\\])*"|>=|<=|[=~,()]|[\w-]+|[^\s]/g) || [];
   let cursor = 0;
   const peek = () => tokens[cursor]?.toUpperCase();
   const require = expected => {
-    if (peek() !== expected) throw new Error("Expected " + expected + " near token " + (cursor + 1) + ".");
+    if (peek() !== expected) throw syntaxError("Expected {0} near token {1}.", expected, cursor + 1);
     cursor++;
   };
   const value = () => {
@@ -97,7 +101,7 @@ export function parseDemoJql(source) {
   while (cursor < tokens.length && peek() !== "ORDER") {
     const name = tokens[cursor++]?.toLowerCase();
     const field = Object.keys(schema).find(key => schema[key][1] === name);
-    if (!field) throw new Error("Unsupported demo field near token " + cursor + ".");
+    if (!field) throw syntaxError("Unsupported demo field near token {0}.", cursor);
     const operator = tokens[cursor++]?.toUpperCase();
     if (operator === "IN" && !dateFields.includes(field) && field !== "summary") {
       require("(");
@@ -113,7 +117,7 @@ export function parseDemoJql(source) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("Enter dates as YYYY-MM-DD.");
       pair[operator === ">=" ? 0 : 1] = date;
       filters[field] = pair;
-    } else throw new Error("Unsupported demo operator near token " + cursor + ".");
+    } else throw syntaxError("Unsupported demo operator near token {0}.", cursor);
     if (peek() === "ORDER" || cursor === tokens.length) break;
     require("AND");
     if (cursor === tokens.length || peek() === "ORDER") throw new Error("Add a condition after AND.");
@@ -141,7 +145,7 @@ export function demoDetail(issue) {
       { author: people.find(person => person.id === issue.reporter).name, date: issue.updated, text: "Added a reproducible example to the release review." },
       { author: people.find(person => person.id === issue.assignee).name, date: issue.updated, text: "I will check the acceptance criteria and update the team." },
     ],
-    attachments: [{ name: "acceptance-notes.txt", size: "2 KB" }],
+    attachments: [{ name: "acceptance-notes.txt", size: 2 }],
     history: [{ date: issue.created, text: "Issue created" }, { date: issue.updated, text: "Status set to " + issue.status }],
   };
 }

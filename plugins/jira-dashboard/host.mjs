@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { PluginPublicError } from "@litzio/plugin-sdk";
 import { JiraClient, JiraError, normalizeBaseUrl } from "./jira.ts";
+import { translator } from "./messages.mjs";
 import { createWorkspace } from "./workspace.mjs";
 
 export function activate(context) {
@@ -19,27 +20,29 @@ export function activate(context) {
     } catch { invalidUrl = true; }
   }
 
-  function message(error) {
-    return error instanceof JiraError ? error.message
+  function message(error, t) {
+    return t(error instanceof JiraError ? error.message
       : error?.name === "TimeoutError" ? "The Jira request timed out."
-        : error?.name === "AbortError" ? "The Jira request was cancelled." : "Unable to reach Jira.";
+        : error?.name === "AbortError" ? "The Jira request was cancelled." : "Unable to reach Jira.");
   }
 
-  async function connection() {
-    if (!workspace) return { ok: false, message: invalidUrl ? "Check the Jira Base URL." : "Enter the Base URL and PAT in plugin settings." };
+  async function connection({ language } = {}) {
+    const t = translator(language);
+    if (!workspace) return { ok: false, message: t(invalidUrl ? "Check the Jira Base URL." : "Enter the Base URL and PAT in plugin settings.") };
     try {
       const user = await workspace.identity(undefined, true);
-      return { ok: true, message: ("Connected as " + user.name).slice(0, 300) };
+      return { ok: true, message: t("Connected as {0}", user.name).slice(0, 300) };
     } catch (error) {
-      return { ok: false, message: message(error) };
+      return { ok: false, message: message(error, t) };
     }
   }
 
   async function invoke(operation, input) {
-    if (!workspace) throw new PluginPublicError("jira_setup", "Enter the Base URL and PAT in plugin settings.");
+    const t = translator(input?.language);
+    if (!workspace) throw new PluginPublicError("jira_setup", t("Enter the Base URL and PAT in plugin settings."));
     const { requestId } = input ?? {};
     if (operations.size >= 32 || typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{1,110}$/.test(requestId) || operations.has(requestId)) {
-      throw new PluginPublicError("jira_request", "The request is unavailable. Try again.");
+      throw new PluginPublicError("jira_request", t("The request is unavailable. Try again."));
     }
     const controller = new AbortController();
     operations.set(requestId, controller);
@@ -47,7 +50,7 @@ export function activate(context) {
       return await operation(input, controller.signal);
     } catch (error) {
       const code = error instanceof JiraError && error.status ? "jira_http_" + error.status : "jira_unavailable";
-      throw new PluginPublicError(code, message(error));
+      throw new PluginPublicError(code, message(error, t));
     } finally {
       operations.delete(requestId);
     }
@@ -56,7 +59,7 @@ export function activate(context) {
   return {
     status: () => ({ available: true, message: workspace ? "Jira configured" : "Demo available" }),
     operations: {
-      connection: () => connection(),
+      connection,
       configuration: () => ({ configured: Boolean(workspace), invalidUrl }),
       identity: input => invoke(async (_input, signal) => {
         const account = await workspace.identity(signal);

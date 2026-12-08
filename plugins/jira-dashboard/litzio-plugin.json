@@ -1,8 +1,8 @@
 {
   "id": "local.jira-dashboard",
   "name": "Jira Dashboard",
-  "version": "0.2.0",
-  "description": "Jira 이슈의 지표와 기한, 검색 결과를 확인합니다. 플러그인 SDK 0.35.0 이상이 필요합니다.",
+  "version": "0.3.0",
+  "description": "Jira 이슈의 지표와 기한, 검색 결과를 확인합니다. 플러그인 SDK 0.35.0 이상이 필요하며, SDK 0.38.0 이상에서 리치오 화면 언어를 따릅니다.",
   "icon": "LayoutDashboard",
   "entry": "host.mjs",
   "screen": "screen.jsx",
@@ -32,6 +32,9 @@
       "effect": "read",
       "inputSchema": {
         "type": "object",
+        "properties": {
+          "language": { "type": "string" }
+        },
         "additionalProperties": false
       },
       "outputSchema": {
