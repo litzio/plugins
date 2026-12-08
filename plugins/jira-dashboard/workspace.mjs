@@ -1,3 +1,4 @@
+import { translator } from "./messages.mjs";
 import { JiraError } from "./jira.ts";
 import { createJql, dateFields, schema, whereJql } from "./jql.mjs";
 
@@ -147,7 +148,8 @@ export function createWorkspace(client, base) {
       return { total: page.total, counts: { ...counts, resolved }, sample: [...new Map(sample.map(row => [row.id, row])).values()],
         recent: page.rows.slice(0, 2), due, at: page.at };
     },
-    async detail({ key, tab, startAt = 0 }, signal) {
+    async detail({ key, tab, startAt = 0, language }, signal) {
+      const t = translator(language);
       const category = { Overview: "overview", Comments: "comments", Attachments: "attachments", History: "history" }[tab];
       if (!category) throw new JiraError(400, "Unknown issue section.");
       const data = await client.detail(key, category, startAt, signal);
@@ -155,14 +157,14 @@ export function createWorkspace(client, base) {
         const items = array(data?.comments).map(entry => ({ author: actor(entry.author)?.name, date: date(entry.created), text: typeof entry.body === "string" ? entry.body : "" }));
         return { comments: items, next: items.length && startAt + items.length < data.total ? startAt + items.length : null };
       }
-      if (category === "attachments") return { attachments: array(data?.fields?.attachment).map(file => ({ name: file.filename, size: file.size + " bytes" })) };
+      if (category === "attachments") return { attachments: array(data?.fields?.attachment).map(file => ({ name: file.filename, size: t("{0} bytes", file.size) })) };
       if (category === "history") return { history: array(data?.changelog?.histories).slice(-100).reverse().map(entry => ({
         date: date(entry.created), text: array(entry.items).map(change => [change.field, change.fromString, change.toString].filter(Boolean).join(" · ")).join("\n"),
       })), historyLimited: Number(data?.changelog?.total) > 100 };
       const f = data?.fields ?? {};
       return { description: typeof f.description === "string" ? f.description : "", labels: array(f.labels),
-        relationships: [relation(f.parent, base, "Parent"), ...array(f.subtasks).map(value => relation(value, base, "Subtask")),
-          ...array(f.issuelinks).map(value => relation(value.outwardIssue ?? value.inwardIssue, base, "Related"))].filter(Boolean) };
+        relationships: [relation(f.parent, base, t("Parent")), ...array(f.subtasks).map(value => relation(value, base, t("Subtask"))),
+          ...array(f.issuelinks).map(value => relation(value.outwardIssue ?? value.inwardIssue, base, t("Related")))].filter(Boolean) };
     },
   };
 }
