@@ -59,7 +59,7 @@ export function activate(context) {
   return {
     status: () => ({ available: true, message: workspace ? "Jira configured" : "Demo available" }),
     operations: {
-      connection,
+      connection: input => connection(input),
       configuration: () => ({ configured: Boolean(workspace), invalidUrl }),
       identity: input => invoke(async (_input, signal) => {
         const account = await workspace.identity(signal);
