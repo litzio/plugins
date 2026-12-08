@@ -1,30 +1,30 @@
 import {createHash} from "node:crypto";
 import {createReadStream, createWriteStream} from "node:fs";
-import {copyFile, mkdir, readFile, rename, stat, statfs, unlink, writeFile} from "node:fs/promises";
-import {join} from "node:path";
+import {copyFile, lstat, mkdir, readFile, rename, rmdir, stat, statfs, unlink, writeFile} from "node:fs/promises";
+import {dirname, join, sep} from "node:path";
 import {Readable, Transform} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {spawn} from "node:child_process";
 import {constants, setPriority} from "node:os";
 
 const assets = [
-  {name: "whisper-bin-x64.zip", label: "실행 파일", size: 4093849, sha: "b07ea0b1b4115a38e1a7b07debf581f0b77d999925f8acb8f39d322b0ba0a822",
-    url: "https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.6/whisper-bin-x64.zip"},
-  {name: "ggml-large-v3-turbo-q5_0.bin", label: "음성 모델", size: 574041195, sha: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/98aa99a0a9db05ae2342309f5096248665f7cba3/ggml-large-v3-turbo-q5_0.bin"},
-  {name: "ggml-silero-v6.2.0.bin", label: "음성 구간 모델", size: 885098, sha: "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
-    url: "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin"},
+  {name: "crispasr-windows-x86_64-cpu.zip", label: "실행 파일", size: 9898428,
+    extractedSize: 22765712, sha: "08beddf6eb2fed9e4c099211945e0ddb591c16b8825edee46b664a2b2d04807e",
+    url: "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.57/crispasr-windows-x86_64-cpu.zip"},
+  {name: "cohere-transcribe-2-nano-q4_k.gguf", label: "음성 모델", size: 283641920,
+    sha: "8371a9b6f043166d2775094de78bf070f949959abb5739be247c5300b8deb3b6",
+    url: "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/9a191d6b52e9f34aeb69411cb801c0ec4931f857/cohere-transcribe-2-nano-q4_k.gguf"},
 ];
 const cuda = {
-  name: "whisper-cublas-12.4.0-bin-x64.zip", label: "그래픽 가속 파일", size: 459828315,
-  extractedSize: 680688128,
-  sha: "63b70c91fe2fd7449865c45f6422ab628439eacc6985d8309c77bfb65cc68a19",
-  url: "https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.6/whisper-cublas-12.4.0-bin-x64.zip",
+  name: "crispasr-windows-x86_64-cuda13.zip", label: "그래픽 가속 파일", size: 615068799,
+  extractedSize: 772850656,
+  sha: "9f9f15195794cb9b284bac6d5d0ea7b3e10bcd0d3a8d01d477de0c34625e844c",
+  url: "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.57/crispasr-windows-x86_64-cuda13.zip",
 };
-const engineFiles = ["whisper-cli.exe", "whisper-vad-speech-segments.exe",
-  "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll"];
-const cudaFiles = engineFiles.filter((name) => name !== "whisper-vad-speech-segments.exe")
-  .concat("ggml-cuda.dll", "cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll");
+const notices = ["LICENSE", "THIRD_PARTY_NOTICES.txt"];
+const engineFiles = ["crispasr.exe", "openblas.dll", ...notices];
+const cudaFiles = ["crispasr.exe", "crispasr.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll",
+  "ggml-cuda.dll", "cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll", ...notices];
 const pathOf = (dir, asset) => join(dir, asset.name);
 export const engineAssets = (nvidia, allowCuda = true) => nvidia && allowCuda ? [...assets, cuda] : assets;
 const fileSize = async (path) => (await stat(path).catch((error) => {
@@ -63,7 +63,7 @@ function networkFailure(asset, url, error) {
     : networkReasons.get(code) ?? "네트워크 연결에 실패했습니다";
   return downloadFailure(asset, url, `${reason} (${code}).`, certificate);
 }
-export const engineDirectory = (dir) => join(dir, "whisper-v1.8.6");
+export const engineDirectory = (dir) => join(dir, "crispasr-v0.8.57");
 export async function engineAvailable(dir) {
   if (!dir) return false;
   for (const asset of assets) if (await fileSize(pathOf(dir, asset)) !== asset.size) return false;
@@ -169,7 +169,7 @@ export function runChild(bin, args, {signal, onSpawn, onExit, cancellable = true
     });
     child.stderr.setEncoding("utf8").on("data", (chunk) => {
       const combined = stderr + chunk;
-      usedGpu ||= /whisper_backend_init_gpu: using CUDA\d+ backend/.test(combined);
+      usedGpu ||= /cohere_v2: encoder [^\r\n]*, backend CUDA\d+/.test(combined);
       stderr = combined.slice(-8192);
     });
     child.once("error", (error) => { spawnError = error; });
@@ -226,7 +226,7 @@ export async function prepareEngine(dir, source, signal, report, {nvidia = false
       (bytes) => report((completed + bytes) / totalBytes, "전사 엔진을 내려받는 중"), fetchAsset);
     completed += asset.size;
   }
-  const release = await extractEngine(dir, assets[0], dir, engineFiles, signal, childOptions);
+  const release = await extractEngine(dir, assets[0], engineFiles, signal, childOptions);
   let gpuExe, gpuWarning;
   if (selected.includes(cuda)) {
     try {
@@ -237,9 +237,7 @@ export async function prepareEngine(dir, source, signal, report, {nvidia = false
       }
       await prepareAsset(dir, cuda, source, signal,
         (bytes) => report((completed + bytes) / totalBytes, "그래픽 가속 파일을 내려받는 중"), fetchAsset);
-      const cudaDir = join(dir, "cuda-12.4");
-      await mkdir(cudaDir, {recursive: true});
-      const gpuRelease = await extractEngine(dir, cuda, cudaDir, cudaFiles, signal, childOptions);
+      const gpuRelease = await extractEngine(dir, cuda, cudaFiles, signal, childOptions);
       gpuExe = join(gpuRelease, cudaFiles[0]);
     } catch (error) {
       signal.throwIfAborted();
@@ -248,15 +246,18 @@ export async function prepareEngine(dir, source, signal, report, {nvidia = false
       gpuWarning = "그래픽 가속 파일을 준비하지 못해 CPU로 전사했습니다. " + reason;
     }
   }
+  signal.throwIfAborted();
+  await removePreviousEngine(dirname(dir), source);
   report(1, "전사 엔진 준비 완료");
-  return {exe: join(release, engineFiles[0]), vadExe: join(release, engineFiles[1]), gpuExe, gpuWarning,
-    model: pathOf(dir, assets[1]), vad: pathOf(dir, assets[2])};
+  return {exe: join(release, engineFiles[0]), gpuExe, gpuWarning, model: pathOf(dir, assets[1])};
 }
 
-async function extractEngine(assetDir, asset, dir, files, signal, childOptions) {
-  const release = join(dir, "Release");
+async function extractEngine(dir, asset, files, signal, childOptions) {
+  const prefix = asset.name.slice(0, -4);
+  const release = join(dir, prefix);
+  const receipt = join(release, "verified.json");
   let recorded;
-  try { recorded = JSON.parse(await readFile(join(dir, "verified.json"), "utf8")); } catch {}
+  try { recorded = JSON.parse(await readFile(receipt, "utf8")); } catch {}
   let intact = Boolean(recorded);
   if (intact) {
     for (const name of files) {
@@ -267,11 +268,40 @@ async function extractEngine(assetDir, asset, dir, files, signal, childOptions) 
   if (!intact) {
     if (asset.extractedSize) await checkSpace(dir, asset.extractedSize);
     const extracted = await runChild(join(process.env.SystemRoot ?? "C:/Windows", "System32", "tar.exe"),
-      ["-xf", pathOf(assetDir, asset), "-C", dir, ...files.map((name) => "Release/" + name)], {...childOptions, signal});
+      ["-xf", pathOf(dir, asset), "-C", dir, ...files.map((name) => prefix + "/" + name)], {...childOptions, signal});
     if (extracted.code !== 0) throw new MeetingError("전사 엔진의 압축을 풀 수 없습니다.");
     const hashes = {};
     for (const name of files) hashes[name] = await digest(join(release, name), signal);
-    await writeFile(join(dir, "verified.json"), JSON.stringify(hashes));
+    await writeFile(receipt, JSON.stringify(hashes));
   }
   return release;
+}
+
+// Only migrate files written by 0.3.0, after the replacement is verified.
+export async function removePreviousEngine(data, source) {
+  const legacy = join(data, "whisper-v1.8.6");
+  const supplied = source?.toLowerCase();
+  const owned = legacy.toLowerCase();
+  if (supplied && (supplied === owned || supplied.startsWith(owned + sep))) return;
+  const localDirectory = async (path) => (await lstat(path).catch(() => null))?.isDirectory();
+  if (!await localDirectory(legacy)) return;
+  const cpu = ["whisper-cli.exe", "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll"];
+  const files = ["whisper-bin-x64.zip", "ggml-large-v3-turbo-q5_0.bin", "ggml-silero-v6.2.0.bin",
+    "whisper-cublas-12.4.0-bin-x64.zip"];
+  async function clean(path, names) {
+    // Locked files can be retried on the next successful preparation.
+    for (const name of names) await remove(join(path, name)).catch(() => {});
+    await rmdir(path).catch(() => {});
+  }
+  const release = join(legacy, "Release");
+  if (await localDirectory(release)) await clean(release, [...cpu, "whisper-vad-speech-segments.exe"]);
+  const gpu = join(legacy, "cuda-12.4");
+  if (await localDirectory(gpu)) {
+    const gpuRelease = join(gpu, "Release");
+    if (await localDirectory(gpuRelease)) {
+      await clean(gpuRelease, [...cpu, "ggml-cuda.dll", "cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll"]);
+    }
+    await clean(gpu, ["verified.json"]);
+  }
+  await clean(legacy, [...files, ...files.map((name) => name + ".part"), "verified.json"]);
 }
