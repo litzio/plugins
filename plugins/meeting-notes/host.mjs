@@ -1,6 +1,7 @@
 import {randomUUID} from "node:crypto";
 import {mkdir, readdir, realpath, rmdir, stat, unlink} from "node:fs/promises";
 import {basename, isAbsolute, join} from "node:path";
+import {PluginPublicError} from "@litzio/plugin-sdk";
 import {inspectAudio} from "./audio.mjs";
 import {createMeeting} from "./document.mjs";
 import {engineDirectory, engineAvailable, engineDownloadBytes, MeetingError, offlineEngineHint, prepareEngine} from "./engine.mjs";
@@ -210,7 +211,11 @@ export function activate(context) {
           return await inspectAudio(await localPath(path));
         } catch (error) { return {message: failure(error)}; }
       }),
-      start: (input) => serial(async () => start(await load(), input)),
+      start: (input) => serial(async () => {
+        const reply = await start(await load(), input);
+        if (reply.rejected) throw new PluginPublicError("start_rejected", reply.rejected);
+        return reply;
+      }),
       retry: ({id}) => serial(async () => {
         const saved = await load();
         if (saved.job?.id !== id || !["failed", "cancelled"].includes(saved.job.state)) {

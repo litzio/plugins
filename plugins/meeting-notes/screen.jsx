@@ -107,11 +107,16 @@ export default function Screen({React, ui, invoke, pickPath, openDocument}) {
       const input = {path: file.path, language};
       if (folder) input.sourceFolder = folder;
       request.current++;
-      const reply = await invoke("start", input);
-      request.current++;
-      if (reply.rejected) { reportFailure(reply.rejected); return; }
-      setJob({...job, ...reply});
-      setFile(null);
+      try {
+        const reply = await invoke("start", input);
+        setJob({...job, ...reply});
+        setFile(null);
+      } catch (reason) {
+        if (reason?.code !== "start_rejected") throw reason;
+        reportFailure(reason.message);
+      } finally {
+        request.current++;
+      }
     }, "전사를 시작할 수 없습니다.");
   }
 

@@ -1,9 +1,9 @@
 {
   "id": "local.meeting-notes",
   "name": "회의록",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "repository": "https://github.com/litzio/plugins",
-  "description": "Windows x64에서 녹음을 전사해 회의록을 만듭니다. 플러그인 SDK 0.35.0 이상이 필요합니다.",
+  "description": "Windows x64에서 녹음을 전사해 회의록을 만듭니다. 플러그인 SDK 0.43.0 이상이 필요합니다.",
   "icon": "FileText",
   "entry": "host.mjs",
   "screen": "screen.jsx",
@@ -45,6 +45,15 @@
           },
           "message": {
             "type": "string"
+          },
+          "result": {
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            }
           }
         }
       }
@@ -97,7 +106,18 @@
     },
     {
       "id": "start",
+      "title": "회의 녹음 전사",
+      "description": "녹음을 전사해 같은 폴더에 리치오 회의록을 만듭니다.",
       "effect": "write",
+      "workflow": true,
+      "status": {
+        "operation": "current",
+        "input": {"id": "id"}
+      },
+      "cancel": {
+        "operation": "cancel",
+        "input": {"id": "id"}
+      },
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
