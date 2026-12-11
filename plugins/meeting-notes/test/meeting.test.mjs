@@ -1,5 +1,6 @@
 import {createHash} from "node:crypto";
 import {mkdir, mkdtemp, readFile, rm, stat, writeFile} from "node:fs/promises";
+import {registerHooks} from "node:module";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -11,7 +12,20 @@ import {downloadAsset, engineAssets, engineDirectory, engineDownloadBytes, Meeti
   removePreviousEngine, runChild} from "../engine.mjs";
 import {threadsFor} from "../hardware.mjs";
 import {boundary, stitch, timestamps, transcribe, windows} from "../transcribe.mjs";
-import {activate} from "../host.mjs";
+
+const hostUrl = new URL("../host.mjs", import.meta.url).href;
+const sdk = `export class PluginPublicError extends Error {
+  constructor(code, message) { super(message); this.code = code; }
+}`;
+const hooks = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "@litzio/plugin-sdk" && context.parentURL === hostUrl) {
+      return {shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(sdk)};
+    }
+    return nextResolve(specifier, context);
+  },
+});
+const {activate} = await import(hostUrl).finally(() => hooks.deregister());
 
 const temporaryFolders = [];
 const temporary = async () => {
@@ -366,16 +380,22 @@ test("old Hosts report update required; restart marks a stopped job and sweeps o
   assert.equal(await readFile(unrelated, "utf8"), "unrelated");
 });
 
-test("a live job refuses a second start and keeps the same public job ID", async () => {
+test("a second start fails without changing or returning the live job", async () => {
   const root = await temporary();
   const id = "12345678-1234-1234-1234-123456789abc";
   const saved = {job: {id, state: "running", ownerPid: process.pid, message: "전사 중"}, history: []};
   const plugin = activate({platform: "win32", cli: unavailableCli, dataDirectory: root,
     storage: {get: async () => structuredClone(saved), set: async () => assert.fail("a second job was saved")}});
-  const reply = await plugin.operations.start({path: "unused", language: "en"});
-  assert.equal(reply.id, id);
-  assert.equal(reply.state, "running");
-  assert.match(reply.rejected, /이미 전사 중/);
+  await assert.rejects(plugin.operations.start({path: "unused", language: "en"}), (error) => {
+    assert.equal(error.code, "start_rejected");
+    assert.equal(error.message, "이미 전사 중입니다. 현재 전사가 끝난 뒤 다시 시도하세요.");
+    assert.equal(error.id, undefined);
+    return true;
+  });
+  const current = await plugin.operations.current({id});
+  assert.equal(current.id, id);
+  assert.equal(current.state, "running");
+  assert.equal(current.message, "전사 중");
   const unknown = await plugin.operations.current({id: "missing-id"});
   assert.equal(unknown.id, "missing-id");
   assert.equal(unknown.state, "not_found");

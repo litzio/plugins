@@ -1,6 +1,6 @@
 # 회의록
 
-녹음 파일을 이 PC에서 전사하고 녹음 옆에 리치오 회의록을 만듭니다. Windows x64와 **플러그인 SDK 0.35.0 이상**을 포함한 리치오가 필요합니다. 전사 엔진은 CrispASR 0.8.57과 Cohere Transcribe 2 Nano q4_k를 사용합니다. CPU 스레드는 코어 구성에 따라 최대 6개를 자동으로 사용하며, NVIDIA 그래픽이 감지되면 CUDA 13 가속을 시도합니다.
+녹음 파일을 이 PC에서 전사하고 녹음 옆에 리치오 회의록을 만듭니다. Windows x64와 **플러그인 SDK 0.43.0 이상**을 포함한 리치오가 필요합니다. 전사 엔진은 CrispASR 0.8.57과 Cohere Transcribe 2 Nano q4_k를 사용합니다. CPU 스레드는 코어 구성에 따라 최대 6개를 자동으로 사용하며, NVIDIA 그래픽이 감지되면 CUDA 13 가속을 시도합니다.
 
 전사 상태 조회와 녹음 파일 읽기 오류는 해당 내용 자리에 표시합니다. 전사 작업의 실패와 GPU 경고는 알림 센터에서 확인합니다.
 
@@ -37,6 +37,29 @@
 - CLI에서 `operation invoke local.meeting-notes.start --input <JSON 파일> --host <로컬 Host 주소> --json`으로 전사를 접수할 수 있습니다. 입력은 `path`(로컬 절대 경로), `language`(`auto`, `ko`, `en`), 선택 `sourceFolder`입니다. 결과의 작업 ID로 `current`를 조회하고 `cancel`로 취소합니다.
 - `npm ci`와 `npm test`로 엔진 다운로드 없이 단위 검사를 실행합니다. 코덱 검사는 44.1 kHz 합성 사인파로 만든 AAC-LC·HE-AAC·ALAC 표본을 씁니다.
 - 디코더의 배포 조건은 [mpg123-decoder](https://github.com/eshaz/wasm-audio-decoders), [Mediabunny](https://github.com/Vanilagy/mediabunny), [ts-audio](https://github.com/stacksjs/ts-audio)를 따릅니다.
+
+## 업무 흐름 단계
+
+업무 흐름을 지원하는 리치오 Host에서 `local.meeting-notes.start`를 플러그인 단계로 쓸 수 있습니다. 입력 `path`에는 로컬 녹음 파일의 절대 경로를, `language`에는 `auto`, `ko`, `en` 중 하나를 넘깁니다. 오프라인 엔진 파일을 사용할 때는 `sourceFolder`에 해당 폴더의 로컬 절대 경로를 넘길 수 있습니다. 전사가 이미 진행 중이면 이 단계는 실패합니다.
+
+성공하면 단계 결과의 `path`에 만들어진 회의록의 절대 경로가 들어갑니다. 다음 단계는 아래 예시에서 `{{steps.transcribe.path}}`로 경로를 받을 수 있습니다.
+
+```json
+{
+  "id": "meeting-transcription",
+  "name": "회의 녹음 전사",
+  "steps": [
+    {
+      "id": "transcribe",
+      "kind": "plugin",
+      "operation": "local.meeting-notes.start",
+      "input": {"path": "{{trigger.file}}", "language": "auto"}
+    }
+  ]
+}
+```
+
+이 예시를 `litzio workflows register <흐름 파일> --host <로컬 Host 주소> --json`으로 등록합니다. `file`에 녹음 파일의 절대 경로를 담은 JSON 입력 파일을 준비한 뒤 `litzio workflows start meeting-transcription --input <입력 파일> --host <로컬 Host 주소> --json`으로 실행합니다.
 
 ## 구간과 단락의 경계
 
