@@ -12,6 +12,8 @@
 
 [요구사항 도출](plugins/requirements/README.md)은 정형화된 리치오 문서에서 요구사항 후보를 찾고, 비서의 제안을 원문과 나란히 검토해 요구사항 문서로 만든다.
 
+[리츠심](https://github.com/litzio/litzsim)은 회로를 편집하고 시뮬레이션해 파형을 보여 준다. Windows x64 전용이며 플러그인 SDK 0.48.0 이상이 필요하다.
+
 작업 규칙은 [AGENTS.md](AGENTS.md)에 있다.
 
 ## 공식 배포처
