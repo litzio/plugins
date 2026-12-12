@@ -66,8 +66,8 @@ export async function* frames(path, skip) {
         i += size;
         const type = data.readUInt32LE(at + 12);
         if (type === 100 || type === 101) { skip('CAN FD'); continue; }
-        if (type === 2 || type === 3 || type === 73) { skip('오류·과부하'); continue; }
-        if (type !== 1 && type !== 86) { skip('기타 객체'); continue; }
+        if (type === 2 || type === 73) { skip('오류 프레임'); continue; }
+        if (type !== 1 && type !== 86) continue;
         const p = at + header;
         check(header >= 32 && p + 16 <= i);
         const id = data.readUInt32LE(p + 4);
