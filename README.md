@@ -16,9 +16,14 @@
 
 ## 공식 배포처
 
-현재 네 플러그인은 플러그인 SDK 0.35.0 이상을 포함한 리치오가 필요하다. 새 알림과 대상 상태는 [공용 화면 계약](https://github.com/litzio/litzio/blob/master/docs/design/plugin-screens-v1.md#피드백의-세-자리-2206)을 따른다.
+현재 저장소 안의 다섯 플러그인은 플러그인 SDK 0.35.0 이상을 포함한 리치오가 필요하다. 새 알림과 대상 상태는 [공용 화면 계약](https://github.com/litzio/litzio/blob/master/docs/design/plugin-screens-v1.md#피드백의-세-자리-2206)을 따른다.
 
-배포처 주소는 [GitHub Release의 최신 첨부 파일](https://github.com/litzio/plugins/releases/latest/download/)이다. 최신 Release 하나에 `plugins.json`과 [배포 대상 플러그인](catalog-plugins.txt)의 꾸러미를 모두 둔다.
+배포처 주소는 [GitHub Release의 최신 첨부 파일](https://github.com/litzio/plugins/releases/latest/download/)이다. 최신 Release 하나에 `plugins.json`과 두 목록의 꾸러미를 모두 둔다. 각 목록에는 공백으로 구분해 한 줄에 하나씩 적는다.
+
+- [저장소 안의 플러그인](catalog-plugins.txt)은 `폴더명 최소SDK 플랫폼` 순으로 적는다. 플랫폼은 `any` 또는 `win32-x64`다.
+- [외부 묶음](catalog-external.txt)은 `id 소유자/저장소 v버전 자산명.zip SHA-256 최소SDK 플랫폼` 순으로 적는다. 원 저장소의 GitHub Release에서 ZIP을 받아 SHA-256을 확인한 뒤 목록에 추가하거나 기존 줄을 바꾸는 PR을 연다. 최신 버전을 자동으로 따라가지 않는다.
+
+외부 ZIP 최상위의 `litzio-plugin.json`에는 목록과 같은 `id`, 태그에서 `v`를 뺀 `version`, `https://github.com/소유자/저장소` 형식의 `repository`가 있어야 한다.
 
 이 저장소의 모든 Release는 배포처용이다. 다른 용도의 Release를 만들면 최신 배포처 주소가 그 Release를 가리킬 수 있다.
 
