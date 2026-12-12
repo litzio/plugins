@@ -1,0 +1,2 @@
+# id repository tag asset sha256 minSdk platform
+# repository = owner/repo, tag = v<version>, asset = ZIP filename, platform = any or win32-x64

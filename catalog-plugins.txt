@@ -1,5 +1,5 @@
-document-import
-jira-dashboard
-meeting-notes
-engineering-lifecycle
-requirements
+document-import 0.35.0 any
+jira-dashboard 0.35.0 any
+meeting-notes 0.35.0 win32-x64
+engineering-lifecycle 0.35.0 any
+requirements 0.35.0 any
