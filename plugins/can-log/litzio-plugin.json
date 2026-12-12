@@ -1,0 +1,111 @@
+{
+  "id": "local.can-log",
+  "name": "CAN 로그",
+  "version": "0.1.0",
+  "repository": "https://github.com/litzio/plugins",
+  "description": "DBC로 BLF 로그를 풀어 시계열 뷰어에 표시합니다. 플러그인 SDK 0.55.0 이상이 필요합니다.",
+  "icon": "FileText",
+  "entry": "host.mjs",
+  "timeseriesReaders": [
+    {
+      "operation": "read",
+      "extensions": [
+        ".blf"
+      ],
+      "definitionExtension": ".dbc"
+    }
+  ],
+  "operations": [
+    {
+      "id": "read",
+      "title": "CAN 로그 읽기",
+      "effect": "read",
+      "scope": "host",
+      "assistant": false,
+      "status": {
+        "operation": "poll",
+        "input": {
+          "id": "id"
+        }
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id",
+          "path",
+          "definition"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "definition": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "poll",
+      "title": "CAN 로그 진행 확인",
+      "effect": "read",
+      "scope": "host",
+      "assistant": false,
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "id",
+          "state",
+          "message"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "cancelled",
+              "not_found"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

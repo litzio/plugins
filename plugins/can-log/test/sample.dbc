@@ -1,0 +1,22 @@
+VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: Test
+
+BO_ 100 Alpha: 8 Test
+ SG_ Wave : 3|12@1- (0.5,-4) [-2000|2000] "V" Test
+ SG_ Level : 20|13@0- (0.25,2) [-2000|2000] "A" Test
+ SG_ Ratio : 32|32@1- (2,1) [-100|100] "%" Test
+
+BO_ 101 Beta: 8 Test
+ SG_ Wave : 7|64@0- (1,0) [-100|100] "s" Test
+
+BO_ 102 Gamma: 8 Test
+ SG_ Key M : 0|8@1+ (1,0) [0|255] "" Test
+ SG_ Item m1 : 8|8@1+ (1,0) [0|255] "" Test
+
+SIG_VALTYPE_ 100 Ratio : 1;
+SIG_VALTYPE_ 101 Wave : 2;
