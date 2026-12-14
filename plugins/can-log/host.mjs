@@ -6,7 +6,7 @@ import { parseDbc } from './dbc.mjs';
 export async function convert(context, { id, path, definition }) {
   const bytes = await readFile(definition);
   const text = bytes.toString('utf8');
-  const { messages, groups } = parseDbc(text.includes('\uFFFD') ? bytes.toString('latin1') : text);
+  const { messages, groups, skippedMessages, skippedSignals } = parseDbc(text.includes('\uFFFD') ? bytes.toString('latin1') : text);
   const skipped = {};
   function skip(reason) { skipped[reason] = (skipped[reason] ?? 0) + 1; }
   let first = true;
@@ -28,7 +28,7 @@ export async function convert(context, { id, path, definition }) {
     const m = messages.get(frame.id);
     if (!m) { skip('미등록'); continue; }
     if (m.mux) { skip('멀티플렉스'); continue; }
-    if (!m.rows || frame.dlc < m.length || frame.dlc > 8) { skip('길이·신호 오류'); continue; }
+    if (!m.rows || frame.length < m.length) { skip('길이·신호 오류'); continue; }
     channel ??= frame.channel;
     if (channel !== frame.channel) { skip('다른 채널'); continue; }
     if (frame.time <= m.last) { skip('중복·역행 시각'); continue; }
@@ -42,9 +42,23 @@ export async function convert(context, { id, path, definition }) {
     if (m.rows.length >= m.limit || (first && m.rows.length >= 128)) await flush(m);
   }
   for (const m of messages.values()) if (m.rows?.length) await flush(m);
-  const summary = Object.entries(skipped).map(([key, n]) => key + ' ' + n + '건').join(', ');
+  const parts = Object.entries(skipped).map(([key, n]) => key + ' ' + n + '건');
+  if (skippedSignals || skippedMessages) {
+    parts.push('정의에서 읽지 못한 신호 ' + skippedSignals + '개');
+    if (skippedMessages) parts.push('메시지 ' + skippedMessages + '개');
+  }
+  const summary = parts.join(', ');
   if (summary) await context.notify({ id, severity: 'warning', message: basename(path) + ' 건너뜀 — ' + summary });
-  if (first) throw new Error('empty');
+  if (first) throw Object.assign(new Error('empty'), { summary });
+}
+
+function failureMessage(error) {
+  if (error.message === 'BLF') return 'BLF 컨테이너를 읽을 수 없습니다.';
+  if (error.message === 'DBC') return '정의 파일에서 읽을 수 있는 메시지가 없습니다.';
+  if (error.message === 'empty') return error.summary
+    ? '모든 프레임을 건너뛰었습니다(' + error.summary + ').'
+    : '로그에 읽을 수 있는 프레임이 없습니다.';
+  return 'CAN 로그를 변환할 수 없습니다.';
 }
 
 export function activate(context) {
@@ -68,9 +82,7 @@ export function activate(context) {
         jobs.set(id, { id, state: 'running', message: 'CAN 로그를 읽고 있습니다.' });
         setImmediate(() => convert(context, input).then(
           () => finish(id, 'succeeded', 'CAN 로그를 읽었습니다.'),
-          error => finish(id, 'failed', error.message === 'empty'
-            ? '읽을 수 있는 신호가 없습니다. 로그와 정의 파일의 메시지를 확인하세요.'
-            : '변환에 실패했습니다. BLF 파일과 DBC 신호 정의를 확인하세요.')));
+          error => finish(id, 'failed', failureMessage(error))));
         return { id };
       },
       poll({ id }) {

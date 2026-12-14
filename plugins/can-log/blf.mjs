@@ -33,11 +33,16 @@ async function* containers(file) {
     const body = await read(size - 16);
     await read(size % 4);
     if (base.readUInt32LE(12) !== 10) continue;
+    check(body.length >= 16);
     const method = body.readUInt16LE();
     const length = body.readUInt32LE(8);
     check(method === 0 || method === 2);
     const payload = body.subarray(16);
-    const data = method === 0 ? payload : inflateSync(payload, { maxOutputLength: limit });
+    let data = payload;
+    if (method === 2) {
+      try { data = inflateSync(payload, { maxOutputLength: limit }); }
+      catch { throw new Error('BLF'); }
+    }
     check(data.length === length);
     yield data;
   }
@@ -65,19 +70,29 @@ export async function* frames(path, skip) {
         const at = i;
         i += size;
         const type = data.readUInt32LE(at + 12);
-        if (type === 100 || type === 101) { skip('CAN FD'); continue; }
         if (type === 2 || type === 73) { skip('오류 프레임'); continue; }
-        if (type !== 1 && type !== 86) continue;
+        if (type !== 1 && type !== 86 && type !== 100 && type !== 101) continue;
         const p = at + header;
-        check(header >= 32 && p + 16 <= i);
-        const id = data.readUInt32LE(p + 4);
-        if (id > 2047) { skip('확장 ID'); continue; }
-        if (data[p + 2] & 128) { skip('원격 요청'); continue; }
+        const wide = type === 101;
+        const classic = type === 1 || type === 86;
+        check(header >= 32 && p + (wide ? 40 : classic ? 16 : 84) <= i);
+        const remote = wide ? data.readUInt32LE(p + 12) & 0x10 : data[p + 2] & 0x80;
+        if (remote) { skip('원격 요청'); continue; }
+        // Keep bit 31 as part of the unsigned DBC key.
+        const id = (data.readUInt32LE(p + 4) & 0x9fffffff) >>> 0;
+        const channel = wide ? data[p] : data.readUInt16LE(p);
+        const offset = p + (wide ? 40 : classic ? 8 : 20);
+        let length = data[p + (wide ? 2 : classic ? 3 : 14)];
+        if (wide) {
+          const extension = data[p + 35];
+          const end = extension ? Math.min(i, at + extension) : i;
+          length = Math.min(length, end - offset);
+        }
+        if (length > (classic ? 8 : 64) || length < 0) { skip('길이·신호 오류'); continue; }
         const scale = data.readUInt32LE(at + 16) & 3;
         check(scale === 1 || scale === 2);
         const ticks = data.readUInt32LE(at + 24) + data.readUInt32LE(at + 28) * 2 ** 32;
-        yield { id, channel: data.readUInt16LE(p), dlc: data[p + 3],
-          time: ticks / (scale === 1 ? 100000 : 1e9), data, offset: p + 8 };
+        yield { id, channel, length, time: ticks / (scale === 1 ? 100000 : 1e9), data, offset };
       }
       tail = data.subarray(i);
     }

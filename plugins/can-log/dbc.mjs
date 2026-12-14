@@ -40,45 +40,63 @@ function decoder({ start, width, intel, signed, factor, bias, type }, length) {
 export function parseDbc(text) {
   const messages = new Map();
   const types = new Map();
+  const names = new Set();
+  let skippedMessages = 0;
+  let skippedSignals = 0;
+  let independent = false;
   let message;
   for (let line of text.split(/\r?\n/)) {
     line = line.trim();
-    if (/^BO_\s/.test(line)) {
-      const match = /^BO_\s+(\d+)\s+(\w+)\s*:\s*(\d+)\b/.exec(line);
-      check(match);
-      const [, id, name, length] = match;
+    if (/^BO_\b/.test(line)) {
       message = undefined;
-      if (+id > 2047) continue;
-      check(!messages.has(+id));
-      message = { id: +id, name, length: +length, fields: [] };
-      messages.set(+id, message);
-    } else if (message && /^SG_\s/.test(line)) {
-      const match = /^SG_\s+(\w+)\s*(M|m\d+M?)?\s*:\s*(\d+)\|(\d+)@([01])([+-])\s*\(\s*([^,]+),([^)]+)\)\s*\[[^\]]*\]\s*"([^"]*)"/.exec(line);
-      check(match);
-      const [, name, mux, start, width, order, sign, factor, bias, unit] = match;
+      const match = /^BO_\s+(\d+)\s+(\w+)\s*:\s*(\d+)(?:\s|$)/.exec(line);
+      independent = match?.[2] === 'VECTOR__INDEPENDENT_SIG_MSG';
+      if (independent) continue;
+      if (!match) { skippedMessages++; continue; }
+      const [, raw, name, length] = match;
+      const id = +raw;
+      if ((id > 2047 && (id < 0x80000000 || id > 0x9fffffff)) ||
+          +length > 64 || messages.has(id) || names.has(name)) {
+        skippedMessages++;
+        continue;
+      }
+      names.add(name);
+      message = { id, name, length: +length, fields: [] };
+      messages.set(id, message);
+    } else if (/^SG_\b/.test(line)) {
+      if (independent) continue;
+      const match = /^SG_\s+(\w+)\s*(M|m\d+M?)?\s*:\s*(\d+)\|(\d+)@([01])([+-])\s*\(\s*([^,]+),([^)]+)\)(.*)$/.exec(line);
+      if (!message || !match) { skippedSignals++; continue; }
+      const [, name, mux, start, width, order, sign, factor, bias, tail] = match;
       if (mux) message.mux = true;
+      if (!factor.trim() || !bias.trim()) { skippedSignals++; continue; }
+      const unit = /^\s*(?:\[[^\]]*\]\s*)?"([^"]*)"/.exec(tail)?.[1] ?? '';
       message.fields.push({ name, start: +start, width: +width, intel: order === '1',
         signed: sign === '-', factor: Number(factor), bias: Number(bias), unit });
     } else if (/^SIG_VALTYPE_\s/.test(line)) {
       const match = /^SIG_VALTYPE_\s+(\d+)\s+(\w+)\s*:\s*(\d+)\s*;/.exec(line);
-      check(match);
-      types.set(match[1] + '.' + match[2], +match[3]);
+      if (match) types.set(+match[1] + '.' + match[2], +match[3]);
     }
   }
   const groups = [];
-  const names = new Set();
   for (const m of messages.values()) {
-    if (m.mux || m.length > 8 || !m.fields.length) continue;
-    const signals = m.fields.map(field => {
-      const name = m.name + '.' + field.name;
-      check(!names.has(name));
-      names.add(name);
+    if (m.mux) continue;
+    const seen = new Set();
+    m.fields = m.fields.filter(field => {
+      if (seen.has(field.name)) { skippedSignals++; return false; }
       field.type = types.get(m.id + '.' + field.name);
-      field.read = decoder(field, m.length);
-      return { name, kind: 'analog', unit: field.unit };
+      try { field.read = decoder(field, m.length); }
+      catch { skippedSignals++; return false; }
+      seen.add(field.name);
+      return true;
     });
+    if (!m.fields.length) { skippedMessages++; continue; }
+    const signals = m.fields.map(field => ({
+      name: m.name + '.' + field.name, kind: 'analog', unit: field.unit,
+    }));
     m.group = groups.length;
     groups.push({ name: m.name, axis: { kind: 'explicit', name: 't' }, signals });
   }
-  return { messages, groups };
+  check(groups.length);
+  return { messages, groups, skippedMessages, skippedSignals };
 }
