@@ -43,12 +43,15 @@ export function parseDbc(text) {
   const names = new Set();
   let skippedMessages = 0;
   let skippedSignals = 0;
+  let independent = false;
   let message;
   for (let line of text.split(/\r?\n/)) {
     line = line.trim();
     if (/^BO_\b/.test(line)) {
       message = undefined;
       const match = /^BO_\s+(\d+)\s+(\w+)\s*:\s*(\d+)(?:\s|$)/.exec(line);
+      independent = match?.[2] === 'VECTOR__INDEPENDENT_SIG_MSG';
+      if (independent) continue;
       if (!match) { skippedMessages++; continue; }
       const [, raw, name, length] = match;
       const id = +raw;
@@ -61,6 +64,7 @@ export function parseDbc(text) {
       message = { id, name, length: +length, fields: [] };
       messages.set(id, message);
     } else if (/^SG_\b/.test(line)) {
+      if (independent) continue;
       const match = /^SG_\s+(\w+)\s*(M|m\d+M?)?\s*:\s*(\d+)\|(\d+)@([01])([+-])\s*\(\s*([^,]+),([^)]+)\)(.*)$/.exec(line);
       if (!message || !match) { skippedSignals++; continue; }
       const [, name, mux, start, width, order, sign, factor, bias, tail] = match;

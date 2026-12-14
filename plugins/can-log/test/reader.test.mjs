@@ -140,7 +140,9 @@ test('단위 손상은 값에 영향이 없고 잘못된 정의는 한 알림에
   const dir = await mkdtemp(join(tmpdir(), 'can-log-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const definition = join(dir, 'partial.dbc');
-  await writeFile(definition, `BO_ 100 A: 8 Test
+  await writeFile(definition, `BO_ 3221225472 VECTOR__INDEPENDENT_SIG_MSG: 0 Vector__XXX
+ SG_ Independent : 0|8@1+ (1,0) [0|255] "" Test
+BO_ 100 A: 8 Test
  SG_ V : 0|8@1+ (2,-1) [0|0] "broken Test
  SG_ V : 1|8@1+ (1,0)
  SG_ broken
