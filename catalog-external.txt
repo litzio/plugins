@@ -1,3 +1,3 @@
 # id repository tag asset sha256 minSdk platform
 # repository = owner/repo, tag = v<version>, asset = ZIP filename, platform = any or win32-x64
-local.litzsim litzio/litzsim v0.5.0 litzsim-0.5.0-win32-x64.zip 6231feabaef7008900053d0ed19e1b40f5d9112cf599c549ad70ccca3ab2b26e 0.56.0 win32-x64
+local.litzsim litzio/litzsim v0.6.0 litzsim-0.6.0-win32-x64.zip 5906c51785adc0e82ec0a803912a52bdb8b32b69c1fa417e6a1fc2b197e75ee1 0.56.0 win32-x64
