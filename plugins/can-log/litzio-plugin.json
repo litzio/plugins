@@ -1,9 +1,9 @@
 {
   "id": "local.can-log",
   "name": "CAN 로그",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "repository": "https://github.com/litzio/plugins",
-  "description": "DBC로 BLF 로그를 풀어 시계열 뷰어에 표시합니다. 플러그인 SDK 0.55.0 이상이 필요합니다.",
+  "description": "표준·확장 ID의 CAN 및 CAN FD 로그(BLF)를 DBC로 풀어 시계열 뷰어에 표시합니다. 플러그인 SDK 0.55.0 이상이 필요합니다.",
   "icon": "FileText",
   "entry": "host.mjs",
   "timeseriesReaders": [
