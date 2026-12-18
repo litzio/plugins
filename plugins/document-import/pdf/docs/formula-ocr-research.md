@@ -33,7 +33,7 @@ SPE와 CPE는 UniMER-Test의 단순 인쇄체와 복잡 인쇄체다. CDM은 재
 
 ## 리치오 설치 계약과 Windows 재현
 
-GitHub 설치는 대상 폴더의 잠금 파일로 앱 내장 npm을 실행하며 lifecycle 스크립트와 선택 의존성을 생략한다. 플러그인 백엔드는 Host가 시작하는 trusted Node 하위 프로세스다. Node 24.22.2, npm 11.14.1, Windows x64에서 깨끗한 시험 폴더마다 `npm ci --ignore-scripts --omit=optional`을 실행해 확인했다. [공개 실행 계약](https://github.com/litzio/litzio/blob/master/docs/design/plugin-stage1-v1.md) · [공개 PR #1770](https://github.com/litzio/litzio/pull/1770) · [npm ci](https://docs.npmjs.com/cli/npm-ci/)
+GitHub 설치는 대상 폴더의 잠금 파일로 앱 내장 npm을 실행하며 lifecycle 스크립트와 선택 의존성을 생략한다. 플러그인 백엔드는 Host가 시작하는 trusted Node 하위 프로세스다. Node 24.22.2, npm 11.14.1, Windows x64에서 깨끗한 시험 폴더마다 `npm ci --ignore-scripts --omit=optional`을 실행해 확인했다. [공개 실행 계약](https://github.com/litzio/litzio/blob/main/docs/design/plugin-stage1-v1.md) · [공개 PR #1770](https://github.com/litzio/litzio/pull/1770) · [npm ci](https://docs.npmjs.com/cli/npm-ci/)
 
 | 조합 | 제한 설치 뒤 실행 결과 |
 | --- | --- |
@@ -45,7 +45,7 @@ GitHub 설치는 대상 폴더의 잠금 파일로 앱 내장 npm을 실행하�
 
 명시한 바이너리 두 종류는 Windows x64용이다. 같은 잠금 파일을 macOS·Linux·ARM에 배포하는 경로는 미확인이다. 실험 버전의 npm 감사는 `sharp`의 네이티브 의존성과 ORT 1.24.3 경로의 `adm-zip`을 포함해 high를 보고했다. 배포판의 의존성 버전과 플랫폼 지원은 별도로 확인해야 한다. 감사 결과(조사 폴더에만 있었음)
 
-가중치는 플러그인 Git 트리와 digest 대상인 Host 설치본 밖에 둔다. 첫 준비 때 허용된 환경에서 HF의 고정 리비전을 받고 모델 파일 해시를 대조하는 경로가 가능하다. 회사망에서 HF가 막히면 승인된 사내 미러나 전달 묶음으로 준비한 모델 폴더를 설정에서 고른다. 이 조사에서는 다운받은 파일로만 추론했고 문서나 PNG의 외부 전송이 없었다. Pix2Text는 `allowRemoteModels=false`를 지정했다. [설치본 digest 계약](https://github.com/litzio/litzio/blob/master/docs/design/plugin-stage1-v1.md) · [Transformers.js 환경 옵션](https://huggingface.co/docs/transformers.js/api/env)
+가중치는 플러그인 Git 트리와 digest 대상인 Host 설치본 밖에 둔다. 첫 준비 때 허용된 환경에서 HF의 고정 리비전을 받고 모델 파일 해시를 대조하는 경로가 가능하다. 회사망에서 HF가 막히면 승인된 사내 미러나 전달 묶음으로 준비한 모델 폴더를 설정에서 고른다. 이 조사에서는 다운받은 파일로만 추론했고 문서나 PNG의 외부 전송이 없었다. Pix2Text는 `allowRemoteModels=false`를 지정했다. [설치본 digest 계약](https://github.com/litzio/litzio/blob/main/docs/design/plugin-stage1-v1.md) · [Transformers.js 환경 옵션](https://huggingface.co/docs/transformers.js/api/env)
 
 ## 실측 방법
 

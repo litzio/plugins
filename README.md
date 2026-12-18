@@ -18,7 +18,7 @@
 
 ## 공식 배포처
 
-현재 저장소 안의 다섯 플러그인은 플러그인 SDK 0.35.0 이상을 포함한 리치오가 필요하다. 새 알림과 대상 상태는 [공용 화면 계약](https://github.com/litzio/litzio/blob/master/docs/design/plugin-screens-v1.md#피드백의-세-자리-2206)을 따른다.
+현재 저장소 안의 다섯 플러그인은 플러그인 SDK 0.35.0 이상을 포함한 리치오가 필요하다. 새 알림과 대상 상태는 [공용 화면 계약](https://github.com/litzio/litzio/blob/main/docs/design/plugin-screens-v1.md#피드백의-세-자리-2206)을 따른다.
 
 배포처 주소는 [GitHub Release의 최신 첨부 파일](https://github.com/litzio/plugins/releases/latest/download/)이다. 최신 Release 하나에 `plugins.json`과 두 목록의 꾸러미를 모두 둔다. 각 목록에는 공백으로 구분해 한 줄에 하나씩 적는다.
 
@@ -29,4 +29,4 @@
 
 이 저장소의 모든 Release는 배포처용이다. 다른 용도의 Release를 만들면 최신 배포처 주소가 그 Release를 가리킬 수 있다.
 
-배포할 때 `gh workflow run publish-catalog.yml -f release=true`를 실행한다. `release`를 생략하면 Actions artifact에 산출물만 올린다. 빌드에 사용할 리치오 ref는 `-f litzio_ref=<ref>`로 지정할 수 있으며 기본값은 `master`다.
+배포할 때 `gh workflow run publish-catalog.yml -f release=true`를 실행한다. `release`를 생략하면 Actions artifact에 산출물만 올린다. 빌드에 사용할 리치오 ref는 `-f litzio_ref=<ref>`로 지정할 수 있으며 기본값은 `main`이다.

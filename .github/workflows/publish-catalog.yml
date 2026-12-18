@@ -6,7 +6,7 @@ on:
       litzio_ref:
         description: Litzio ref to build
         type: string
-        default: master
+        default: main
       release:
         description: Publish the catalog as the latest Release
         type: boolean
@@ -25,9 +25,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - name: Require master for a Release
-        if: inputs.release && github.ref != 'refs/heads/master'
-        run: throw 'Dispatch from master to publish a Release.'
+      - name: Require main for a Release
+        if: inputs.release && github.ref != 'refs/heads/main'
+        run: throw 'Dispatch from main to publish a Release.'
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -62,7 +62,7 @@ jobs:
 
   release:
     name: Publish catalog Release
-    if: inputs.release && github.ref == 'refs/heads/master'
+    if: inputs.release && github.ref == 'refs/heads/main'
     needs: catalog
     runs-on: windows-latest
     timeout-minutes: 10
