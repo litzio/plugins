@@ -85,7 +85,7 @@ litzio operation invoke local.requirements.find-candidates --input <json 파일>
 | `requirements-by-table.inspect.json` | 1단계의 [조항마다 표 예시](../../docs/requirements-design/examples/requirements-by-table.md) |
 | `requirements-altered.inspect.json` | `test/fixtures/requirements-altered.md`: 위 예시를 일부러 고친 것(틀린 상태, 중복 ID, ID 모양, 빠진 행, 인용 오타, 확신도 표기, 열 머리가 틀린 표) |
 
-SDK 통합 검사(`test/save-host.test.mjs`)는 `REQUIREMENTS_TEST_CLI_ARGS`가 있을 때만 돈다. CI의 SDK 통합 검사가 리치오 master를 받아 공개 SDK와 공식 CLI로 실제 파일을 만들고 고친다. 사람이 공식 쓰기 경로로 고친 행 셋(서식·`|`·줄바꿈)과 지운 행 둘이 있는 문서에 다시 저장해도 원래 줄이 바이트 그대로 순서대로 남고, ID가 겹치거나 다시 쓰이지 않으며, `litzio check`를 통과하는지 본다. 공식 작성과 행 더하기가 499행에서 표를 이어 두는지도 본다.
+SDK 통합 검사(`test/save-host.test.mjs`)는 `REQUIREMENTS_TEST_CLI_ARGS`가 있을 때만 돈다. CI의 SDK 통합 검사가 리치오 main을 받아 공개 SDK와 공식 CLI로 실제 파일을 만들고 고친다. 사람이 공식 쓰기 경로로 고친 행 셋(서식·`|`·줄바꿈)과 지운 행 둘이 있는 문서에 다시 저장해도 원래 줄이 바이트 그대로 순서대로 남고, ID가 겹치거나 다시 쓰이지 않으며, `litzio check`를 통과하는지 본다. 공식 작성과 행 더하기가 499행에서 표를 이어 두는지도 본다.
 
 원본 문서를 고치면 `litzio inspect <문서> --format json > <고정 자료>`로 다시 만든다. 지금 자료는 리치오 b856437로 만들었다.
 

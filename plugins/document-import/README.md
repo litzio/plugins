@@ -6,7 +6,7 @@ PDF와 워드 문서(.docx)를 리치오 문서로 옮기고 저장된 문서와
 
 플러그인 SDK 0.35.0 이상을 포함한 리치오가 필요합니다. 작업 결과는 알림 센터에, 지원하지 않는 파일을 골랐을 때는 고르기 단추에 오류를 표시합니다. 미리보기 렌더에 실패하면 같은 쪽에서 다시 그릴 수 있습니다.
 
-- GitHub에서 설치하려면 **설정 → 플러그인 → GitHub에서 추가…**에서 `https://github.com/litzio/plugins`의 **문서 가져오기**를 고릅니다. CLI로는 `litzio plugins install https://github.com/litzio/plugins/tree/master/plugins/document-import --host <Host 주소> --json`을 실행합니다. 리치오는 내려받은 폴더에서 의존성을 설치합니다.
+- GitHub에서 설치하려면 **설정 → 플러그인 → GitHub에서 추가…**에서 `https://github.com/litzio/plugins`의 **문서 가져오기**를 고릅니다. CLI로는 `litzio plugins install https://github.com/litzio/plugins/tree/main/plugins/document-import --host <Host 주소> --json`을 실행합니다. 리치오는 내려받은 폴더에서 의존성을 설치합니다.
 - 로컬 폴더에서 설치하려면 Node 24 환경에서 이 폴더의 `npm ci --omit=optional`을 실행하고 `litzio plugins install <이 폴더> --host <Host 주소> --json`으로 설치합니다. 이 폴더는 Host가 허용한 범위 안에 있어야 합니다.
 - 기존 워드 가져오기를 교체할 때는 같은 Host에서 `litzio plugins unregister local.word-import --host <Host 주소> --json`으로 기존 등록을 지운 뒤 문서 가져오기를 설치합니다.
 

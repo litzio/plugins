@@ -90,7 +90,7 @@
 [screen]: https://github.com/litzio/litzio/blob/ae45e4de13f5c7d647e2d2659d731735d67f9302/docs/design/plugin-screens-v1.md
 [entry]: https://github.com/litzio/litzio/blob/ae45e4de13f5c7d647e2d2659d731735d67f9302/packages/plugin-sdk/src/index.ts
 [design]: https://github.com/litzio/litzio/blob/ae45e4de13f5c7d647e2d2659d731735d67f9302/DESIGN.md
-[plugins]: https://github.com/litzio/plugins/tree/master/plugins
+[plugins]: https://github.com/litzio/plugins/tree/main/plugins
 [adr]: https://github.com/litzio/litzio/blob/ae45e4de13f5c7d647e2d2659d731735d67f9302/docs/adr/0020-plugin-architecture.md
 [pat]: https://confluence.atlassian.com/enterprise/using-personal-access-tokens-1026032365.html
 [jira]: https://docs.atlassian.com/software/jira/docs/api/REST/9.12.0/
