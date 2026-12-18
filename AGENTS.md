@@ -67,6 +67,11 @@
 
 공개 저장소다. 커밋, 문서, 캡처, PR·이슈에 회사와 업무 배경, 고객 자료의 내용, 로컬 경로, 사용자명, 계정 정보를 쓰지 않는다. 표본은 공개된 자료만 쓴다.
 
+## 이슈와 PR
+
+[이슈 양식](.github/ISSUE_TEMPLATE)과 [작성 규칙](docs/contributing/issues.md), [PR 양식](.github/pull_request_template.md)을 따른다.
+[Plugin unit tests](.github/workflows/plugin-tests.yml)에서 [AI 출처 검사](scripts/commit-provenance.mjs)로 PR 고유 커밋을 확인한다.
+
 ## AI Commit Provenance
 
 AI 에이전트가 만든 커밋은 마지막 trailer 블록에 다음 두 줄을 정확히 한 번씩 넣는다. 실제로 구현한 에이전트와 모델을 적고, 이전 커밋에서 베끼지 않는다. `Co-authored-by`로 대신하지 않는다.
