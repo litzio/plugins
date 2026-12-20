@@ -56,22 +56,80 @@ function grouped(node) {
   return expressionTree(node.t === 'paren' ? node.x : node);
 }
 
+const COLUMN_LIMIT = 8;
+const COMPARE_SYMBOLS = { '<': '<', '>': '>', '<=': '≤', '>=': '≥', '==': '==', '!=': '≠' };
+
+const mtext = (text) => el('mtext', [text]);
+const table = (rows, attrs) => el('mtable', rows.map((cells) => el('mtr', cells.map((cell) => el('mtd', [cell])))), attrs);
+
+// 벡터: 짧으면 열벡터로, 길면 한 줄로 쓴다.
+export function vectorTree(items) {
+  if (items.length <= COLUMN_LIMIT) return el('mrow', [mo('['), table(items.map((item) => [item])), mo(']')]);
+  return el('mrow', [mo('['), ...items.flatMap((item, index) => (index ? [mo(','), item] : [item])), mo(']')]);
+}
+
+function argumentsTree(args) {
+  return [mo('('), ...args.flatMap((arg, index) => (index ? [mo(','), expressionTree(arg)] : [expressionTree(arg)])), mo(')')];
+}
+
+export function stringTree(text) {
+  return mtext(`“${text}”`);
+}
+
+function callTree(node) {
+  const [first] = node.args;
+  switch (node.fn) {
+    case 'sqrt':
+      return el('msqrt', [grouped(first)]);
+    case 'abs':
+      return el('mrow', [mo('|'), grouped(first), mo('|')]);
+    case 'vec':
+      return el('mover', [el('mrow', [grouped(first)]), mo('→')], { accent: 'true' });
+    case 'if': {
+      const rows = [];
+      for (let at = 0; at + 1 < node.args.length; at += 2) {
+        rows.push([expressionTree(node.args[at + 1]), el('mrow', [expressionTree(node.args[at]), mtext(' 일 때')])]);
+      }
+      rows.push([expressionTree(node.args.at(-1)), mtext('그 밖')]);
+      return el('mrow', [mo('{'), table(rows, { columnalign: 'left', columnspacing: '1em' })]);
+    }
+    default:
+      return el('mrow', [el('mi', [node.fn]), mo('\u2061'), ...argumentsTree(node.args)]);
+  }
+}
+
 export function expressionTree(node) {
   switch (node.t) {
     case 'num':
       return numberTree(node.raw);
     case 'const':
       return el('mi', ['π']);
+    case 'str':
+      return stringTree(node.v);
     case 'qty':
       return el('mrow', [numberTree(node.num.raw), thinSpace(), unitTree(node.unit.factors)]);
+    case 'vec':
+      return vectorTree(node.items.map(expressionTree));
+    case 'vecqty':
+      return el('mrow', [expressionTree(node.vec), thinSpace(), unitTree(node.unit.factors)]);
     case 'name':
       return nameTree(node.name);
+    case 'index':
+      // 원소 번호는 괄호를 두른 아래첨자다(t₍₂₎). 이름의 아래첨자(t_2)와 다르게 보인다.
+      return el('msub', [expressionTree(node.x), el('mrow', [mo('['), expressionTree(node.i), mo(']')])]);
     case 'paren':
       return el('mrow', [mo('('), expressionTree(node.x), mo(')')]);
+    case 'block': {
+      const rows = node.defs.map((def) => [el('mrow', [nameTree(def.name), mo('←'), expressionTree(def.expr)])]);
+      rows.push([expressionTree(node.x)]);
+      return el('mrow', [mo('('), table(rows, { columnalign: 'left' }), mo(')')]);
+    }
     case 'neg':
       return el('mrow', [mo('−'), expressionTree(node.x)]);
     case 'pos':
       return el('mrow', [mo('+'), expressionTree(node.x)]);
+    case 'pct':
+      return el('mrow', [expressionTree(node.x), upright('%')]);
     case 'bin':
       if (node.op === '/') return el('mfrac', [grouped(node.a), grouped(node.b)]);
       return el('mrow', [expressionTree(node.a), mo(node.op === '*' ? '·' : node.op === '-' ? '−' : '+'), expressionTree(node.b)]);
@@ -81,15 +139,28 @@ export function expressionTree(node) {
       const base = whole ? el('mrow', [mo('('), expressionTree(node.a), mo(')')]) : expressionTree(node.a);
       return el('msup', [base, grouped(node.b)]);
     }
+    case 'cmp':
+      return el('mrow', node.items.flatMap((item, index) => (index ? [mo(COMPARE_SYMBOLS[node.ops[index - 1]]), expressionTree(item)] : [expressionTree(item)])));
+    case 'logic':
+      return el('mrow', [expressionTree(node.a), mo(node.op === 'and' ? '∧' : '∨'), expressionTree(node.b)]);
+    case 'not':
+      return el('mrow', [mo('¬'), expressionTree(node.x)]);
     case 'call':
-      if (node.fn === 'sqrt') return el('msqrt', [grouped(node.x)]);
-      return el('mrow', [el('mi', ['ln']), mo('\u2061'), mo('('), grouped(node.x), mo(')')]);
+      if (node.fn === 'ln') return el('mrow', [el('mi', ['ln']), mo('\u2061'), mo('('), grouped(node.args[0]), mo(')')]);
+      return callTree(node);
     default:
       return el('mrow', []);
   }
 }
 
 export function valueTree(shown) {
+  if ('text' in shown) return el('mrow', [stringTree(shown.text)]);
+  if ('bool' in shown) return el('mrow', [mtext(shown.bool ? '참' : '거짓')]);
+  if (shown.items) {
+    const parts = [vectorTree(shown.items.map(valueTree))];
+    if (shown.factors?.length) parts.push(thinSpace(), unitTree(shown.factors));
+    return el('mrow', parts);
+  }
   const number = formatNumber(shown.value);
   const sign = number.mantissa.startsWith('-');
   const digits = sign ? number.mantissa.slice(1) : number.mantissa;
@@ -100,12 +171,15 @@ export function valueTree(shown) {
   return el('mrow', parts);
 }
 
-// 줄 전체: 정의는 이름 ≔ 식 (= 값), 값 보기는 식 = 값. 값을 계산하지 못하면 값 자리를 비운다.
+// 줄 전체: 정의는 이름 ≔ 식 (= 값), 함수는 f(x) ≔ 식, 값 보기는 식 = 값. 값을 계산하지 못하면 값 자리를 비운다.
 export function lineTree(result) {
   const { parsed } = result;
-  if (!parsed || (parsed.kind !== 'def' && parsed.kind !== 'eval')) return null;
+  if (!parsed || !['def', 'eval', 'fn'].includes(parsed.kind)) return null;
   const parts = [];
   if (parsed.kind === 'def') parts.push(nameTree(parsed.name), mo('≔'));
+  if (parsed.kind === 'fn') {
+    parts.push(el('mrow', [nameTree(parsed.name), mo('\u2061'), mo('('), ...parsed.params.flatMap((param, index) => (index ? [mo(','), nameTree(param)] : [nameTree(param)])), mo(')')]), mo('≔'));
+  }
   parts.push(expressionTree(parsed.expr));
   if (parsed.show && result.status === 'ok') parts.push(mo('='), valueTree(result.shown));
   return el('math', [el('mrow', parts)]);

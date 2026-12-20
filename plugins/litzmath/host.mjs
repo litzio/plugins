@@ -41,7 +41,7 @@ const APPLY = {
   'update-code': (document, op) => updateCodeBlock(document, [op.index], { code: op.code }),
   'insert-heading': (document, op) => insertHeading(document, op.index, op.level, op.text),
   'insert-paragraph': (document, op) => insertParagraph(document, op.index, paragraphContent(op.text)),
-  'insert-code': (document, op) => insertCodeBlock(document, op.index, { code: op.code, language: CALC_LANGUAGE, ...(op.meta ? { meta: op.meta } : {}) }),
+  'insert-code': (document, op) => insertCodeBlock(document, op.index, { code: op.code, language: op.language ?? CALC_LANGUAGE, ...(op.meta ? { meta: op.meta } : {}) }),
   title: (document, op) => updateDocumentTitle(document, op.title),
 };
 

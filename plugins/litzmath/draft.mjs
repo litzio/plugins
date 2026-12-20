@@ -1,5 +1,8 @@
 // 화면의 계산서 초안. 블록 목록을 고치지 않고 새 초안을 돌려준다.
 // 계산식 블록은 줄마다 한 줄(행)로 보인다. 행의 key는 블록이나 계산식 줄의 id다.
+// 계산 표는 한 행이며 열과 행을 id로 가진다: { columns: [{ id, name, unit, formula }], rows: [{ id, cells: { 열 id: 글자 } }] }
+
+import { parseTableCode, serializeTable } from './calc/table.mjs';
 
 let sequence = 0;
 const nextId = () => `r${(sequence += 1)}`;
@@ -16,6 +19,7 @@ export function createDraft({ title = '', blocks = [] } = {}) {
   return {
     title: title ?? '',
     blocks: blocks.map((block) => {
+      if (block.kind === 'table') return tableFromCode(block);
       if (block.kind !== 'calc') return { ...block, id: nextId() };
       const { lines, tail } = splitCode(block.code);
       return { origin: block.origin, kind: 'calc', meta: block.meta ?? null, lines, tail, id: nextId() };
@@ -83,6 +87,7 @@ function headingLevelBefore(blocks, index) {
 
 function newBlock(kind, level) {
   if (kind === 'calc') return emptyCalcBlock();
+  if (kind === 'table') return emptyTableBlock();
   if (kind === 'heading') return { origin: null, kind: 'heading', level, text: '', id: nextId() };
   return { origin: null, kind: 'paragraph', text: '', id: nextId() };
 }
@@ -204,6 +209,7 @@ export function saveBlocks(draft) {
       return { origin: block.origin, kind: 'calc', code: block.lines.map((line) => line.text).join('\n') + block.tail, ...(block.meta ? { meta: block.meta } : {}) };
     }
     if (block.kind === 'fixed') return { origin: block.origin, kind: 'fixed' };
+    if (block.kind === 'table') return { origin: block.origin, kind: 'table', code: tableCode(block), ...(block.meta ? { meta: block.meta } : {}) };
     if (block.kind === 'heading') return { origin: block.origin, kind: 'heading', level: block.level, text: block.text };
     return { origin: block.origin, kind: 'paragraph', text: block.text };
   });
@@ -215,4 +221,173 @@ export function snapshot(draft) {
 
 export function calcLines(draft) {
   return rows(draft).filter((row) => row.kind === 'calc');
+}
+
+// ── 계산 표
+
+const tableRowOf = (columns, cells = []) => ({ id: nextId(), cells: Object.fromEntries(columns.map((column, at) => [column.id, cells[at] ?? ''])) });
+const columnOf = ({ name = '', unit = '', formula = null } = {}) => ({ id: nextId(), name, unit, formula });
+
+// 문서의 calc-table 코드 블록을 초안 표로 읽는다. 읽을 수 없으면 broken에 이유를 두고 글자를 그대로 지킨다.
+export function tableFromCode(block) {
+  const parsed = parseTableCode(block.code);
+  const base = { origin: block.origin ?? null, kind: 'table', meta: block.meta ?? null, id: nextId(), code: block.code };
+  if (parsed.error) return { ...base, broken: parsed.error, names: parsed.names, columns: [], rows: [] };
+  const columns = parsed.columns.map(columnOf);
+  const rows = parsed.rows.map((cells) => tableRowOf(columns, cells));
+  return { ...base, columns, rows, canonical: serializeTable(tablePlain({ columns, rows })) };
+}
+
+// 저장한 글자를 다시 표로 읽어 쓴 꼴(고친 것이 없는지 견줄 때 쓴다)
+export function canonicalOf(code) {
+  const parsed = parseTableCode(code);
+  return parsed.error ? null : serializeTable(parsed);
+}
+
+export function emptyTableBlock() {
+  const columns = [columnOf(), columnOf()];
+  return { origin: null, kind: 'table', meta: null, id: nextId(), code: '', canonical: null, columns, rows: [tableRowOf(columns), tableRowOf(columns), tableRowOf(columns)] };
+}
+
+// 계산기에 보낼 표. 읽지 못한 표는 알아본 열 이름만 보낸다.
+export function tableItem(block) {
+  return block.broken ? { kind: 'table', broken: block.broken, names: block.names ?? [] } : { kind: 'table', ...tablePlain(block) };
+}
+
+// 계산기와 글자 꼴이 쓰는 꼴: { columns: [{ name, unit, formula }], rows: [[칸…]] }
+export function tablePlain(block) {
+  return {
+    columns: block.columns.map(({ name, unit, formula }) => ({ name, unit, formula })),
+    rows: block.rows.map((row) => block.columns.map((column) => row.cells[column.id] ?? '')),
+  };
+}
+
+export function tableIsEmpty(block) {
+  if (block.broken) return false;
+  return block.columns.every((column) => !column.name.trim() && !column.unit.trim() && column.formula === null)
+    && block.rows.every((row) => Object.values(row.cells).every((text) => !String(text).trim()));
+}
+
+// 저장할 글자. 고치지 않았으면 문서의 원래 글자를 그대로 쓴다(처음부터 빈 표도 지킨다).
+// 새로 넣었거나 고친 뒤 빈 표는 저장할 때 뺀다.
+export function tableCode(block) {
+  if (block.broken) return block.code;
+  const code = serializeTable(tablePlain(block));
+  if (code === block.canonical) return block.code;
+  return tableIsEmpty(block) ? '' : code;
+}
+
+// 수식 열로 바꿀 때 지워질 값의 수
+export function filledCells(block, columnId) {
+  return block.rows.filter((row) => String(row.cells[columnId] ?? '').trim()).length;
+}
+
+function updateTable(draft, blockId, change) {
+  const index = draft.blocks.findIndex((block) => block.id === blockId && block.kind === 'table' && !block.broken);
+  if (index < 0) return draft;
+  const next = change(draft.blocks[index]);
+  return next === draft.blocks[index] ? draft : withBlocks(draft, replaceAt(draft.blocks, index, next));
+}
+
+export function findTable(draft, blockId) {
+  return draft.blocks.find((block) => block.id === blockId && block.kind === 'table') ?? null;
+}
+
+export function setCell(draft, blockId, rowId, columnId, text) {
+  return updateTable(draft, blockId, (block) => {
+    const at = block.rows.findIndex((row) => row.id === rowId);
+    if (at < 0 || (block.rows[at].cells[columnId] ?? '') === text) return block;
+    return { ...block, rows: replaceAt(block.rows, at, { ...block.rows[at], cells: { ...block.rows[at].cells, [columnId]: text } }) };
+  });
+}
+
+// field: 'name' | 'unit' | 'formula'
+export function setColumn(draft, blockId, columnId, field, value) {
+  return updateTable(draft, blockId, (block) => {
+    const at = block.columns.findIndex((column) => column.id === columnId);
+    if (at < 0 || block.columns[at][field] === value) return block;
+    return { ...block, columns: replaceAt(block.columns, at, { ...block.columns[at], [field]: value }) };
+  });
+}
+
+// at 자리에 빈 행을 넣는다. 결과: { draft, rowId }
+export function insertTableRow(draft, blockId, at) {
+  let rowId = null;
+  const next = updateTable(draft, blockId, (block) => {
+    const row = tableRowOf(block.columns);
+    rowId = row.id;
+    const index = Math.max(0, Math.min(at, block.rows.length));
+    return { ...block, rows: [...block.rows.slice(0, index), row, ...block.rows.slice(index)] };
+  });
+  return { draft: next, rowId };
+}
+
+export function removeTableRow(draft, blockId, rowId) {
+  return updateTable(draft, blockId, (block) => {
+    const rows = block.rows.filter((row) => row.id !== rowId);
+    return rows.length === block.rows.length ? block : { ...block, rows };
+  });
+}
+
+// at 자리에 열을 넣는다. formula가 글자이면 수식 열이다. 결과: { draft, columnId }
+export function insertTableColumn(draft, blockId, at, formula = null) {
+  let columnId = null;
+  const next = updateTable(draft, blockId, (block) => {
+    const column = columnOf({ formula });
+    columnId = column.id;
+    const index = Math.max(0, Math.min(at, block.columns.length));
+    return {
+      ...block,
+      columns: [...block.columns.slice(0, index), column, ...block.columns.slice(index)],
+      rows: block.rows.map((row) => ({ ...row, cells: { ...row.cells, [column.id]: '' } })),
+    };
+  });
+  return { draft: next, columnId };
+}
+
+// 마지막 남은 열은 지우지 않는다(표를 지우려면 줄 동작의 지우기).
+export function removeTableColumn(draft, blockId, columnId) {
+  return updateTable(draft, blockId, (block) => {
+    if (block.columns.length <= 1 || !block.columns.some((column) => column.id === columnId)) return block;
+    return {
+      ...block,
+      columns: block.columns.filter((column) => column.id !== columnId),
+      rows: block.rows.map((row) => {
+        const { [columnId]: _removed, ...cells } = row.cells;
+        return { ...row, cells };
+      }),
+    };
+  });
+}
+
+export function moveTableColumn(draft, blockId, columnId, direction) {
+  return updateTable(draft, blockId, (block) => {
+    const at = block.columns.findIndex((column) => column.id === columnId);
+    const target = at + direction;
+    if (at < 0 || target < 0 || target >= block.columns.length) return block;
+    const columns = [...block.columns];
+    [columns[at], columns[target]] = [columns[target], columns[at]];
+    return { ...block, columns };
+  });
+}
+
+// 값 열과 수식 열을 바꾼다. 수식 열이 되면 칸은 저장하지 않으므로 지운다(되돌리기로 돌아온다).
+export function setColumnFormula(draft, blockId, columnId, formula) {
+  return updateTable(draft, blockId, (block) => {
+    const at = block.columns.findIndex((column) => column.id === columnId);
+    if (at < 0) return block;
+    const columns = replaceAt(block.columns, at, { ...block.columns[at], formula });
+    const rows = formula === null ? block.rows : block.rows.map((row) => ({ ...row, cells: { ...row.cells, [columnId]: '' } }));
+    return { ...block, columns, rows };
+  });
+}
+
+// 계산기에 보낼 차례: 계산식 줄과 계산 표. 결과: [{ key, kind: 'calc', text } | { key, kind: 'table', block }]
+export function sheetItems(draft) {
+  const items = [];
+  for (const block of draft.blocks) {
+    if (block.kind === 'calc') block.lines.forEach((line) => items.push({ key: line.id, kind: 'calc', text: line.text }));
+    else if (block.kind === 'table') items.push({ key: block.id, kind: 'table', block });
+  }
+  return items;
 }
