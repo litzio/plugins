@@ -2,7 +2,7 @@
 // 계산식 블록은 줄마다 한 줄(행)로 보인다. 행의 key는 블록이나 계산식 줄의 id다.
 // 계산 표는 한 행이며 열과 행을 id로 가진다: { columns: [{ id, name, unit, formula }], rows: [{ id, cells: { 열 id: 글자 } }] }
 
-import { parseTableCode, serializeTable } from './calc/table.mjs';
+import { headerProblem, parseTableCode, serializeTable } from './calc/table.mjs';
 
 let sequence = 0;
 const nextId = () => `r${(sequence += 1)}`;
@@ -275,6 +275,22 @@ export function tableCode(block) {
   const code = serializeTable(tablePlain(block));
   if (code === block.canonical) return block.code;
   return tableIsEmpty(block) ? '' : code;
+}
+
+// 저장하면 다시 읽을 때 뜻이 바뀌는 머리. 고친 표만 본다(손대지 않은 표는 원래 글자를 그대로 쓴다).
+// 결과: [{ blockId, columnId, message }]
+export function tableProblems(draft) {
+  const problems = [];
+  for (const block of draft.blocks) {
+    if (block.kind !== 'table' || block.broken) continue;
+    const code = tableCode(block);
+    if (!code || code === block.code) continue;
+    block.columns.forEach((column, at) => {
+      const message = headerProblem(column, at);
+      if (message) problems.push({ blockId: block.id, columnId: column.id, message });
+    });
+  }
+  return problems;
 }
 
 // 수식 열로 바꿀 때 지워질 값의 수

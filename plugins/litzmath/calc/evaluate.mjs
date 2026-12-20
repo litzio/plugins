@@ -5,10 +5,10 @@
 // 벡터끼리의 *는 내적이고, 원소끼리의 계산은 vec(…)로 쓴다. vec 안에서는 식 전체를 원소마다 계산한다.
 
 import { AGGREGATES, CONSTANTS, RESERVED, isName, parseExpression, parseLine, parseUnitText } from './parse.mjs';
-import { classifyCell } from './table.mjs';
+import { classifyCell, parseHeader } from './table.mjs';
 import {
   CalcError, KELVIN, ZERO, checkExponent, cleanDims, describeDims, fromKelvin, isDimensionless, lookupUnit, quantity, sameDims,
-  siFactors, toKelvin, unitText, unsupportedUnit,
+  normalizeSymbols, siFactors, toKelvin, unitText, unsupportedUnit,
 } from './units.mjs';
 
 const MAX_DEPTH = 64;
@@ -72,7 +72,8 @@ function add(a, b, op) {
     throw new CalcError(`단위가 맞지 않아 ${verb} 수 없습니다: ${describeDims(a.d)} ${op === '+' ? '+' : '−'} ${describeDims(b.d)}`);
   }
   const v = op === '+' ? a.v + b.v : a.v - b.v;
-  return quantity(finite(v), a.d, { difference: a.difference && b.difference, hint: sameHint(a, b) });
+  // 온도차에 K를 더하거나 빼도 온도차다(K는 온도차로도 쓴다).
+  return quantity(finite(v), a.d, { difference: Boolean(a.difference || b.difference), hint: sameHint(a, b) });
 }
 
 // 단위 없는 수를 곱하거나 나누어도 온도차라는 성질은 그대로다.
@@ -103,7 +104,7 @@ function power(left, right) {
   if (right.scale || !isDimensionless(right.d)) throw new CalcError('거듭제곱의 지수에는 단위가 없어야 합니다.');
   if (a.v < 0 && !Number.isInteger(right.v)) throw new CalcError('음수의 거듭제곱은 지수가 정수일 때만 계산합니다.');
   if (a.v === 0 && right.v < 0) throw new CalcError('0으로 나눌 수 없습니다.');
-  return quantity(finite(a.v ** right.v), a.d.map((value) => (value === 0 ? 0 : checkExponent(value * right.v))));
+  return quantity(finite(a.v ** right.v), a.d.map((value) => (value === 0 ? 0 : checkExponent(value * right.v))), { difference: a.difference && right.v === 1 });
 }
 
 function negate(value) {
@@ -155,6 +156,7 @@ function aggregate(fn, values) {
     if (!isVec(values[0]) && values.length === 1) throw new CalcError('sum( )에는 벡터를 씁니다.');
     return items.slice(1).reduce((total, item) => add(total, item, '+'), items[0]);
   }
+  temperatureMix(items, `${fn}( )`);
   let best = items[0];
   for (const item of items.slice(1)) {
     if (!sameDims(item.d, best.d)) throw new CalcError(`${fn}( )의 값들은 단위가 같아야 합니다: ${describeDims(best.d)}와 ${describeDims(item.d)}`);
@@ -205,6 +207,15 @@ function binary(op, a, b) {
     : '수를 벡터로 나눌 수 없습니다. 원소마다 나누려면 vec(x / v)처럼 vec로 감쌉니다.');
 }
 
+// 온도(°C·°F)와 명시적인 온도차(Δ°C·Δ°F, 두 온도의 차)는 둘 다 K로 계산하지만 견줄 수 없다.
+// K는 온도로도 온도차로도 쓰므로 어느 쪽과도 견준다.
+function temperatureMix(items, what) {
+  const temperature = items.find((item) => item.scale);
+  if (temperature && items.some((item) => item.difference)) {
+    throw new CalcError(`${what}: 온도(${temperature.scale})와 온도차(Δ°C·Δ°F 또는 두 온도의 차)는 견줄 수 없습니다. 온도는 온도끼리, 온도차는 온도차나 K와 견줍니다.`);
+  }
+}
+
 function compare(op, a, b) {
   if (isVec(a) || isVec(b)) throw new CalcError('벡터는 바로 비교할 수 없습니다. 원소마다 비교하려면 vec(v <= 7 m/s)처럼 vec로 감쌉니다.');
   if (isStr(a) || isStr(b)) {
@@ -217,6 +228,7 @@ function compare(op, a, b) {
     return op === '==' ? a.v === b.v : a.v !== b.v;
   }
   if (!sameDims(a.d, b.d)) throw new CalcError(`단위가 맞지 않아 비교할 수 없습니다: ${describeDims(a.d)}와 ${describeDims(b.d)}`);
+  temperatureMix([a, b], '비교');
   const scale = Math.max(Math.abs(a.v), Math.abs(b.v));
   const equal = Math.abs(a.v - b.v) <= EQUAL_TOLERANCE * scale;
   switch (op) {
@@ -680,6 +692,7 @@ function evaluateLine(line, index, env, definedAt) {
 // 표의 열 이름이 이름으로 쓸 수 있는지
 function columnNameError(name) {
   if (!name.trim()) return '열 이름을 씁니다. 예: t';
+  if (/[[\]=]/u.test(name)) return `‘${name.trim()}’: 열 이름에 [ ] 나 = 를 쓸 수 없습니다. 단위는 단위 칸에, 수식은 수식 열에 씁니다.`;
   if (!isName(name.trim())) return `‘${name.trim()}’는 이름으로 쓸 수 없습니다. 글자로 시작하는 한글·영문·숫자와 _를 씁니다.`;
   if (RESERVED.has(name.trim()) || CONSTANTS.has(name.trim())) return `‘${name.trim()}’는 이미 쓰는 이름이라 열 이름으로 쓸 수 없습니다.`;
   return null;
@@ -747,7 +760,8 @@ function evaluateTable(table, index, env, definedAt) {
   const warnings = new Map();
   const scope = globalScope(env, definedAt, index, refs);
   const isVariable = (name) => env.has(name);
-  const columns = table.columns.map((column) => ({ ...column, name: column.name.trim() }));
+  // 열 이름의 µ(마이크로 기호)·Ω(옴 기호)는 계산식의 이름처럼 μ·Ω로 맞춘다(같은 이름인지도 이 꼴로 본다).
+  const columns = table.columns.map((column) => ({ ...column, name: normalizeSymbols(column.name.trim()) }));
   const dataIndexes = columns.flatMap((column, at) => (column.formula === null || column.formula === undefined ? [at] : []));
   let n = table.rows.length;
   while (n > 0 && dataIndexes.every((at) => !String(table.rows[n - 1][at] ?? '').trim())) n -= 1;
@@ -759,10 +773,22 @@ function evaluateTable(table, index, env, definedAt) {
   const counts = new Map();
   for (const column of columns) counts.set(column.name, (counts.get(column.name) ?? 0) + 1);
   const duplicated = new Set([...counts].filter(([name, count]) => name && count > 1).map(([name]) => name));
+  // 이름 칸에 = 수식이나 [단위]를 덧붙인 열(‘초 = 전체 / 10 m’)은 알아볼 수 있는 이름(‘초’)을 막는다.
+  // 위의 같은 이름 값으로 판정이 나오지 않게 한다.
+  const guessed = new Set(columns.flatMap((column) => {
+    if (!column.name || !columnNameError(column.name)) return [];
+    const name = normalizeSymbols(parseHeader(column.name).name);
+    return name !== column.name && isName(name) ? [name] : [];
+  }));
+  for (const name of guessed) duplicated.add(name);
   for (const name of duplicated) vars.set(name, { errorColumn: true });
   const results = columns.map((column) => {
     const nameError = columnNameError(column.name)
-      ?? (duplicated.has(column.name) ? `‘${column.name}’ 열이 이 표에 두 번 있습니다. 한쪽 이름을 바꿉니다.` : null);
+      ?? (duplicated.has(column.name)
+        ? (counts.get(column.name) > 1
+          ? `‘${column.name}’ 열이 이 표에 두 번 있습니다. 한쪽 이름을 바꿉니다.`
+          : `이 표의 다른 열 이름에 ‘${column.name}’가 [단위]나 = 와 함께 적혀 있습니다. 그 열 이름을 먼저 고칩니다.`)
+        : null);
     let unit = null;
     let unitError = null;
     try {
@@ -801,13 +827,30 @@ function evaluateTable(table, index, env, definedAt) {
     }
     if (!result.nameError && !duplicated.has(result.name)) vars.set(result.name, result.status === 'ok' ? { value: result.value } : { errorColumn: true, pending: result.status === 'pending' });
   };
-  const columnScope = (name, usage) => {
+  // 이 표의 열 이름은 표가 먼저 차지한다. 아직 계산하지 않은 열(자기 열, 오른쪽 수식 열)을 쓰면
+  // 위의 같은 이름 값으로 넘어가지 않고 열을 옮기거나 참조를 고치라고 알린다.
+  results.forEach((result) => {
+    if (result.name && !result.nameError && !result.unused && !duplicated.has(result.name)) vars.set(result.name, { notYet: true });
+  });
+  const columnScopeFor = (self) => (name, usage) => {
     const entry = tableScope(name, usage);
+    if (entry.notYet) {
+      throw new CalcError(name === self
+        ? `‘${self}’ 열의 수식이 자기 열을 씁니다. 위의 ‘${name}’ 값을 쓰려면 이 열의 이름을 바꿉니다.`
+        : `‘${name}’ 열은 이 표에서 ‘${self}’보다 오른쪽에 있는 수식 열이라 아직 계산되지 않았습니다. ‘${self}’ 열을 ‘${name}’ 오른쪽으로 옮기거나 참조를 고칩니다.`);
+    }
     if (entry.errorColumn) throw new CalcError(entry.pending ? `‘${name}’ 열에 아직 값이 없습니다.` : `‘${name}’ 열에 오류가 있어 계산할 수 없습니다.`);
     return entry;
   };
 
-  // 값 열: 칸마다 숫자·식·글자. 식(=…)은 표 위에서 정의한 이름을 쓴다.
+  // 값 열: 칸마다 숫자·식·글자. 식(=…)은 표 위에서 정의한 이름을 쓰되, 이 표의 열 이름과 같은 이름은 쓰지 않는다.
+  const tableNames = new Set([...columns.map((column) => column.name).filter(Boolean), ...guessed]);
+  const cellScope = (name, usage) => {
+    if (tableNames.has(name)) {
+      throw new CalcError(`이 표의 열 이름 ‘${name}’는 칸의 식에 쓸 수 없습니다. 이 표의 값으로 계산하려면 수식 열을 쓰고, 위의 ‘${name}’ 값을 쓰려면 열 이름을 바꿉니다.`);
+    }
+    return scope(name, usage);
+  };
   for (const at of dataIndexes) {
     const result = results[at];
     result.kind = 'number';
@@ -817,7 +860,7 @@ function evaluateTable(table, index, env, definedAt) {
     }
     const values = [];
     for (let row = 0; row < n; row += 1) {
-      const outcome = evaluateCell(String(table.rows[row][at] ?? ''), result.unit, result.name || `${at + 1}번째`, scope, warnings, isVariable);
+      const outcome = evaluateCell(String(table.rows[row][at] ?? ''), result.unit, result.name || `${at + 1}번째`, cellScope, warnings, isVariable);
       if (outcome.error) {
         result.cells.push({ status: 'error', message: outcome.error, kind: outcome.kind });
         continue;
@@ -841,7 +884,8 @@ function evaluateTable(table, index, env, definedAt) {
 
   // 수식 열: 행마다(원소별로) 계산한다. 이 표의 열과 표 위의 이름을 쓴다.
   const formulaIndexes = columns.flatMap((column, at) => (dataIndexes.includes(at) ? [] : [at]));
-  const parsedFormulas = new Map(formulaIndexes.map((at) => [at, parseExpressionCached(results[at].formula)]));
+  // 머리의 수식 앞에 = 를 한 번 더 써도(‘= 거리 / t’) 같은 수식으로 읽는다.
+  const parsedFormulas = new Map(formulaIndexes.map((at) => [at, parseExpressionCached(results[at].formula.replace(/^\s*=(?!=)/u, ''))]));
   for (const at of formulaIndexes) {
     const parsed = parsedFormulas.get(at);
     if (parsed.node) for (const warning of unitNameWarnings(parsed.node, isVariable).values()) warnings.set(warning.message, warning);
@@ -853,7 +897,7 @@ function evaluateTable(table, index, env, definedAt) {
       const parsed = parsedFormulas.get(at);
       if (!parsed.node || results[at].unused) continue;
       try {
-        evaluate(parsed.node, { scope: columnScope, lane });
+        evaluate(parsed.node, { scope: columnScopeFor(results[at].name), lane });
       } catch (error) {
         if (!(error instanceof CalcError)) throw error;
       }
@@ -876,7 +920,7 @@ function evaluateTable(table, index, env, definedAt) {
     }
     for (let row = 0; row < n; row += 1) {
       try {
-        const value = evaluate(parsed.node, { scope: columnScope, lane: { i: row, n } });
+        const value = evaluate(parsed.node, { scope: columnScopeFor(result.name), lane: { i: row, n } });
         if (isVec(value)) throw new CalcError('행마다 값 하나가 나와야 합니다. 원소는 t[2]처럼 꺼냅니다.');
         const checked = isNumber(value) ? checkColumnUnit(value, result.unit, result.name) : value;
         if (!isNumber(value) && result.unit) throw new CalcError(`단위가 있는 열에 ${kindName(value)}가 나왔습니다.`);
@@ -892,6 +936,11 @@ function evaluateTable(table, index, env, definedAt) {
 
   // 표 아래부터 열 이름을 변수로 쓴다. 이름이 틀린 열은 등록하지 않는다.
   const tableWarnings = [...warnings.values()];
+  for (const [column, result] of results.entries()) {
+    if (!result.nameError || !result.name) continue;
+    const name = normalizeSymbols(parseHeader(result.name).name);
+    if (guessed.has(name) && (!env.has(name) || env.get(name).at !== index)) env.set(name, { error: true, at: index, column });
+  }
   results.forEach((result, column) => {
     if (duplicated.has(result.name)) {
       if (!env.has(result.name) || env.get(result.name).at !== index) env.set(result.name, { error: true, at: index, column });
@@ -932,7 +981,7 @@ export function evaluateSheet(items) {
   const definedAt = new Map();
   parsed.forEach((item, index) => {
     const names = item.kind === 'table'
-      ? (item.broken ? item.names : item.columns.map((column) => column.name.trim()).filter(Boolean))
+      ? (item.broken ? item.names : item.columns.map((column) => normalizeSymbols(column.name.trim())).filter(Boolean))
       : item.name ? [item.name] : [];
     for (const name of names) if (!definedAt.has(name)) definedAt.set(name, index);
   });

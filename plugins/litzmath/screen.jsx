@@ -5,7 +5,7 @@ import { parseExpression } from './calc/parse.mjs';
 import { authoringFor, keptOnSave, savedContent } from './document-model.mjs';
 import {
   canonicalOf, createDraft, filledCells, findTable, insertAfter, insertTableColumn, insertTableRow, move, moveTableColumn, remove, removeTableColumn,
-  removeTableRow, rows, saveBlocks, setCell, setColumn, setColumnFormula, setText, setTitle, sheetItems, tableItem,
+  removeTableRow, rows, saveBlocks, setCell, setColumn, setColumnFormula, setText, setTitle, sheetItems, tableItem, tableProblems,
 } from './draft.mjs';
 import { BLANK, EXAMPLE } from './example.mjs';
 
@@ -73,7 +73,7 @@ const headKey = (blockId, columnId, field) => `${blockId}|h|${columnId}|${field}
 
 function formulaTree(text) {
   try {
-    return expressionTree(parseExpression(text));
+    return expressionTree(parseExpression(text.replace(/^\s*=(?!=)/u, '')));
   } catch {
     return null;
   }
@@ -273,6 +273,7 @@ export default function Screen(props) {
   const undo = useCallback(() => step('past', 'future'), [step]);
   const redo = useCallback(() => step('future', 'past'), [step]);
 
+  const revealRef = useRef(null); // 접힌 절을 펴는 함수(아래에서 정한다). 저장 전 확인이 쓴다.
   const requestFocus = useCallback((key, caret = 'end', scroll = false) => {
     if (key) focusRequest.current = { key, caret, scroll };
   }, []);
@@ -448,6 +449,14 @@ export default function Screen(props) {
   const save = useCallback(async () => {
     const current = sheetRef.current;
     if (!draftRef.current || busyRef.current) return false;
+    // 다시 읽으면 뜻이 바뀌는 표 머리는 저장하지 않고 고칠 열로 옮겨 간다(초안은 그대로다).
+    const [problem] = tableProblems(draftRef.current);
+    if (problem) {
+      notify('save', `저장하지 않았습니다. ${problem.message}`);
+      revealRef.current?.(problem.blockId);
+      requestFocus(headKey(problem.blockId, problem.columnId, problem.message.includes('열 이름') ? 'name' : 'unit'), 'end', true);
+      return false;
+    }
     if (current.path === null) return createNew();
     if (!dirtyRef.current) return true;
     const sent = draftRef.current;
@@ -464,7 +473,7 @@ export default function Screen(props) {
     } finally {
       setBusy(null);
     }
-  }, [createNew, invoke, adoptSaved, notify]);
+  }, [createNew, invoke, adoptSaved, notify, requestFocus]);
 
   const saveRef = useRef(save);
   saveRef.current = save;
@@ -549,6 +558,8 @@ export default function Screen(props) {
     }
     if (open.size !== folded.size) setFolded(open);
   }, [folded]);
+
+  revealRef.current = reveal;
 
   const toggleFold = useCallback((key) => {
     setFolded((current) => {
@@ -1094,7 +1105,7 @@ export default function Screen(props) {
                         <div className="lm-head-fields">
                           {headField(column, columnIndex, 'name', '이름', `${columnIndex + 1}열 이름`)}
                           {headField(column, columnIndex, 'unit', '단위', `${name} 열 단위`)}
-                          {column.formula !== null ? headField(column, columnIndex, 'formula', '= 수식 (예: 거리 / t)', `${name} 열 수식`) : null}
+                          {column.formula !== null ? headField(column, columnIndex, 'formula', '수식 (예: 거리 / t)', `${name} 열 수식`) : null}
                         </div>
                         {invalid ? <p className="lm-cell-error" id={errorId}>{columnResult.message}</p> : null}
                       </th>

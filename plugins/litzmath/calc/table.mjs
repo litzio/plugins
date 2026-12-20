@@ -8,7 +8,7 @@
 // 칸 안의 |는 \|로, | 앞이나 끝의 역슬래시는 \\로 쓴다.
 
 import { isName, parseExpression, readString } from './parse.mjs';
-import { CalcError } from './units.mjs';
+import { CalcError, normalizeSymbols } from './units.mjs';
 
 export const TABLE_LANGUAGE = 'calc-table';
 
@@ -41,8 +41,19 @@ function splitRow(line) {
 
 const SEPARATOR = /^:?-{1,}:?$/u;
 
+// 머리의 = 는 [단위] 밖의 첫 = 이다(‘t [m=s]’는 수식 열이 아니라 단위가 틀린 값 열이다).
+function headerEquals(text) {
+  let depth = 0;
+  for (let at = 0; at < text.length; at += 1) {
+    if (text[at] === '[') depth += 1;
+    else if (text[at] === ']') depth = Math.max(0, depth - 1);
+    else if (text[at] === '=' && depth === 0) return at;
+  }
+  return -1;
+}
+
 export function parseHeader(text) {
-  const equals = text.indexOf('=');
+  const equals = headerEquals(text);
   const head = equals >= 0 ? text.slice(0, equals) : text;
   const formula = equals >= 0 ? text.slice(equals + 1).trim() : null;
   const unitMatch = /^(.*?)\s*\[(.*)\]\s*$/u.exec(head);
@@ -59,9 +70,26 @@ export function headerText({ name, unit, formula }) {
   return text;
 }
 
+// 화면에서 고친 머리를 글자로 썼다가 다시 읽으면 다른 뜻이 되는지 본다(이름에 [단위]나 = 수식을 넣은 경우 등).
+// 결과: 고칠 곳을 알리는 글자 또는 null
+export function headerProblem(column, at) {
+  const trimmed = {
+    name: String(column.name ?? '').trim(),
+    unit: String(column.unit ?? '').trim(),
+    formula: column.formula === null || column.formula === undefined ? null : String(column.formula).trim(),
+  };
+  const back = parseHeader(headerText(trimmed));
+  if (back.name === trimmed.name && back.unit === trimmed.unit && back.formula === trimmed.formula) return null;
+  const label = trimmed.name || `${at + 1}열`;
+  if (back.name !== trimmed.name) {
+    return `‘${label}’ 열 이름에 [ ] 나 = 를 쓸 수 없습니다. 단위는 단위 칸에, 수식은 수식 열에 씁니다.`;
+  }
+  return `‘${label}’ 열 단위에 [ ] 를 쓸 수 없습니다.`;
+}
+
 // 머리 줄에서 알아볼 수 있는 열 이름. 읽지 못하는 표도 이 이름들의 앞선 값을 아래에서 다시 쓰지 않게 한다.
 function headerNames(line) {
-  return line ? splitRow(line).map((cell) => parseHeader(cell).name).filter((name) => isName(name)) : [];
+  return line ? splitRow(line).map((cell) => normalizeSymbols(parseHeader(cell).name)).filter((name) => isName(name)) : [];
 }
 
 // 코드 블록의 글자를 표로 읽는다. 결과: { columns: [{ name, unit, formula }], rows: [[칸…]] } 또는 { error, names }

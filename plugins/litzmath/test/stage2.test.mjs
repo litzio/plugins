@@ -216,3 +216,108 @@ test('계산 표: 값이 없는 표(이름만 쓴 열, 모두 비운 칸, 행 �
   const blankRows = evaluateSheet([{ ...pending, rows: [['', ''], ['', '']] }]);
   assert.deepEqual(blankRows[0].columns.map((column) => column.status), ['pending', 'pending']);
 });
+
+// ── 검토 수정
+
+test('계산 표: 표 안의 열 이름은 그 표가 먼저 차지한다(오른쪽 수식 열·자기 열·칸의 식에서 위의 같은 이름을 쓰지 않는다)', () => {
+  const upper = table('| t [s] | v [m/s] = 거리 / t |\n| --- | --- |\n| 20 | |\n| 24 | |\n| 30 | |');
+  const lower = (header) => table(`${header}\n| --- | --- | --- |\n| 10 | | |\n| 15 | | |\n| 30 | | |`);
+  const inOrder = sheet('거리 := 120 m', upper, lower('| t [s] | v [m/s] = 거리 / t | 판정 = if(v <= 7 m/s, "적합", "초과") |'), '판정 = ?');
+  assert.deepEqual(inOrder[2], { t: '[10, 15, 30] s', v: '[12, 8, 4] m/s', 판정: '[초과, 초과, 적합]' });
+  assert.equal(inOrder[3], '[초과, 초과, 적합]');
+  // 판정을 v보다 왼쪽으로 옮기면 위 표의 v로 계산하지 않고 옮기라고 알린다. 아래 줄도 옛 판정을 쓰지 않는다.
+  const moved = sheet('거리 := 120 m', upper, lower('| t [s] | 판정 = if(v <= 7 m/s, "적합", "초과") | v [m/s] = 거리 / t |'), '판정 = ?');
+  assert.match(moved[2].판정, /^error: 판정\[1\]: ‘v’ 열은 이 표에서 ‘판정’보다 오른쪽에 있는 수식 열이라 아직 계산되지 않았습니다/u);
+  assert.equal(moved[2].v, '[12, 8, 4] m/s');
+  assert.match(moved[3], /^오류: 위의 ‘판정’ 정의에 오류/u);
+  // 값 열은 어느 자리에 있어도 수식 열이 쓴다.
+  assert.deepEqual(sheet('거리 := 120 m', table('| v [m/s] = 거리 / t | t [s] |\n| --- | --- |\n| | 20 |'))[1], { v: '[6] m/s', t: '[20] s' });
+  // 자기 열과 칸의 식
+  assert.match(sheet('v := 1', table('| v = v + 1 | t |\n| --- | --- |\n| | 1 |'))[1].v, /자기 열을 씁니다/u);
+  const cellExpression = sheet('거리 := 120 m', upper, table('| t [s] |\n| --- |\n| 10 |\n| = 30 s - t[1] |'), 't = ?');
+  assert.match(cellExpression[2].t, /^error: t\[2\]: 이 표의 열 이름 ‘t’는 칸의 식에 쓸 수 없습니다/u);
+  assert.match(cellExpression[3], /^오류: 위의 ‘t’ 정의에 오류/u);
+});
+
+test('계산 표 머리: [단위] 안의 =는 수식이 아니고, 다시 읽으면 뜻이 바뀌는 이름·단위는 고칠 열을 알리며, 수식 앞 =는 하나 더 써도 된다', async () => {
+  const { parseHeader, headerProblem } = await import('../calc/table.mjs');
+  assert.deepEqual(parseHeader('t [m=s]'), { name: 't', unit: 'm=s', formula: null });
+  assert.deepEqual(parseHeader('판정 = if(v <= 7 m/s, "a", "b")'), { name: '판정', unit: '', formula: 'if(v <= 7 m/s, "a", "b")' });
+  const [, ambiguous] = sheet('t := 5 s', table('| t [m=s] |\n| --- |\n| 3 |'));
+  assert.match(ambiguous.t, /^error: 단위: /u, '위의 t를 쓰는 수식 열로 읽지 않는다');
+  assert.match(headerProblem({ name: 't = 거리 / 6 m', unit: '', formula: null }, 0), /‘t = 거리 \/ 6 m’ 열 이름에 \[ \] 나 = 를 쓸 수 없습니다/u);
+  assert.match(headerProblem({ name: 't [s]', unit: '', formula: null }, 1), /열 이름에/u);
+  assert.equal(headerProblem({ name: 't', unit: 'm=s', formula: null }, 0), null);
+  assert.equal(headerProblem({ name: '판정', unit: '', formula: 'if(a == b, 1, 2) <= 3' }, 0), null);
+  assert.deepEqual(sheet('거리 := 120 m', table('| t [s] | v [m/s] = = 거리 / t |\n| --- | --- |\n| 20 | |'))[1], { t: '[20] s', v: '[6] m/s' });
+});
+
+test('초안: 저장하면 뜻이 바뀌는 머리는 고친 표에서만 막고, 손대지 않은 읽지 못한 표는 막지 않는다', async () => {
+  const { setColumn, tableProblems } = await import('../draft.mjs');
+  const { createDraft } = await import('../draft.mjs');
+  let draft = createDraft({ blocks: [
+    { origin: 1, kind: 'table', code: '| 시간 [s] | 분 [min] = 시간 |\n| --- | --- |\n| 120 | 3 |' },
+    { origin: 2, kind: 'table', code: '| t [s] |\n| --- |\n| 20 |' },
+  ] });
+  assert.deepEqual(tableProblems(draft), []);
+  const target = draft.blocks[1];
+  draft = setColumn(draft, target.id, target.columns[0].id, 'name', 't = 거리 / 6 m');
+  const problems = tableProblems(draft);
+  assert.equal(problems.length, 1);
+  assert.equal(problems[0].columnId, target.columns[0].id);
+  draft = setColumn(draft, target.id, target.columns[0].id, 'name', 't');
+  draft = setColumn(draft, target.id, target.columns[0].id, 'unit', 'm=s');
+  assert.deepEqual(tableProblems(draft), []);
+});
+
+test('열 이름의 µ·Ω 기호는 계산식의 이름처럼 맞추고, 같은 이름인지도 그 꼴로 본다(글자 칸은 그대로)', () => {
+  assert.equal(last(table('| R_µ [Ω] | 표시 |\n| --- | --- |\n| 2 | µm/Ω |'), 'R_μ = ?'), '[2] Ω');
+  assert.equal(last(table('| R_µ [Ω] | 표시 |\n| --- | --- |\n| 2 | µm/Ω |'), '표시[1] == "µm/Ω" = ?'), '참');
+  assert.match(sheet(table('| R_µ | R_μ |\n| --- | --- |\n| 1 | 2 |'))[0].R_μ, /두 번 있습니다/u);
+});
+
+test('온도와 온도차: 견줄 때·min/max에서 섞으면 알리고, K는 양쪽과 견주며, 온도차에 K를 더하거나 1승해도 온도차다', () => {
+  assert.match(last('if(40 °C > 45 Δ°C, "초과", "이내") = ?'), /^오류: 비교: 온도\(°C\)와 온도차/u);
+  assert.match(last('45 Δ°C < 40 °C = ?'), /^오류: 비교: /u);
+  assert.match(last('d := 42 °C - 12 °C', 'd < 40 °C = ?'), /^오류: 비교: /u);
+  assert.equal(last('20 °C == 293.15 K = ?'), '참');
+  assert.equal(last('(20 °C - 19 °C) == 1 K = ?'), '참');
+  assert.equal(last('9 Δ°F == 5 Δ°C = ?'), '참');
+  assert.match(last('min(5 K, 30 °C, 31 Δ°C) = ?'), /^오류: min\( \): 온도/u);
+  assert.match(last('max(31 Δ°C, 5 K, 30 °C) = ?'), /^오류: max\( \): 온도/u);
+  assert.equal(last('min(5 K, 30 °C) = ?'), '5 K');
+  assert.equal(last('max([20, 30] °C) = ?'), '30 °C');
+  const d = 'd := 42 °C - 12 °C';
+  assert.match(last(d, 'd + 2 K = ? °C'), /^오류: 온도차는 °C로/u);
+  assert.match(last(d, 'd - 2 K = ? °C'), /^오류: 온도차는 °C로/u);
+  assert.match(last(d, 'd^1 = ? °C'), /^오류: 온도차는 °C로/u);
+  assert.equal(last(d, 'd + 2 K = ? Δ°C'), '32 Δ°C');
+  assert.equal(last(d, '20 °C + d = ?'), '50 °C');
+  assert.equal(last('20 °C + 5 K = ?'), '25 °C');
+  assert.equal(last('300 K + 5 K = ? °C'), '31.85 °C');
+  // 표의 판정도 같다: 섞으면 오류가 퍼지고, 고치면 판정이 돌아온다.
+  const verdict = (limit) => sheet('T := [20, 50] °C', table(`| 결과 = if(T > ${limit}, "초과", "이내") |\n| --- |`), '결과 = ?');
+  assert.match(verdict('40 Δ°C')[1].결과, /^error: 결과\[1\]: 비교: 온도/u);
+  assert.match(verdict('40 Δ°C')[2], /^오류: 위의 ‘결과’ 정의에 오류/u);
+  assert.deepEqual(verdict('40 °C').slice(1), [{ 결과: '[이내, 초과]' }, '[이내, 초과]']);
+});
+
+test('계산 표: 이름 칸에 = 수식이나 [단위]를 덧붙인 열은 알아볼 수 있는 이름을 표 안과 아래에서 막아 위의 같은 이름으로 판정하지 않는다', () => {
+  const first = { kind: 'table', columns: [{ name: '초', unit: 's', formula: null }, { name: '비율', unit: 'm/s', formula: '전체 / 초' }], rows: [['40', ''], ['32', ''], ['20', '']] };
+  const second = (name) => ({
+    kind: 'table',
+    columns: [{ name, unit: 's', formula: null }, { name: '비율', unit: 'm/s', formula: '전체 / 초' }, { name: '점검', unit: '', formula: 'if(비율 <= 8 m/s, "이내", "초과")' }],
+    rows: [['10', '', ''], ['16', '', ''], ['20', '', '']],
+  });
+  for (const name of ['초 = 전체 / 10 m', '초 [s]']) {
+    const results = sheet('전체 := 160 m', first, second(name), '점검[1] = ?', '초 = ?');
+    assert.match(results[2][name], /열 이름에 \[ \] 나 = 를 쓸 수 없습니다/u);
+    assert.match(results[2].비율, /^error: 비율\[1\]: ‘초’ 열에 오류/u);
+    assert.match(results[2].점검, /^error: /u);
+    assert.match(results[3], /^오류: 위의 ‘점검’ 정의에 오류/u);
+    assert.match(results[4], /^오류: 위의 ‘초’ 정의에 오류/u);
+  }
+  const fixed = sheet('전체 := 160 m', first, second('초'), '점검[1] = ?');
+  assert.deepEqual(fixed[2], { 초: '[10, 16, 20] s', 비율: '[16, 10, 8] m/s', 점검: '[초과, 초과, 이내]' });
+  assert.equal(fixed[3], '초과');
+});

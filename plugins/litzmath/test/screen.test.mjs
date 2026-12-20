@@ -250,3 +250,33 @@ test('화면: 목차에서 고른 절은 자신과 조상만 펴고, 같은 단�
   assert.equal(isOpen('가1'), true);
   assert.equal(isOpen('나1'), false);
 });
+
+test('화면: 저장하면 뜻이 바뀌는 열 이름이 있으면 쓰지 않고 그 열을 알리며 초안은 그대로다', async () => {
+  const Screen = await loadScreen();
+  const { React, reset } = fakeReact();
+  const ui = new Proxy({}, { get: (_target, name) => name });
+  let picked = 0;
+  const props = {
+    React,
+    ui,
+    invoke: async () => { throw new Error('호출하지 않아야 합니다.'); },
+    pickPath: async () => { picked += 1; return null; },
+    saveDocument: async () => { throw new Error('호출하지 않아야 합니다.'); },
+    openDocument: async () => ({ status: 'opened' }),
+    confirm: async () => true,
+    setCurrentFile: () => {},
+    setUnsaved: () => {},
+    language: 'ko',
+  };
+  const render = () => { reset(); return expand(Screen(props)); };
+  const all = () => [...walk(render())];
+  await button(all().find((node) => node.type === 'EmptyState').props.action, '예제로 시작').props.onClick();
+  const field = (label) => all().find((node) => node.type === 'input' && node.props['aria-label'] === label);
+  field('2열 이름').props.onChange({ target: { value: 't = 거리 / 6 m', selectionStart: 3, selectionEnd: 3 } });
+  const saveButton = all().find((node) => node.type === 'Button' && textOf(node).trim() === '저장');
+  assert.equal(await saveButton.props.onClick(), false);
+  assert.equal(picked, 0, '폴더를 묻기 전에 멈춘다');
+  const notices = all().find((node) => node.type === 'Notifications').props.items.map((item) => item.message ?? item.title ?? JSON.stringify(item));
+  assert.ok(notices.some((text) => /저장하지 않았습니다\. ‘t = 거리 \/ 6 m’ 열 이름에/u.test(text)), notices.join(' | '));
+  assert.equal(field('2열 이름').props.value, 't = 거리 / 6 m');
+});
