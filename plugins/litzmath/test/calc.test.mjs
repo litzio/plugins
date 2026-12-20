@@ -151,14 +151,14 @@ test('기본 결과 단위는 SI의 짧은 꼴이다', () => {
 test('구문과 비유한 결과는 그 식에 알린다', () => {
   assert.equal(last('x := (1 + 2'), '오류: 닫는 괄호 ‘)’가 없습니다.');
   assert.equal(last('x = 3'), '오류: 정의는 ‘x := …’처럼 :=로 씁니다. 값을 보려면 ‘x = ?’로 씁니다.');
-  assert.equal(last('v := 3', 'v * 2 = 5'), '오류: 결과 자리에는 ?를 씁니다. 예: v = ? km/h');
+  assert.equal(last('v := 3', 'v * 2 = 5'), '오류: 결과 자리에는 ?를 씁니다. 예: v = ? km/h (같은지 비교하려면 ==)');
   assert.equal(last('1 / 0 = ?'), '오류: 0으로 나눌 수 없습니다.');
   assert.equal(last('ln(0) = ?'), '오류: ln의 값은 0보다 커야 합니다.');
   assert.equal(last('ln(2 m) = ?'), '오류: ln의 값에는 단위가 없어야 합니다. 지금은 길이(m)입니다.');
   assert.equal(last('sqrt(-4) = ?'), '오류: 음수의 제곱근은 계산할 수 없습니다.');
   assert.equal(last('1e308 * 10 = ?'), '오류: 계산 결과가 너무 커서 나타낼 수 없습니다.');
   assert.equal(last('g = ?'), '오류: 정의되지 않은 이름 ‘g’. 단위로 쓰려면 숫자 바로 뒤에 붙입니다. 예: 1 g');
-  assert.equal(last('f(2) = ?'), '오류: ‘f(…)’: 함수는 sqrt와 ln만 쓸 수 있습니다.');
+  assert.equal(last('f(2) = ?'), '오류: 정의되지 않은 함수 ‘f’. 함수는 위에서 ‘f(x) := …’처럼 정의합니다.');
   assert.equal(last('3 m = ? s'), '오류: 결과 길이(m)를 s로 나타낼 수 없습니다.');
   assert.equal(last('3 m = ? xyz'), '오류: ‘xyz’는 단위가 아닙니다.');
   assert.equal(last('ln := 2'), '오류: ‘ln’는 이미 쓰는 이름이라 정의할 수 없습니다.');

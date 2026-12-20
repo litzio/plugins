@@ -1,11 +1,14 @@
 // 리치오 문서의 최상위 블록과 계산서 줄 사이의 변환, 그리고 저장 계획.
 // 처리 코드와 화면이 함께 쓰며 SDK에 기대지 않는다(처리 코드가 계획을 SDK 연산으로 옮긴다).
 //
-// 계산서가 고치는 블록: 글자만 있는 제목·문단, 언어가 calc인 코드 블록.
+// 계산서가 고치는 블록: 글자만 있는 제목·문단, 언어가 calc인 코드 블록(계산식), 언어가 calc-table인 코드 블록(계산 표).
 // 그 밖의 블록(표·그림·수식·목록·서식 있는 문단·이름표가 붙은 제목 등)은 'fixed'로 두고
 // 자리와 내용을 그대로 지킨다.
 
+import { TABLE_LANGUAGE } from './calc/table.mjs';
+
 export const CALC_LANGUAGE = 'calc';
+export { TABLE_LANGUAGE };
 
 export class PlanError extends Error {
   constructor(code, message) {
@@ -15,6 +18,7 @@ export class PlanError extends Error {
 }
 
 const SUMMARY_LENGTH = 200;
+const CODE_KINDS = ['calc', 'table'];
 const DERIVED_FIELDS = new Set(['section', 'numbers', 'captionNumberText', 'referenceText', 'displayNumber']);
 
 const isPlainHeading = (content) => content.every((item) => item.kind === 'text');
@@ -120,8 +124,8 @@ export function readBlocks(nodes, bodyEnd) {
     if (node.type === 'paragraph' && isPlainParagraph(node.content)) {
       return { origin, kind: 'paragraph', text: paragraphText(node.content) };
     }
-    if (node.type === 'code' && node.language === CALC_LANGUAGE) {
-      return { origin, kind: 'calc', code: node.code, ...(node.meta ? { meta: node.meta } : {}) };
+    if (node.type === 'code' && (node.language === CALC_LANGUAGE || node.language === TABLE_LANGUAGE)) {
+      return { origin, kind: node.language === CALC_LANGUAGE ? 'calc' : 'table', code: node.code, ...(node.meta ? { meta: node.meta } : {}) };
     }
     return { origin, kind: 'fixed', ...describeFixed(node, nodes) };
   });
@@ -143,7 +147,7 @@ const invalid = (message = '계산서와 문서의 블록이 맞지 않아 저�
 // 문서 자리(origin)가 없는데 메타가 있는 빈 calc 블록은 지운 뒤 되돌린 블록이므로 메타와 함께 다시 넣는다.
 function normalizeBlock(block, original) {
   if (block.kind === 'fixed') return block;
-  if (block.kind === 'calc') {
+  if (block.kind === 'calc' || block.kind === 'table') {
     const unchanged = Boolean(original) && original.code === block.code;
     const restored = !hasOrigin(block) && Boolean(block.meta);
     const code = unchanged ? block.code : normalizeCode(block.code);
@@ -158,7 +162,7 @@ function validate(original, draft) {
   const byOrigin = new Map(original.map((block) => [block.origin, block]));
   const seen = new Set();
   for (const block of draft) {
-    if (!block || !['heading', 'paragraph', 'calc', 'fixed'].includes(block.kind)) throw invalid();
+    if (!block || !CODE_KINDS.concat(['heading', 'paragraph', 'fixed']).includes(block.kind)) throw invalid();
     const hasOrigin = block.origin !== null && block.origin !== undefined;
     if (hasOrigin) {
       const source = byOrigin.get(block.origin);
@@ -168,9 +172,9 @@ function validate(original, draft) {
       throw invalid();
     }
     if (block.kind === 'heading' && !(Number.isInteger(block.level) && block.level >= 1 && block.level <= 6)) throw invalid();
-    if (block.kind === 'calc' && typeof block.code !== 'string') throw invalid();
+    if (CODE_KINDS.includes(block.kind) && typeof block.code !== 'string') throw invalid();
     if ((block.kind === 'heading' || block.kind === 'paragraph') && typeof block.text !== 'string') throw invalid();
-    if (block.kind === 'calc' && block.meta !== undefined && block.meta !== null && typeof block.meta !== 'string') throw invalid();
+    if (CODE_KINDS.includes(block.kind) && block.meta !== undefined && block.meta !== null && typeof block.meta !== 'string') throw invalid();
   }
   const fixedInDraft = draft.filter((block) => block.kind === 'fixed').map((block) => block.origin);
   const fixedInDocument = original.filter((block) => block.kind === 'fixed').map((block) => block.origin);
@@ -225,7 +229,7 @@ function keptInPlace(draft) {
 function insertOperation(block, index) {
   if (block.kind === 'heading') return { op: 'insert-heading', index, level: block.level, text: block.text };
   if (block.kind === 'paragraph') return { op: 'insert-paragraph', index, text: block.text };
-  return { op: 'insert-code', index, code: block.code, ...(block.meta ? { meta: block.meta } : {}) };
+  return { op: 'insert-code', index, code: block.code, language: block.kind === 'table' ? TABLE_LANGUAGE : CALC_LANGUAGE, ...(block.meta ? { meta: block.meta } : {}) };
 }
 
 // 저장 계획. original은 지금 문서의 readBlocks 결과, draft는 화면의 블록 목록이다.
@@ -248,7 +252,7 @@ export function planSave({ original, originalTitle = null, draft, title = null }
     const target = blocks.find((block) => block.origin === source.origin);
     if (source.kind === 'heading' && target.text !== source.text) operations.push({ op: 'update-heading', index, text: target.text });
     if (source.kind === 'paragraph' && target.text !== source.text) operations.push({ op: 'update-paragraph', index, text: target.text });
-    if (source.kind === 'calc' && target.code !== source.code) operations.push({ op: 'update-code', index, code: target.code });
+    if (CODE_KINDS.includes(source.kind) && target.code !== source.code) operations.push({ op: 'update-code', index, code: target.code });
   });
   blocks.forEach((block, position) => {
     if (!kept.has(position)) operations.push(insertOperation(block, 1 + position));
@@ -276,7 +280,9 @@ export function checkSaved({ expected, title, saved, savedTitle, fixedBefore, fi
     if (want.kind === 'fixed' && fixedBefore(want.origin) !== fixedAfter(got.origin)) return `${at + 1}번째 블록(${got.label})의 내용이 바뀝니다.`;
     if (want.kind === 'heading' && (want.text !== got.text || want.level !== got.level)) return `${at + 1}번째 제목이 계획과 다르게 저장됩니다.`;
     if (want.kind === 'paragraph' && want.text !== got.text) return `${at + 1}번째 설명이 계획과 다르게 저장됩니다.`;
-    if (want.kind === 'calc' && (want.code !== got.code || (want.meta ?? null) !== (got.meta ?? null))) return `${at + 1}번째 계산식 블록이 계획과 다르게 저장됩니다.`;
+    if (CODE_KINDS.includes(want.kind) && (want.code !== got.code || (want.meta ?? null) !== (got.meta ?? null))) {
+      return `${at + 1}번째 ${want.kind === 'table' ? '계산 표' : '계산식 블록'}가 계획과 다르게 저장됩니다.`;
+    }
   }
   return null;
 }
@@ -286,7 +292,7 @@ export function checkSaved({ expected, title, saved, savedTitle, fixedBefore, fi
 export function savedContent({ title = '', blocks }) {
   const kept = blocks.map((block) => normalizeBlock(block, null)).filter((block) => !block.empty || hasOrigin(block)).map((block) => {
     if (block.kind === 'fixed') return ['fixed', block.origin];
-    if (block.kind === 'calc') return ['calc', block.code, block.meta ?? null];
+    if (CODE_KINDS.includes(block.kind)) return [block.kind, block.code, block.meta ?? null];
     if (block.kind === 'heading') return ['heading', block.level, block.text];
     return ['paragraph', block.text];
   });
@@ -306,7 +312,7 @@ export function authoringFor({ title, blocks }) {
   const input = plan.expected.map((block) => {
     if (block.kind === 'heading') return { kind: 'heading', level: block.level, text: block.text };
     if (block.kind === 'paragraph') return { kind: 'paragraph', content: paragraphContent(block.text) };
-    return { kind: 'code', language: CALC_LANGUAGE, code: block.code };
+    return { kind: 'code', language: block.kind === 'table' ? TABLE_LANGUAGE : CALC_LANGUAGE, code: block.code };
   });
   return { ...(plan.title ? { title: plan.title } : {}), inputs: [{ key: 'body', blocks: input }] };
 }

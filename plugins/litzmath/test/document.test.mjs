@@ -48,7 +48,7 @@ test('저장 계획: 제자리 블록은 고치고, 고정 블록을 넘어 옮�
   const plan = planSave({ original: blocks, draft: saved });
   assert.deepEqual(plan.operations, [
     { op: 'update-code', index: 3, code: 'b := 2' },
-    { op: 'insert-code', index: 1, code: 'a := 1' },
+    { op: 'insert-code', index: 1, code: 'a := 1', language: 'calc' },
   ]);
 });
 
@@ -188,7 +188,7 @@ test('지우고 저장한 빈 calc 블록을 되돌리면(문서 자리 없음, 
   assert.ok(keptOnSave(blocks[0], null));
   // 메타 없는 빈 블록은 새 빈 줄과 같아 다시 넣지 않는다.
   assert.ok(!keptOnSave(blocks[1], null));
-  assert.deepEqual(planSave({ original: afterSave, draft: blocks }).operations, [{ op: 'insert-code', index: 1, code: '', meta: ' title="비워 둔 칸"' }]);
+  assert.deepEqual(planSave({ original: afterSave, draft: blocks }).operations, [{ op: 'insert-code', index: 1, code: '', language: 'calc', meta: ' title="비워 둔 칸"' }]);
   // 새로 만든 빈 행은 여전히 변경이 아니다.
   const fresh = insertAfter(createDraft({ blocks: afterSave }), rows(createDraft({ blocks: afterSave }))[0].key, 'calc');
   assert.equal(savedContent({ blocks: saveBlocks(fresh.draft) }), savedContent({ blocks: afterSave }));
@@ -215,4 +215,39 @@ test('메타가 있는 원래 calc 블록을 나눠도 메타는 앞 블록에�
   const whole = createDraft({ blocks: original });
   const moved = move(whole, rows(whole)[0].key, 1);
   assert.deepEqual(saveBlocks(moved), [{ origin: 1, kind: 'calc', code: 'b := 2\na := 1\nc := 3', meta: ' title="값"' }]);
+});
+
+test('계산 표: 이름만 있는 열·모든 칸을 비운 표·행을 모두 지운 표도 계산이 멈추지 않고, 저장 뒤 다시 열어도 같다', async () => {
+  const { insertTableRow, removeTableRow, setCell, setColumn, sheetItems, tableItem } = await import('../draft.mjs');
+  const { evaluateSheet } = await import('../calc/evaluate.mjs');
+  let draft = createDraft({ blocks: [{ origin: null, kind: 'calc', code: '한도 := 2 W' }] });
+  draft = insertAfter(draft, rows(draft)[0].key, 'table').draft;
+  const table = () => draft.blocks.find((block) => block.kind === 'table');
+  draft = setColumn(draft, table().id, table().columns[0].id, 'name', '전압');
+  draft = insertAfter(draft, table().id, 'calc').draft;
+  draft = setText(draft, rows(draft).at(-1).key, 'P := 전압 * 2 A');
+  const statusOf = () => {
+    const results = evaluateSheet(sheetItems(draft).map((item) => (item.kind === 'table' ? tableItem(item.block) : item.text)));
+    return { table: results[1].columns.map((column) => column.status), line: results[2].status, message: results[2].message };
+  };
+  assert.deepEqual(statusOf().table, ['pending', 'empty']);
+  assert.equal(statusOf().line, 'error');
+  assert.match(statusOf().message, /아직 값이 없어/u);
+
+  // 마지막 행까지 지운 뒤 행을 더해 값을 쓴다.
+  for (const row of table().rows) draft = removeTableRow(draft, table().id, row.id);
+  assert.equal(table().rows.length, 0);
+  assert.deepEqual(statusOf().table, ['pending', 'empty']);
+  const added = insertTableRow(draft, table().id, 0);
+  draft = setCell(added.draft, table().id, added.rowId, table().columns[0].id, '5 V');
+  assert.deepEqual(statusOf().table, ['ok', 'empty']);
+  assert.equal(statusOf().line, 'ok');
+
+  // 칸을 비우고 저장한 글자를 다시 읽어도 이름은 남고 계산은 아직 하지 않은 상태다.
+  draft = setCell(draft, table().id, added.rowId, table().columns[0].id, '');
+  const saved = saveBlocks(draft).find((block) => block.kind === 'table');
+  assert.ok(saved.code.includes('전압'), saved.code);
+  draft = createDraft({ blocks: saveBlocks(draft) });
+  assert.equal(table().columns[0].name, '전압');
+  assert.deepEqual(statusOf().table, ['pending', 'empty']);
 });

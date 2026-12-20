@@ -283,3 +283,36 @@ test('SDK: 고치지 않은 frontmatter 제목의 연속 공백은 저장해도 
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test('SDK: 계산 표의 칸을 고치면 그 표만 바뀌고, 처음부터 빈 표와 읽지 못한 표·일반 표·메타는 그대로다', { skip }, async () => {
+  const { folder, path } = await setup('tables.md');
+  try {
+    const { setCell, insertTableRow } = await import('../draft.mjs');
+    const before = await readFile(path, 'utf8');
+    const opened = open(path);
+    assert.deepEqual(opened.blocks.map((block) => (block.kind === 'fixed' ? block.label : block.kind)), ['heading', 'paragraph', '표', 'calc', 'table', 'table', 'table']);
+    let draft = createDraft(opened);
+    const [timeTable, emptyTable, brokenTable] = draft.blocks.filter((block) => block.kind === 'table');
+    assert.equal(timeTable.meta, ' title="시간"');
+    assert.equal(emptyTable.rows.length, 0);
+    assert.match(brokenTable.broken, /수식 열 ‘분’에 값이 적혀 있습니다/u);
+
+    draft = setCell(draft, timeTable.id, timeTable.rows[1].id, timeTable.columns[1].id, '15');
+    const added = insertTableRow(draft, timeTable.id, 2);
+    draft = setCell(added.draft, timeTable.id, added.rowId, timeTable.columns[0].id, '셋째');
+    draft = setCell(draft, timeTable.id, added.rowId, timeTable.columns[1].id, '= 0.5 min');
+    const saved = save(opened, draft);
+    assert.equal(saved.changed, true);
+    const after = await readFile(path, 'utf8');
+    assert.equal(after, before.replace('| 둘째 | 24 | |', '| 둘째 | 15 | |\n| 셋째 | = 0.5 min | |'));
+
+    // 다시 열어도 같고, 고친 것이 없으면 쓰지 않는다.
+    const reopened = open(path);
+    assert.deepEqual(reopened.blocks, saved.blocks);
+    const again = save(reopened, createDraft(reopened));
+    assert.equal(again.changed, false);
+    assert.equal(await readFile(path, 'utf8'), after);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
