@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { authoringFor, checkSaved, fixedSignature, planSave, readBlocks } from '../document-model.mjs';
+import { authoringFor, checkSaved, fixedSignature, keptOnSave, planSave, readBlocks, savedContent } from '../document-model.mjs';
 import { createDraft, insertAfter, move, remove, rows, saveBlocks, setText, snapshot } from '../draft.mjs';
 
 const text = (value) => [{ kind: 'text', text: value }];
@@ -142,4 +142,77 @@ test('새 계산서의 공식 작성 입력은 빈 블록을 빼고 설명 줄�
     { kind: 'paragraph', content: [{ kind: 'text', text: '한 줄' }, { kind: 'break' }, { kind: 'text', text: '둘째 줄' }] },
     { kind: 'code', language: 'calc', code: 'd := 1 m' },
   ] }] });
+});
+
+test('손대지 않은 문서의 빈 calc 블록과 메타는 다른 블록을 고쳐 저장해도 남고, 지우면 빠진다', () => {
+  const original = [
+    { origin: 1, kind: 'calc', code: '', meta: ' title="나중에 쓸 값"' },
+    { origin: 2, kind: 'calc', code: '   ' },
+    { origin: 3, kind: 'paragraph', text: '설명' },
+    { origin: 4, kind: 'calc', code: '시간 := 6 s' },
+  ];
+  let draft = createDraft({ blocks: original });
+  draft = setText(draft, rows(draft).find((row) => row.text === '시간 := 6 s').key, '시간 := 7 s');
+  const plan = planSave({ original, draft: saveBlocks(draft) });
+  assert.deepEqual(plan.operations, [{ op: 'update-code', index: 4, code: '시간 := 7 s' }]);
+  assert.deepEqual(plan.expected.slice(0, 2), [{ origin: 1, kind: 'calc', code: '', meta: ' title="나중에 쓸 값"' }, { origin: 2, kind: 'calc', code: '   ' }]);
+  assert.ok(keptOnSave(saveBlocks(draft)[0], original[0]));
+  assert.ok(!keptOnSave(saveBlocks(draft)[0], null));
+
+  // 빈 블록의 줄을 지우면 블록이 빠지고, 그것만으로도 저장할 변경이다.
+  const baseline = savedContent({ blocks: original });
+  const removed = remove(draft, rows(draft)[0].key).draft;
+  assert.notEqual(savedContent({ blocks: saveBlocks(removed) }), baseline);
+  assert.deepEqual(planSave({ original, draft: saveBlocks(removed) }).operations.filter((op) => op.op === 'remove'), [{ op: 'remove', index: 1 }]);
+  // 처음 그대로면 변경이 아니고, 있던 블록을 비우면 변경이며 저장할 때 빠진다.
+  assert.equal(savedContent({ blocks: saveBlocks(createDraft({ blocks: original })) }), baseline);
+  const clearedDraft = setText(draft, rows(draft).at(-1).key, '');
+  assert.notEqual(savedContent({ blocks: saveBlocks(clearedDraft) }), baseline);
+  assert.deepEqual(planSave({ original, draft: saveBlocks(clearedDraft) }).operations, [{ op: 'remove', index: 4 }]);
+});
+
+test('지우고 저장한 빈 calc 블록을 되돌리면(문서 자리 없음, 메타 있음) 저장할 변경이 되고 메타와 함께 다시 들어간다', () => {
+  const original = [
+    { origin: 1, kind: 'calc', code: '', meta: ' title="비워 둔 칸"' },
+    { origin: 2, kind: 'calc', code: '   ' },
+    { origin: 3, kind: 'calc', code: '시간 := 6 s' },
+  ];
+  const before = createDraft({ blocks: original });
+  // 빈 두 블록을 지우고 저장하면 남은 블록만 문서 자리를 새로 받는다(화면의 저장 뒤 자리 맞춤과 같은 꼴).
+  const afterSave = [{ origin: 1, kind: 'calc', code: '시간 := 6 s' }];
+  const kept = new Map([[before.blocks[2].id, 1]]);
+  const undone = { ...before, blocks: before.blocks.map((block) => ({ ...block, origin: kept.get(block.id) ?? null })) };
+  const blocks = saveBlocks(undone);
+  assert.deepEqual(blocks.slice(0, 2).map((block) => [block.origin, block.code, block.meta ?? null]), [[null, '', ' title="비워 둔 칸"'], [null, '   ', null]]);
+  assert.notEqual(savedContent({ blocks }), savedContent({ blocks: afterSave }));
+  assert.ok(keptOnSave(blocks[0], null));
+  // 메타 없는 빈 블록은 새 빈 줄과 같아 다시 넣지 않는다.
+  assert.ok(!keptOnSave(blocks[1], null));
+  assert.deepEqual(planSave({ original: afterSave, draft: blocks }).operations, [{ op: 'insert-code', index: 1, code: '', meta: ' title="비워 둔 칸"' }]);
+  // 새로 만든 빈 행은 여전히 변경이 아니다.
+  const fresh = insertAfter(createDraft({ blocks: afterSave }), rows(createDraft({ blocks: afterSave }))[0].key, 'calc');
+  assert.equal(savedContent({ blocks: saveBlocks(fresh.draft) }), savedContent({ blocks: afterSave }));
+});
+
+test('제목을 고치지 않았으면 연속 공백을 그대로 두고, 고치면 한 칸으로 맞춘다', () => {
+  const original = [{ origin: 1, kind: 'calc', code: 'a := 1' }];
+  const draft = saveBlocks(createDraft({ blocks: original }));
+  assert.deepEqual(planSave({ original, originalTitle: '물탱크  채우기 ', draft, title: '물탱크  채우기 ' }).operations, []);
+  assert.deepEqual(planSave({ original, originalTitle: '물탱크  채우기 ', draft, title: '물탱크  채우는 시간' }).operations, [{ op: 'title', title: '물탱크 채우는 시간' }]);
+});
+
+test('메타가 있는 원래 calc 블록을 나눠도 메타는 앞 블록에만 남고 복제되지 않는다', () => {
+  const original = [{ origin: 1, kind: 'calc', code: 'a := 1\nb := 2\nc := 3', meta: ' title="값"' }];
+  let draft = createDraft({ blocks: original });
+  const step = insertAfter(draft, rows(draft)[0].key, 'heading');
+  draft = setText(step.draft, step.focus, '가운데 제목');
+  const blocks = saveBlocks(draft);
+  assert.deepEqual(blocks, [
+    { origin: 1, kind: 'calc', code: 'a := 1', meta: ' title="값"' },
+    { origin: null, kind: 'heading', level: 1, text: '가운데 제목' },
+    { origin: null, kind: 'calc', code: 'b := 2\nc := 3' },
+  ]);
+  const whole = createDraft({ blocks: original });
+  const moved = move(whole, rows(whole)[0].key, 1);
+  assert.deepEqual(saveBlocks(moved), [{ origin: 1, kind: 'calc', code: 'b := 2\na := 1\nc := 3', meta: ' title="값"' }]);
 });

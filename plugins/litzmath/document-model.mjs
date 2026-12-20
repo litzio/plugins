@@ -139,18 +139,19 @@ export function fixedSignature(nodes, index) {
 const invalid = (message = '계산서와 문서의 블록이 맞지 않아 저장하지 않았습니다. 문서를 다시 읽은 뒤 고치세요.') => new PlanError('invalid_draft', message);
 
 // 화면이 보낸 블록 하나를 저장할 꼴로 맞춘다. 원래와 같으면 원래 글자를 그대로 둔다.
+// 비어 있으면 저장할 때 빼되, 문서에 원래 있던 블록을 고치지 않았으면(빈 calc 블록과 그 메타 포함) 그대로 둔다.
+// 문서 자리(origin)가 없는데 메타가 있는 빈 calc 블록은 지운 뒤 되돌린 블록이므로 메타와 함께 다시 넣는다.
 function normalizeBlock(block, original) {
   if (block.kind === 'fixed') return block;
   if (block.kind === 'calc') {
-    const code = original && original.code === block.code ? block.code : normalizeCode(block.code);
-    return { ...block, code, empty: !code.trim() };
+    const unchanged = Boolean(original) && original.code === block.code;
+    const restored = !hasOrigin(block) && Boolean(block.meta);
+    const code = unchanged ? block.code : normalizeCode(block.code);
+    return { ...block, code, empty: !unchanged && !restored && !code.trim() };
   }
-  if (block.kind === 'heading') {
-    const text = original && original.text === block.text ? block.text : normalizeHeading(block.text);
-    return { ...block, text, empty: !text.trim() };
-  }
-  const text = original && original.text === block.text ? block.text : normalizeParagraph(block.text);
-  return { ...block, text, empty: !text.trim() };
+  const unchanged = Boolean(original) && original.text === block.text;
+  const text = unchanged ? block.text : block.kind === 'heading' ? normalizeHeading(block.text) : normalizeParagraph(block.text);
+  return { ...block, text, empty: !unchanged && !text.trim() };
 }
 
 function validate(original, draft) {
@@ -253,9 +254,9 @@ export function planSave({ original, originalTitle = null, draft, title = null }
     if (!kept.has(position)) operations.push(insertOperation(block, 1 + position));
   });
 
-  // 제목을 보내지 않으면 그대로 둔다. 빈 글자를 보내면 제목을 뺀다.
+  // 제목을 보내지 않거나 원래 글자 그대로면 그대로 둔다(연속 공백 포함). 빈 글자를 보내면 제목을 뺀다.
   let nextTitle = originalTitle || null;
-  if (typeof title === 'string') {
+  if (typeof title === 'string' && title !== (originalTitle ?? '')) {
     nextTitle = normalizeHeading(title) || null;
     if (nextTitle !== (originalTitle || null)) operations.push({ op: 'title', title: nextTitle });
   }
@@ -280,9 +281,10 @@ export function checkSaved({ expected, title, saved, savedTitle, fixedBefore, fi
   return null;
 }
 
-// 저장하면 문서에 남을 내용. 화면이 저장 안 된 변경이 있는지 볼 때 쓴다(끝 빈 줄·빈 행·앞뒤 공백은 변경이 아니다).
+// 저장할 때 견줄 내용. 화면이 저장 안 된 변경이 있는지 볼 때 쓴다(끝 빈 줄·새 빈 행·앞뒤 공백은 변경이 아니다).
+// 문서에 있던 블록(origin이 있는 블록)은 비어도 남겨 두어, 지우거나 비운 것을 변경으로 센다.
 export function savedContent({ title = '', blocks }) {
-  const kept = blocks.map((block) => normalizeBlock(block, null)).filter((block) => !block.empty).map((block) => {
+  const kept = blocks.map((block) => normalizeBlock(block, null)).filter((block) => !block.empty || hasOrigin(block)).map((block) => {
     if (block.kind === 'fixed') return ['fixed', block.origin];
     if (block.kind === 'calc') return ['calc', block.code, block.meta ?? null];
     if (block.kind === 'heading') return ['heading', block.level, block.text];
@@ -291,10 +293,12 @@ export function savedContent({ title = '', blocks }) {
   return JSON.stringify([normalizeHeading(title ?? ''), kept]);
 }
 
-// 저장할 때 남는 블록인지(비운 제목·설명·계산식 블록은 빠진다)
-export function keptOnSave(block) {
-  return !normalizeBlock(block, null).empty;
+// 저장할 때 남는 블록인지. original은 같은 origin의 문서 블록이다(없으면 새 블록).
+export function keptOnSave(block, original = null) {
+  return !normalizeBlock(block, original).empty;
 }
+
+const hasOrigin = (block) => block.origin !== null && block.origin !== undefined;
 
 // 새 문서의 공식 작성 입력
 export function authoringFor({ title, blocks }) {

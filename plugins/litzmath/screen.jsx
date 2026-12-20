@@ -127,6 +127,7 @@ export default function Screen(props) {
   const known = useRef(new Set());
   const sequence = useRef(0);
   const sheetElement = useRef(null);
+  const sourceBlocks = useRef(new Map()); // 마지막으로 읽거나 저장한 문서의 블록(origin별)
   sheetRef.current = sheet;
   busyRef.current = busy;
 
@@ -203,22 +204,39 @@ export default function Screen(props) {
     element.setSelectionRange?.(position, position);
   });
 
-  // 설명 칸은 내용 높이에 맞춘다.
+  // 설명 칸은 내용 높이에 맞춘다. 글자나 계산서 폭이 바뀐 칸만, 모두 한 번에 쓰고 한 번에 읽어 맞춘다.
+  const fitted = useRef(new WeakMap());
   const fitTextareas = useCallback(() => {
-    for (const element of sheetElement.current?.querySelectorAll('textarea.lm-field-paragraph') ?? []) {
-      element.style.height = 'auto';
-      element.style.height = `${element.scrollHeight}px`;
-    }
+    const sheetNode = sheetElement.current;
+    if (!sheetNode) return;
+    const width = sheetNode.clientWidth;
+    const targets = [...sheetNode.querySelectorAll('textarea.lm-field-paragraph')].filter((element) => {
+      const last = fitted.current.get(element);
+      return !last || last.value !== element.value || last.width !== width;
+    });
+    if (!targets.length) return;
+    let scroller = sheetNode.parentElement;
+    while (scroller && !/(auto|scroll)/u.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    const top = scroller?.scrollTop;
+    for (const element of targets) element.style.height = 'auto';
+    // border-box라 테두리 두께를 더한다.
+    const heights = targets.map((element) => element.scrollHeight + element.offsetHeight - element.clientHeight);
+    targets.forEach((element, index) => {
+      element.style.height = `${heights[index]}px`;
+      fitted.current.set(element, { value: element.value, width });
+    });
+    if (scroller && scroller.scrollTop !== top) scroller.scrollTop = top;
   }, []);
   useLayoutEffect(fitTextareas, [draft, fitTextareas]);
   useEffect(() => {
     if (!sheetElement.current || typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(fitTextareas);
+    const observer = new ResizeObserver(() => fitTextareas());
     observer.observe(sheetElement.current);
     return () => observer.disconnect();
   }, [Boolean(draft), fitTextareas]);
 
   const adoptOpened = useCallback((opened) => {
+    sourceBlocks.current = new Map(opened.blocks.map((block) => [block.origin, block]));
     const next = createDraft(opened);
     known.current = new Set([opened.revision]);
     setSheet({ path: opened.path, name: opened.name, revision: opened.revision });
@@ -256,6 +274,7 @@ export default function Screen(props) {
     if (!(await askDiscard('지금 계산서의 저장하지 않은 변경이 사라집니다.'))) return;
     const next = createDraft(template);
     known.current = new Set();
+    sourceBlocks.current = new Map();
     setSheet({ path: null, name: null, revision: null });
     resetDraft(next);
     setBaseline(savedContent({ title: next.title, blocks: saveBlocks(next) }));
@@ -281,7 +300,7 @@ export default function Screen(props) {
   // 저장 뒤: 보낸 초안의 블록 id를 저장된 블록 자리에 맞춘다. 저장 중에 고친 내용과 되돌리기 기록은 그대로 둔다.
   const adoptSaved = useCallback((sent, saved) => {
     const plain = saveBlocks(sent);
-    const keptIds = sent.blocks.filter((_, index) => keptOnSave(plain[index])).map((block) => block.id);
+    const keptIds = sent.blocks.filter((_, index) => keptOnSave(plain[index], sourceBlocks.current.get(plain[index].origin) ?? null)).map((block) => block.id);
     if (keptIds.length !== saved.blocks.length) {
       adoptOpened(saved);
       return;
@@ -296,6 +315,7 @@ export default function Screen(props) {
     setDraftState(next);
     known.current.add(saved.revision);
     setSheet({ path: saved.path, name: saved.name, revision: saved.revision });
+    sourceBlocks.current = new Map(saved.blocks.map((block) => [block.origin, block]));
     setBaseline(savedContent({ title: saved.title ?? '', blocks: saved.blocks }));
     setExternal(null);
     setFailed(false);

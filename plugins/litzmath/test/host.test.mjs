@@ -206,3 +206,80 @@ test('SDK: 새 계산서의 공식 작성 입력이 문서가 되고 다시 읽�
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+async function setupText(text) {
+  const folder = await mkdtemp(join(tmpdir(), 'litzmath-host-'));
+  const path = join(folder, '계산.md');
+  await writeFile(path, text);
+  return { folder, path };
+}
+
+test('SDK: 손대지 않은 빈 calc 블록과 메타는 다른 블록을 고쳐 저장해도 남고, 지운 뒤 저장하면 빠진다', { skip }, async () => {
+  const source = '```calc title="나중에 쓸 값"\n\n```\n\n```calc\n   \n```\n\n시간을 적는다.\n\n```calc\n시간 := 6 s\n```\n';
+  const { folder, path } = await setupText(source);
+  try {
+    const opened = open(path);
+    assert.deepEqual(opened.blocks.map((block) => [block.kind, block.code ?? block.text, block.meta ?? null]), [
+      ['calc', '', ' title="나중에 쓸 값"'], ['calc', '   ', null], ['paragraph', '시간을 적는다.', null], ['calc', '시간 := 6 s', null],
+    ]);
+    let draft = createDraft(opened);
+    draft = setText(draft, keyOf(draft, '시간 := 6 s'), '시간 := 7 s');
+    const saved = save(opened, draft);
+    // 빈 펜스 안의 빈 줄은 공개 SDK의 정규 꼴(빈 줄 없음)로 쓰인다. 블록과 메타, 공백만 있는 블록은 남는다.
+    assert.equal(await readFile(path, 'utf8'), source.replace('시간 := 6 s', '시간 := 7 s').replace('"나중에 쓸 값"\n\n```', '"나중에 쓸 값"\n```'));
+    assert.deepEqual(open(path).blocks, saved.blocks);
+
+    // 다시 열어 빈 블록 둘을 지우고 저장하면 그 블록만 빠진다.
+    const reopened = open(path);
+    let next = createDraft(reopened);
+    const before = createDraft(reopened);
+    next = remove(before, rows(before)[0].key).draft;
+    next = remove(next, rows(next)[0].key).draft;
+    const removedSave = save(reopened, next);
+    assert.equal(await readFile(path, 'utf8'), '시간을 적는다.\n\n```calc\n시간 := 7 s\n```\n');
+    assert.deepEqual(open(path).blocks.map((block) => block.kind), ['paragraph', 'calc']);
+
+    // 저장 직후 되돌리면(화면처럼 남은 블록만 새 자리를 받고 되돌린 블록은 자리 없음) 메타 있는 빈 블록이 다시 저장된다.
+    const kept = new Map(next.blocks.map((block, index) => [block.id, removedSave.blocks[index].origin]));
+    const undone = { ...before, blocks: before.blocks.map((block) => ({ ...block, origin: kept.get(block.id) ?? null })) };
+    const current = open(path);
+    const restored = save(current, undone);
+    assert.equal(await readFile(path, 'utf8'), '```calc title="나중에 쓸 값"\n```\n\n시간을 적는다.\n\n```calc\n시간 := 7 s\n```\n');
+    assert.deepEqual(open(path).blocks, restored.blocks);
+    assert.deepEqual(restored.blocks[0], { ...restored.blocks[0], kind: 'calc', code: '', meta: ' title="나중에 쓸 값"' });
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test('SDK: CRLF 문서는 줄바꿈이 LF로 바뀌지만(공개 SDK 정규화) 고친 줄 밖의 내용과 고정 블록은 그대로다', { skip }, async () => {
+  const lf = await readFile(new URL('./fixtures/rich.md', import.meta.url), 'utf8');
+  const { folder, path } = await setupText(lf.replace(/\n/gu, '\r\n'));
+  try {
+    const opened = open(path);
+    const fixedBefore = opened.blocks.filter((block) => block.kind === 'fixed');
+    let draft = createDraft(opened);
+    draft = setText(draft, keyOf(draft, '유량 := 40 L/min'), '유량 := 50 L/min');
+    const saved = save(opened, draft);
+    assert.equal(await readFile(path, 'utf8'), lf.replace('유량 := 40 L/min', '유량 := 50 L/min'));
+    assert.deepEqual(saved.blocks.filter((block) => block.kind === 'fixed'), fixedBefore);
+    assert.equal(open(path).title, '물탱크 채우기');
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test('SDK: 고치지 않은 frontmatter 제목의 연속 공백은 저장해도 그대로다', { skip }, async () => {
+  const source = '---\ntitle: 물탱크  채우기\n---\n\n```calc\na := 1\n```\n';
+  const { folder, path } = await setupText(source);
+  try {
+    const opened = open(path);
+    assert.equal(opened.title, '물탱크  채우기');
+    let draft = createDraft(opened);
+    draft = setText(draft, keyOf(draft, 'a := 1'), 'a := 2');
+    save(opened, draft);
+    assert.equal(await readFile(path, 'utf8'), source.replace('a := 1', 'a := 2'));
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});

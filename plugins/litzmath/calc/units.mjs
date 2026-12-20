@@ -60,7 +60,6 @@ const UNIT_LIST = [
   { symbol: 'h', f: 3600, d: dims({ s: 1 }) },
   { symbol: 'd', f: 86400, d: dims({ s: 1 }), aliases: ['day'] },
   { symbol: 't', f: 1000, d: dims({ kg: 1 }) },
-  { symbol: 'rpm', f: 1 / 60, d: dims({ s: -1 }) },
   { symbol: 'rad', f: 1, d: ZERO },
   { symbol: '°', f: Math.PI / 180, d: ZERO, aliases: ['deg'] },
   { symbol: '%', f: 0.01, d: ZERO },
@@ -114,6 +113,15 @@ export function lookupUnit(rawName) {
     if (unit?.prefix) return { symbol: shown + unit.symbol, f: factor * unit.f, d: unit.d };
   }
   return null;
+}
+
+// 자동으로 바꾸지 않는 단위. 회전수는 회전 빈도(Hz)와 각속도(rad/s)를 같은 1/s로 두면 섞여 틀리므로 직접 쓰게 한다.
+const UNSUPPORTED = new Map([
+  ['rpm', 'rpm은 단위로 바꾸지 않습니다. 회전 빈도는 ‘3000 / (1 min) = ? Hz’, 각속도는 ‘2 * pi * 회전_빈도 = ? rad/s’처럼 직접 씁니다.'],
+]);
+
+export function unsupportedUnit(name) {
+  return UNSUPPORTED.get(normalizeSymbols(name)) ?? null;
 }
 
 // 값 하나: v(SI 값, 온도는 K), d(차원), scale(온도 눈금, 온도일 때만),

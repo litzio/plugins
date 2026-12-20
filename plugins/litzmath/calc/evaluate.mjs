@@ -4,7 +4,7 @@
 import { parseLine } from './parse.mjs';
 import {
   CalcError, KELVIN, checkExponent, cleanDims, describeDims, fromKelvin, isDimensionless, lookupUnit, quantity, sameDims,
-  siFactors, toKelvin, unitText,
+  siFactors, toKelvin, unitText, unsupportedUnit,
 } from './units.mjs';
 
 function finite(v) {
@@ -221,6 +221,7 @@ export function evaluateSheet(lines) {
       if (entry?.error) throw new CalcError(`위의 ‘${name}’ 정의에 오류가 있어 계산할 수 없습니다.`);
       if (entry) return entry.q;
       if (definedAt.get(name) > index) throw new CalcError(`‘${name}’는 아래쪽에서 정의됩니다. 계산은 위에서 아래로 합니다.`);
+      if (unsupportedUnit(name)) throw new CalcError(unsupportedUnit(name));
       if (lookupUnit(name)) throw new CalcError(`정의되지 않은 이름 ‘${name}’. 단위로 쓰려면 숫자 바로 뒤에 붙입니다. 예: 1 ${name}`);
       throw new CalcError(`정의되지 않은 이름 ‘${name}’.`);
     };
@@ -236,4 +237,3 @@ export function evaluateSheet(lines) {
     }
   });
 }
-

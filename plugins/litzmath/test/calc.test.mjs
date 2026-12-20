@@ -231,3 +231,34 @@ test('단위 지수는 범위를 넘으면 오류이고, 작은 지수를 0으�
   assert.equal(last('sqrt(2 m) ='), '1.4142 m^0.5');
   assert.equal(last('(1 m^0.1 * 1 m^0.2) / 1 m^0.3 ='), '1');
 });
+
+test('rpm은 자동 단위로 바꾸지 않고, 회전 빈도와 각속도를 직접 구하게 안내한다', () => {
+  assert.match(last('n := 3000 rpm = ? rad/s'), /^오류: rpm은 단위로 바꾸지 않습니다/u);
+  assert.match(last('n := 3000 / (1 min) = ? rpm'), /^오류: rpm은 단위로 바꾸지 않습니다/u);
+  assert.match(last('rpm ='), /^오류: rpm은 단위로 바꾸지 않습니다/u);
+  assert.deepEqual(sheet(
+    '회전_빈도 := 3000 / (1 min) = ? Hz',
+    '각속도 := 2 * pi * 회전_빈도 = ? rad/s',
+    '토크 := 10 N*m',
+    '출력 := 토크 * 각속도 = ? W',
+  ), ['50 Hz', '314.16 rad/s', null, '3141.6 W']);
+});
+
+test(':= 대신 =나 띄어 쓴 : =로 다시 정의하려던 줄은 그 이름의 예전 값을 아래에서 쓰지 않는다', () => {
+  for (const wrong of ['x = 9', 'x : = 9']) {
+    const [, error, below] = sheet('x := 7', wrong, 'r := x*2 =');
+    assert.match(error, /^오류: 정의는 ‘x := …’처럼/u);
+    assert.equal(below, '오류: 위의 ‘x’ 정의에 오류가 있어 계산할 수 없습니다.');
+  }
+  // 값 보기와 정의가 아닌 식의 오류는 이름을 막지 않는다.
+  assert.deepEqual(sheet('x := 7', 'x =', 'x = ? m/s', 'x + @', 'r := x*2 ='), [null, '7', '오류: 결과 단위 없는 수를 m/s로 나타낼 수 없습니다.', '오류: ‘@’ 기호는 계산식에 쓸 수 없습니다.', '14']);
+});
+
+test('단위가 붙은 수나 ×10ⁿ 수 전체를 거듭제곱하면 밑을 괄호로 보인다', () => {
+  assert.equal(last('2 m ^2 ='), '4 m²');
+  assert.equal(last('2 m^2 ='), '2 m²');
+  assert.ok(markup('2 m ^2 =').startsWith('<math><mrow><msup><mrow><mo>(</mo><mrow><mn>2</mn>'));
+  assert.ok(markup('2 m^2 =').startsWith('<math><mrow><mrow><mn>2</mn>'));
+  assert.ok(markup('1.5e3^2 =').startsWith('<math><mrow><msup><mrow><mo>(</mo><mrow><mn>1.5</mn><mo>×</mo>'));
+  assert.ok(markup('3^2 =').startsWith('<math><mrow><msup><mn>3</mn>'));
+});

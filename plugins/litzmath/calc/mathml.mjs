@@ -75,8 +75,12 @@ export function expressionTree(node) {
     case 'bin':
       if (node.op === '/') return el('mfrac', [grouped(node.a), grouped(node.b)]);
       return el('mrow', [expressionTree(node.a), mo(node.op === '*' ? '·' : node.op === '-' ? '−' : '+'), expressionTree(node.b)]);
-    case 'pow':
-      return el('msup', [expressionTree(node.a), grouped(node.b)]);
+    case 'pow': {
+      // 단위가 붙은 수나 ×10ⁿ 꼴의 수 전체를 거듭제곱하면 밑을 괄호로 묶는다(2 m ^2와 2 m^2를 구별한다).
+      const whole = node.a.t === 'qty' || (node.a.t === 'num' && /[eE]/u.test(node.a.raw ?? ''));
+      const base = whole ? el('mrow', [mo('('), expressionTree(node.a), mo(')')]) : expressionTree(node.a);
+      return el('msup', [base, grouped(node.b)]);
+    }
     case 'call':
       if (node.fn === 'sqrt') return el('msqrt', [grouped(node.x)]);
       return el('mrow', [el('mi', ['ln']), mo('\u2061'), mo('('), grouped(node.x), mo(')')]);

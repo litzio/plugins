@@ -7,7 +7,7 @@
 // 숫자 바로 뒤의 이름은 단위다(12.6 km, 9.81 m/s^2). 그 밖의 이름은 변수다.
 // 단위 사이의 *·/·^는 띄어 쓰지 않을 때만 단위로 묶는다(2 m / t는 2 m를 t로 나눈다).
 
-import { CalcError, ZERO, checkExponent, cleanDims, lookupUnit, normalizeSymbols } from './units.mjs';
+import { CalcError, ZERO, checkExponent, cleanDims, lookupUnit, normalizeSymbols, unsupportedUnit } from './units.mjs';
 
 export const FUNCTIONS = new Set(['sqrt', 'ln']);
 export const CONSTANTS = new Map([['π', Math.PI], ['pi', Math.PI]]);
@@ -230,6 +230,7 @@ class Parser {
   quantity(number) {
     const literal = { t: 'num', v: number.v, raw: number.raw };
     const first = this.peek();
+    if (first?.k === 'id' && unsupportedUnit(first.name)) throw new CalcError(unsupportedUnit(first.name));
     if (first?.k === 'id' && !lookupUnit(first.name) && !isOp(this.peek(1), '(')) {
       throw new CalcError(`숫자 뒤의 ‘${first.name}’는 단위가 아닙니다. 곱하려면 ${number.raw}*${first.name}처럼 *를 씁니다.`);
     }
@@ -315,7 +316,7 @@ export function parseUnitExpression(tokens) {
       if (!isOp(parser.next(), ')')) throw new CalcError('출력 단위에 닫는 괄호 ‘)’가 없습니다.');
     } else if (token?.k === 'id' || token?.k === 'unit') {
       const unit = lookupUnit(token.name);
-      if (!unit) throw new CalcError(`‘${token.name}’는 단위가 아닙니다.`);
+      if (!unit) throw new CalcError(unsupportedUnit(token.name) ?? `‘${token.name}’는 단위가 아닙니다.`);
       factors = [{ unit, exp: 1 }];
     } else {
       throw new CalcError(token ? `출력 단위에 ${describe(token)}를 쓸 수 없습니다.` : '출력 단위가 끝나지 않았습니다.');
@@ -351,19 +352,30 @@ function parseExpressionTokens(tokens, emptyMessage) {
 
 // 한 줄을 읽어 { kind: 'empty' | 'def' | 'eval' | 'error' } 를 돌려준다.
 // 틀린 줄도 `이름 :=`으로 시작하면 name을 함께 돌려준다.
+// 정의하려던 줄인지: ‘x := …’, 띄어 쓴 ‘x : = …’, := 대신 =를 쓴 ‘x = 9’.
+// 이런 줄이 틀리면 그 이름의 예전 값을 아래에서 쓰지 않는다. ‘x =’, ‘x = ? m’은 값 보기다.
+function assignment(tokens) {
+  if (isOp(tokens[1], ':=')) return true;
+  if (tokens[1]?.k === 'bad' && tokens[1].v === ':' && isOp(tokens[2], '=')) return true;
+  return isOp(tokens[1], '=') && tokens.length > 2 && !isOp(tokens[2], '?');
+}
+
 export function parseLine(text) {
   const tokens = tokenize(text);
   try {
     return parseTokens(tokens);
   } catch (error) {
     if (!(error instanceof CalcError)) throw error;
-    const name = tokens[0]?.k === 'id' && isOp(tokens[1], ':=') ? tokens[0].name : null;
+    const name = tokens[0]?.k === 'id' && assignment(tokens) ? tokens[0].name : null;
     return { kind: 'error', message: error.message, ...(name ? { name } : {}) };
   }
 }
 
 function parseTokens(tokens) {
   if (!tokens.length) return { kind: 'empty' };
+  if (tokens[0]?.k === 'id' && tokens[1]?.k === 'bad' && tokens[1].v === ':' && isOp(tokens[2], '=')) {
+    throw new CalcError(`정의는 ‘${tokens[0].name} := …’처럼 :와 =를 붙여 씁니다.`);
+  }
   const bad = tokens.find((token) => token.k === 'bad');
   if (bad?.why === 'large') throw new CalcError(`${bad.v}는 너무 커서 계산할 수 없습니다.`);
   if (bad?.why === 'small') throw new CalcError(`${bad.v}는 너무 작아서 계산할 수 없습니다.`);
