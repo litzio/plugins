@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import {
   PluginPublicError, bodyEndIndex, getEditableDocument, insertCodeBlock, insertHeading, insertParagraph, machineNodes, parse,
@@ -6,6 +6,7 @@ import {
 } from '@litzio/plugin-sdk';
 import { FileChangedError, readDocument, writeDocument } from '@litzio/plugin-sdk/node';
 import { CALC_LANGUAGE, PlanError, checkSaved, fixedSignature, paragraphContent, planSave, readBlocks } from './document-model.mjs';
+import { ImportError, importMcdx } from './mcdx/import.mjs';
 
 function checkPath(path) {
   if (typeof path !== 'string' || !isAbsolute(path) || !/\.md$/iu.test(path)) {
@@ -63,6 +64,9 @@ export function saveWorksheet({ path, revision, title, blocks }) {
     throw error;
   }
   if (!plan.operations.length) return { ...describe(path, snapshot.revision, snapshot.document), changed: false };
+  if (plan.operations.some((operation) => operation.op === 'insert-figure')) {
+    throw new PluginPublicError('figure_unsupported', '가져온 그림은 새 문서로 처음 저장할 때만 넣습니다. 문서를 다시 연 뒤 고치세요.');
+  }
 
   let document = snapshot.document;
   let reread;
@@ -102,6 +106,29 @@ export function openWorksheet({ path }) {
   return describe(path, snapshot.revision, snapshot.document);
 }
 
+const MCDX_LIMIT = 64 * 1024 * 1024;
+
+// MCDX 가져오기: 고른 파일을 읽기만 하고(원본은 그대로) 새 계산서 블록과 가져오기 보고를 돌려준다.
+export function importWorksheet({ path }) {
+  if (typeof path !== 'string' || !isAbsolute(path) || !/\.mcdx$/iu.test(path)) {
+    throw new PluginPublicError('invalid_path', 'Mathcad Prime 파일(.mcdx)을 골라 가져오세요.');
+  }
+  let bytes;
+  try {
+    if (statSync(path).size > MCDX_LIMIT) throw new PluginPublicError('mcdx_too_large', `${basename(path)}이 너무 커서(64 MiB 초과) 가져오지 않았습니다.`);
+    bytes = readFileSync(path);
+  } catch (error) {
+    if (error instanceof PluginPublicError) throw error;
+    throw new PluginPublicError('mcdx_unreadable', `${basename(path)}을 읽지 못했습니다. 파일이 있는지 확인하세요.`);
+  }
+  try {
+    return { name: basename(path), ...importMcdx(bytes, { fileName: basename(path) }) };
+  } catch (error) {
+    if (error instanceof ImportError) throw new PluginPublicError(error.code, `${basename(path)}: ${error.message}`);
+    throw new PluginPublicError('mcdx_failed', `${basename(path)}을 가져오지 못했습니다. 파일이 손상되지 않았는지 확인하세요.`);
+  }
+}
+
 const NAME_LIMIT = 80;
 
 // 새 계산서의 파일 이름: 제목에서 파일 이름에 못 쓰는 글자를 빼고, 폴더에 같은 이름이 있으면 (2), (3)…을 붙인다.
@@ -123,6 +150,7 @@ export function activate() {
       open: (input) => openWorksheet(input ?? {}),
       save: (input) => saveWorksheet(input ?? {}),
       name: (input) => freeName(input ?? {}),
+      import: (input) => importWorksheet(input ?? {}),
     },
     dispose() {},
   };

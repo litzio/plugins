@@ -146,7 +146,7 @@ const invalid = (message = '계산서와 문서의 블록이 맞지 않아 저�
 // 비어 있으면 저장할 때 빼되, 문서에 원래 있던 블록을 고치지 않았으면(빈 calc 블록과 그 메타 포함) 그대로 둔다.
 // 문서 자리(origin)가 없는데 메타가 있는 빈 calc 블록은 지운 뒤 되돌린 블록이므로 메타와 함께 다시 넣는다.
 function normalizeBlock(block, original) {
-  if (block.kind === 'fixed') return block;
+  if (block.kind === 'fixed' || block.kind === 'figure') return block;
   if (block.kind === 'calc' || block.kind === 'table') {
     const unchanged = Boolean(original) && original.code === block.code;
     const restored = !hasOrigin(block) && Boolean(block.meta);
@@ -162,8 +162,10 @@ function validate(original, draft) {
   const byOrigin = new Map(original.map((block) => [block.origin, block]));
   const seen = new Set();
   for (const block of draft) {
-    if (!block || !CODE_KINDS.concat(['heading', 'paragraph', 'fixed']).includes(block.kind)) throw invalid();
+    if (!block || !CODE_KINDS.concat(['heading', 'paragraph', 'fixed', 'figure']).includes(block.kind)) throw invalid();
     const hasOrigin = block.origin !== null && block.origin !== undefined;
+    // 가져온 그림은 새 문서를 만들 때만 넣는다(있는 문서에는 그림을 넣는 공개 블록 연산을 쓰지 않는다).
+    if (block.kind === 'figure' && (hasOrigin || !isImage(block.image))) throw invalid();
     if (hasOrigin) {
       const source = byOrigin.get(block.origin);
       if (!source || seen.has(block.origin) || source.kind !== block.kind) throw invalid();
@@ -226,7 +228,10 @@ function keptInPlace(draft) {
   return kept;
 }
 
+const isImage = (image) => Boolean(image) && typeof image.key === 'string' && image.key && typeof image.mime === 'string' && typeof image.base64 === 'string';
+
 function insertOperation(block, index) {
+  if (block.kind === 'figure') return { op: 'insert-figure', index };
   if (block.kind === 'heading') return { op: 'insert-heading', index, level: block.level, text: block.text };
   if (block.kind === 'paragraph') return { op: 'insert-paragraph', index, text: block.text };
   return { op: 'insert-code', index, code: block.code, language: block.kind === 'table' ? TABLE_LANGUAGE : CALC_LANGUAGE, ...(block.meta ? { meta: block.meta } : {}) };
@@ -292,6 +297,7 @@ export function checkSaved({ expected, title, saved, savedTitle, fixedBefore, fi
 export function savedContent({ title = '', blocks }) {
   const kept = blocks.map((block) => normalizeBlock(block, null)).filter((block) => !block.empty || hasOrigin(block)).map((block) => {
     if (block.kind === 'fixed') return ['fixed', block.origin];
+    if (block.kind === 'figure') return ['figure', block.image.key, block.image.base64.length];
     if (CODE_KINDS.includes(block.kind)) return [block.kind, block.code, block.meta ?? null];
     if (block.kind === 'heading') return ['heading', block.level, block.text];
     return ['paragraph', block.text];
@@ -312,7 +318,19 @@ export function authoringFor({ title, blocks }) {
   const input = plan.expected.map((block) => {
     if (block.kind === 'heading') return { kind: 'heading', level: block.level, text: block.text };
     if (block.kind === 'paragraph') return { kind: 'paragraph', content: paragraphContent(block.text) };
+    if (block.kind === 'figure') return { kind: 'figure', imageAsset: block.image.key, imageAlt: block.alt ?? '', caption: [] };
     return { kind: 'code', language: block.kind === 'table' ? TABLE_LANGUAGE : CALC_LANGUAGE, code: block.code };
   });
   return { ...(plan.title ? { title: plan.title } : {}), inputs: [{ key: 'body', blocks: input }] };
+}
+
+// 새 문서의 그림 입력({ key, mime, base64 }). 같은 key는 한 번만 보낸다.
+export function authoringImages(blocks) {
+  const seen = new Map();
+  for (const block of blocks) {
+    if (block.kind === 'figure' && isImage(block.image) && !seen.has(block.image.key)) {
+      seen.set(block.image.key, { key: block.image.key, mime: block.image.mime, base64: block.image.base64 });
+    }
+  }
+  return [...seen.values()];
 }

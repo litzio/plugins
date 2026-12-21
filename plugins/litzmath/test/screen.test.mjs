@@ -280,3 +280,373 @@ test('화면: 저장하면 뜻이 바뀌는 열 이름이 있으면 쓰지 않�
   assert.ok(notices.some((text) => /저장하지 않았습니다\. ‘t = 거리 \/ 6 m’ 열 이름에/u.test(text)), notices.join(' | '));
   assert.equal(field('2열 이름').props.value, 't = 거리 / 6 m');
 });
+
+// ── MCDX 가져오기와 저장 경계
+
+// saveDocument의 작성 입력을 다시 읽은 문서처럼 돌려준다(그림은 고정 블록이 된다).
+function reopened(request, path) {
+  const blocks = request.authoring.inputs[0].blocks.map((block, index) => {
+    const origin = `o${index}`;
+    if (block.kind === 'heading') return { origin, kind: 'heading', level: block.level, text: block.text };
+    if (block.kind === 'paragraph') return { origin, kind: 'paragraph', text: block.content.map((item) => item.text ?? '').join('') };
+    if (block.kind === 'figure') return { origin, kind: 'fixed', type: 'figure', label: '그림', text: block.imageAlt };
+    return { origin, kind: block.language === 'calc-table' ? 'table' : 'calc', code: block.code };
+  });
+  return { path, name: path.replace(/\.md$/u, ''), revision: 'v1', title: request.authoring.title ?? '', blocks };
+}
+
+test('화면: MCDX를 가져오면 저장 안 한 새 계산서로 열리고, 확인이 필요한 대조를 먼저 보이며 저장하면 그림과 함께 새 문서가 된다', async () => {
+  const { importMcdx } = await import('../mcdx/import.mjs');
+  const { greenhouse } = await import('./mcdx-synth.mjs');
+  const Screen = await loadScreen();
+  const { React, reset } = fakeReact();
+  const ui = new Proxy({}, { get: (_target, name) => name });
+  const calls = [];
+  let request = null;
+  const props = {
+    React,
+    ui,
+    invoke: async (op, input) => {
+      calls.push(op);
+      if (op === 'import') return { name: '환기 팬.mcdx', ...importMcdx(greenhouse({ wrong: ['r6'] }), { fileName: '환기 팬.mcdx' }) };
+      if (op === 'name') return { name: '환기 팬.md' };
+      if (op === 'open') return reopened(request, input.path);
+      throw new Error(`예상하지 못한 호출 ${op}`);
+    },
+    pickPath: async (options) => (options.kind === 'file' ? { path: '환기 팬.mcdx' } : { path: '보관' }),
+    saveDocument: async (input) => { request = input; return { path: '환기 팬.md' }; },
+    openDocument: async () => ({ status: 'opened' }),
+    confirm: async () => true,
+    setCurrentFile: () => {},
+    setUnsaved: () => {},
+    language: 'ko',
+  };
+  const render = () => { reset(); return expand(Screen(props)); };
+  const all = () => [...walk(render())];
+  await button(all().find((node) => node.type === 'EmptyState').props.action, 'MCDX 가져오기').props.onClick();
+  assert.deepEqual(calls, ['import']);
+  const statuses = () => [...walk(all().find((node) => node.type === 'ScreenLayout').props.status)].filter((node) => node.type === 'Status').map((node) => node.props.label);
+  assert.ok(statuses().includes('저장 안 한 새 계산서'));
+
+  const section = () => all().find((node) => node.type === 'section' && node.props['aria-label'] === 'MCDX 가져오기 결과');
+  assert.ok(textOf(section()).includes('‘환기 팬.mcdx’에서 가져옴'));
+  assert.ok(textOf(section()).includes('Excel 입력 3'));
+  const list = [...walk(section())].find((node) => node.type === 'ul' && node.props['aria-label'] === '원본과 맞춰 보지 못했거나 다른 곳');
+  const tags = list.props.children.flat().map((item) => textOf(item).split(' ')[0].trim() || textOf(item));
+  assert.match(textOf(list.props.children.flat()[0]), /^ ?원본과 다름/u, '다름이 먼저');
+  assert.ok(!tags.some((text) => /저장된 결과가 없습니다/u.test(text)));
+  const quiet = [...walk(section())].find((node) => node.type === 'details' && /저장된 결과가 없어 대조하지 않은 정의/u.test(textOf(node)));
+  assert.ok(quiet, '결과가 없는 정의는 접어 둔다');
+  // 줄 아래 대조 표시와 그림
+  assert.ok(all().some((node) => node.type === 'p' && node.props['data-status'] === 'mismatch'));
+  assert.ok(all().some((node) => node.type === 'img' && node.props.src.startsWith('data:image/png;base64,')));
+
+  // 계산 내용을 고치면 줄 표시를 떼고 가져올 때의 대조라고 알린다.
+  const line = all().find((node) => node.type === 'input' && node.props.value === '기준 := 100 m^3/h');
+  line.props.onChange({ target: { value: '기준 := 110 m^3/h', selectionStart: 3, selectionEnd: 3 } });
+  assert.ok(!all().some((node) => node.type === 'p' && node.props['data-status'] === 'mismatch'));
+  assert.ok(all().some((node) => node.props?.className === 'lm-import-stale'));
+
+  const saveButton = all().find((node) => node.type === 'Button' && textOf(node).trim() === '저장');
+  assert.equal(await saveButton.props.onClick(), true);
+  assert.equal(request.images.length, 1);
+  const figure = request.authoring.inputs[0].blocks.find((block) => block.kind === 'figure');
+  assert.deepEqual([figure.imageAsset, figure.imageAlt, figure.caption], [request.images[0].key, '', []]);
+  assert.ok(!statuses().includes('저장 안 한 새 계산서'));
+  assert.ok(!all().some((node) => node.type === 'img'), '저장 뒤 그림은 문서의 고정 블록');
+});
+
+test('화면: 저장을 보낸 뒤 이어 친 글자는 되돌리기 한 번에 저장 전 입력과 묶이지 않는다(새 문서와 있는 문서)', async () => {
+  const Screen = await loadScreen();
+  const { React, reset } = fakeReact();
+  const ui = new Proxy({}, { get: (_target, name) => name });
+  let request = null;
+  let saves = 0;
+  const props = {
+    React,
+    ui,
+    invoke: async (op, input) => {
+      if (op === 'name') return { name: '유량.md' };
+      if (op === 'open') return reopened(request, input.path);
+      if (op === 'save') {
+        saves += 1;
+        return { path: input.path, name: '유량', revision: `v${saves + 1}`, title: input.title, blocks: input.blocks.map((block, index) => ({ ...block, origin: block.origin ?? `n${saves}-${index}` })) };
+      }
+      throw new Error(`예상하지 못한 호출 ${op}`);
+    },
+    pickPath: async () => ({ path: '보관' }),
+    saveDocument: async (input) => { request = input; return { path: '유량.md' }; },
+    openDocument: async () => ({ status: 'opened' }),
+    confirm: async () => true,
+    setCurrentFile: () => {},
+    setUnsaved: () => {},
+    language: 'ko',
+  };
+  const render = () => { reset(); return expand(Screen(props)); };
+  const all = () => [...walk(render())];
+  const calc = () => all().find((node) => node.type === 'input' && node.props['aria-label'] === '계산식');
+  const type = (value) => calc().props.onChange({ target: { value, selectionStart: value.length, selectionEnd: value.length } });
+  const undo = () => all().find((node) => node.type === 'Button' && node.props['aria-label'] === '되돌리기 (Ctrl+Z)').props.onClick();
+  const save = () => all().find((node) => node.type === 'Button' && textOf(node).trim() === '저장').props.onClick();
+
+  await button(all().find((node) => node.type === 'EmptyState').props.action, '새 계산서').props.onClick();
+  type('유량 := 30 mL/s');
+  type('유량 := 40 mL/s');
+  assert.equal(await save(), true, '새 문서 첫 저장');
+  type('유량 := 400 mL/s');
+  undo();
+  assert.equal(calc().props.value, '유량 := 40 mL/s', '저장한 값으로 돌아간다');
+
+  // 있는 문서를 고쳐 저장한 뒤에도 같다.
+  type('유량 := 50 mL/s');
+  assert.equal(await save(), true);
+  assert.equal(saves, 1);
+  type('유량 := 500 mL/s');
+  undo();
+  assert.equal(calc().props.value, '유량 := 50 mL/s');
+});
+
+// 효과(useEffect)까지 돌리는 가짜 React. 바뀐 의존값의 효과만 그린 뒤에 돌린다.
+function effectReact() {
+  const base = fakeReact();
+  const effects = [];
+  const pending = [];
+  let effectIndex = 0;
+  const React = {
+    ...base.React,
+    useEffect(callback, deps) {
+      const index = effectIndex++;
+      const previous = effects[index];
+      if (previous && deps && deps.length === previous.deps.length && deps.every((value, at) => Object.is(value, previous.deps[at]))) return;
+      pending.push(() => {
+        previous?.cleanup?.();
+        const cleanup = callback();
+        effects[index] = { deps: deps ?? [], cleanup: typeof cleanup === 'function' ? cleanup : null };
+      });
+      effects[index] = { deps: deps ?? [], cleanup: previous?.cleanup ?? null };
+    },
+  };
+  const reset = () => { base.reset(); effectIndex = 0; };
+  const flush = () => { for (const run of pending.splice(0)) run(); };
+  return { React, reset, flush };
+}
+
+test('화면: 같은 파일을 다시 열거나 revision 알림이 늦어도 되풀이해 다시 읽지 않고, 읽는 사이 고친 초안은 덮지 않는다', async () => {
+  const Screen = await loadScreen();
+  const { React, reset, flush } = effectReact();
+  const ui = new Proxy({}, { get: (_target, name) => name });
+  const file = { revision: 'v1', value: '15' };
+  const doc = () => ({ path: '물.md', name: '물', revision: file.revision, title: '물', blocks: [{ origin: 'b1', kind: 'calc', code: `양 := ${file.value} L` }] });
+  let opens = 0;
+  let hold = null; // 다음 open 응답을 붙잡아 둘 때
+  const props = {
+    React,
+    ui,
+    invoke: async (op, input) => {
+      if (op === 'open') {
+        opens += 1;
+        const response = doc();
+        if (hold) await hold;
+        return response;
+      }
+      if (op === 'save') {
+        file.revision = `v${Number(file.revision.slice(1)) + 1}`;
+        file.value = input.blocks[0].code.match(/양 := (\S+)/u)[1];
+        return { ...doc(), blocks: input.blocks.map((block) => ({ ...block, origin: 'b1' })) };
+      }
+      throw new Error(`예상하지 못한 호출 ${op}`);
+    },
+    pickPath: async () => ({ path: '물.md' }),
+    saveDocument: async () => { throw new Error('호출하지 않아야 합니다.'); },
+    openDocument: async () => ({ status: 'opened' }),
+    confirm: async () => true,
+    setCurrentFile: () => {},
+    setUnsaved: () => {},
+    fileOpen: { path: '물.md', request: 1 },
+    currentFileRevision: null,
+    language: 'ko',
+  };
+  const render = () => { reset(); const tree = expand(Screen(props)); flush(); return tree; };
+  const settle = async () => { for (let i = 0; i < 8; i += 1) { render(); await new Promise((resolve) => setTimeout(resolve, 0)); } return render(); };
+  const all = () => [...walk(render())];
+  const calc = () => all().find((node) => node.type === 'input' && node.props['aria-label'] === '계산식');
+  const type = (value) => calc().props.onChange({ target: { value, selectionStart: value.length, selectionEnd: value.length } });
+  const statuses = () => [...walk(all().find((node) => node.type === 'ScreenLayout').props.status)].filter((node) => node.type === 'Status').map((node) => node.props.label);
+
+  // 처음 열기(파일 동작)
+  await settle();
+  assert.equal(opens, 1);
+  assert.equal(calc().props.value, '양 := 15 L');
+  props.currentFileRevision = { path: '물.md', revision: 'v1' };
+  await settle();
+
+  // 15 → 12로 고쳐 저장한 뒤, 알림이 아직 v1인 동안 같은 파일을 다시 연다.
+  type('양 := 12 L');
+  assert.equal(await all().find((node) => node.type === 'Button' && textOf(node).trim() === '저장').props.onClick(), true);
+  // 응답을 잠시 붙잡아 '여는 중'이 한 번 그려지게 한다(실제 Host처럼 busy가 바뀌는 사이에 그린다).
+  let releaseOpen;
+  hold = new Promise((resolve) => { releaseOpen = resolve; });
+  const reopening = all().find((node) => node.type === 'Button' && textOf(node).trim() === '문서 열기').props.onClick();
+  await settle();
+  releaseOpen();
+  hold = null;
+  await reopening;
+  await settle();
+  assert.equal(opens, 2);
+  type('양 := 13 L');
+  await settle();
+  assert.equal(opens, 2, '늦은 v1 알림으로 되풀이해 다시 읽지 않는다');
+  assert.equal(calc().props.value, '양 := 13 L', '이어 친 입력이 남는다');
+  type('양 := 12 L'); // 저장된 내용으로 되돌려 깨끗한 상태
+  props.currentFileRevision = { path: '물.md', revision: 'v2' };
+  await settle();
+  assert.equal(opens, 2);
+
+  // 고친 것이 없을 때 바깥 변경은 한 번만 다시 읽는다.
+  file.revision = 'v3';
+  file.value = '22';
+  props.currentFileRevision = { path: '물.md', revision: 'v3' };
+  await settle();
+  assert.equal(opens, 3);
+  assert.equal(calc().props.value, '양 := 22 L');
+
+  // 읽는 사이 고친 초안은 늦게 온 응답으로 덮지 않고 바깥 변경으로 알린다.
+  let release;
+  hold = new Promise((resolve) => { release = resolve; });
+  file.revision = 'v4';
+  file.value = '30';
+  props.currentFileRevision = { path: '물.md', revision: 'v4' };
+  render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  type('양 := 19 L');
+  release();
+  hold = null;
+  await settle();
+  assert.equal(calc().props.value, '양 := 19 L');
+  assert.ok(statuses().includes('다른 곳에서 바뀜'), statuses().join(', '));
+  assert.equal(opens, 4);
+
+  // 앞서 알던 revision으로 되돌린 바깥 수정도, 지금 revision의 알림을 본 뒤라면 변경으로 다시 읽는다.
+  await all().find((node) => node.type === 'Button' && textOf(node).trim() === '다시 읽기').props.onClick();
+  await settle();
+  assert.equal(calc().props.value, '양 := 30 L');
+  file.revision = 'v4';
+  await settle();
+  file.revision = 'v3';
+  file.value = '22';
+  props.currentFileRevision = { path: '물.md', revision: 'v3' };
+  await settle();
+  assert.equal(calc().props.value, '양 := 22 L');
+});
+
+test('화면: 가져온 Excel 판정 칸(= if(…))은 고르지 않았을 때 계산한 글자 하나만 보이고, 고른 동안만 식을 보인다(다른 칸 편집·저장 뒤 다시 열기 포함)', async () => {
+  const { importMcdx } = await import('../mcdx/import.mjs');
+  const { greenhouse } = await import('./mcdx-synth.mjs');
+  const Screen = await loadScreen();
+  const { React, reset } = fakeReact();
+  const ui = new Proxy({}, { get: (_target, name) => name });
+  let request = null;
+  const props = {
+    React,
+    ui,
+    invoke: async (op, input) => {
+      if (op === 'import') return { name: '환기 팬.mcdx', ...importMcdx(greenhouse(), { fileName: '환기 팬.mcdx' }) };
+      if (op === 'name') return { name: '환기 팬.md' };
+      if (op === 'open') return reopened(request, input.path);
+      throw new Error(`예상하지 못한 호출 ${op}`);
+    },
+    pickPath: async (options) => (options.kind === 'file' ? { path: '환기 팬.mcdx' } : { path: '보관' }),
+    saveDocument: async (input) => { request = input; return { path: '환기 팬.md' }; },
+    openDocument: async () => ({ status: 'opened' }),
+    confirm: async () => true,
+    setCurrentFile: () => {},
+    setUnsaved: () => {},
+    language: 'ko',
+  };
+  const render = () => { reset(); return expand(Screen(props)); };
+  const all = () => [...walk(render())];
+  const field = (label) => all().find((node) => node.type === 'input' && node.props['aria-label'] === label);
+  const focus = (label) => { const node = field(label); const element = { value: node.props.value, selectionStart: 0, selectionEnd: 0 }; node.props.onFocus({ type: 'focus', target: element, currentTarget: element }); };
+  const judged = () => field('엑셀1_문구 1행').props.value;
+
+  await button(all().find((node) => node.type === 'EmptyState').props.action, 'MCDX 가져오기').props.onClick();
+  assert.equal(judged(), '정상', '고르기 전');
+  focus('엑셀1_문구 1행');
+  assert.equal(judged(), '= if(Q[1] < 기준, "점검", "정상")', '고른 동안만 식');
+  // 판정 칸을 고른 채 본문의 계산식·설명으로 바로 옮기면 결과 글자 하나만 보인다.
+  const onFocusOf = (node) => { const element = { value: node.props.value, selectionStart: 0, selectionEnd: 0 }; node.props.onFocus({ type: 'focus', target: element, currentTarget: element }); };
+  onFocusOf(all().find((node) => node.type === 'input' && node.props.value === '기준 := 100 m^3/h'));
+  assert.equal(judged(), '정상', '본문 계산식으로 옮긴 뒤');
+  focus('엑셀1_문구 1행');
+  const description = all().find((node) => (node.type === 'textarea' || node.type === 'input') && node.props['aria-label'] === '설명');
+  onFocusOf(description);
+  description.props.onChange({ target: { value: `${description.props.value} 메모`, selectionStart: 0, selectionEnd: 0 } });
+  assert.equal(judged(), '정상', '본문 설명을 고치는 동안');
+  focus('엑셀1_문구 1행');
+  focus('엑셀1_셀 2행');
+  field('엑셀1_셀 2행').props.onChange({ target: { value: 'B3 ', selectionStart: 3, selectionEnd: 3 } });
+  assert.equal(judged(), '정상', '다른 칸을 고치는 동안');
+  const line = all().find((node) => node.type === 'input' && node.props.value === '기준 := 100 m^3/h');
+  const element = { value: line.props.value, selectionStart: 0, selectionEnd: 0 };
+  focus('엑셀1_문구 1행');
+  line.props.onFocus({ type: 'focus', target: element, currentTarget: element });
+  line.props.onChange({ target: { value: '기준 := 130 m^3/h', selectionStart: 3, selectionEnd: 3 } });
+  assert.equal(judged(), '점검', '다른 식으로 옮겨 고친 뒤');
+  assert.equal(await all().find((node) => node.type === 'Button' && textOf(node).trim() === '저장').props.onClick(), true);
+  assert.equal(judged(), '점검', '저장하고 다시 연 뒤');
+});
+
+test('화면: 직접 문서를 열거나 MCDX를 가져오는 응답을 기다리는 사이 고친 입력은 덮지 않고 알린다(확인을 두 번 묻지 않는다)', async () => {
+  const { importMcdx } = await import('../mcdx/import.mjs');
+  const { greenhouse } = await import('./mcdx-synth.mjs');
+  const Screen = await loadScreen();
+  const { React, reset } = fakeReact();
+  const ui = new Proxy({}, { get: (_target, name) => name });
+  let hold = null;
+  let confirms = 0;
+  const props = {
+    React,
+    ui,
+    invoke: async (op, input) => {
+      if (hold) await hold;
+      if (op === 'open') return { path: input.path, name: '다른', revision: 'v1', title: '다른', blocks: [{ origin: 'b1', kind: 'calc', code: '양 := 99 L' }] };
+      if (op === 'import') return { name: '환기 팬.mcdx', ...importMcdx(greenhouse(), { fileName: '환기 팬.mcdx' }) };
+      throw new Error(`예상하지 못한 호출 ${op}`);
+    },
+    pickPath: async (options) => ({ path: options.kind === 'file' && options.extensions?.includes('mcdx') ? '환기 팬.mcdx' : '다른.md' }),
+    saveDocument: async () => { throw new Error('호출하지 않아야 합니다.'); },
+    openDocument: async () => ({ status: 'opened' }),
+    confirm: async () => { confirms += 1; return true; },
+    setCurrentFile: () => {},
+    setUnsaved: () => {},
+    language: 'ko',
+  };
+  const render = () => { reset(); return expand(Screen(props)); };
+  const all = () => [...walk(render())];
+  const calc = () => all().find((node) => node.type === 'input' && node.props['aria-label'] === '계산식');
+  const type = (value) => calc().props.onChange({ target: { value, selectionStart: value.length, selectionEnd: value.length } });
+  const notices = () => all().filter((node) => node.type === 'Notifications').flatMap((node) => node.props.items.map((item) => item.message)).join(' | ');
+
+  await button(all().find((node) => node.type === 'EmptyState').props.action, '새 계산서').props.onClick();
+  type('양 := 15 L');
+
+  for (const label of ['문서 열기', 'MCDX 가져오기']) {
+    const before = confirms;
+    let release;
+    hold = new Promise((resolve) => { release = resolve; });
+    const pending = button(render(), label).props.onClick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    render();
+    type(label === '문서 열기' ? '양 := 19 L' : '양 := 21 L');
+    release();
+    hold = null;
+    await pending;
+    assert.equal(calc().props.value, label === '문서 열기' ? '양 := 19 L' : '양 := 21 L', `${label}: 고친 입력이 남는다`);
+    assert.match(notices(), /사이 계산서를 고쳐서/u, label);
+    assert.equal(confirms - before, 1, `${label}: 바꿀지 한 번만 묻는다`);
+  }
+
+  // 고치지 않았으면 그대로 연다.
+  await button(render(), '문서 열기').props.onClick();
+  assert.equal(calc().props.value, '양 := 99 L');
+});

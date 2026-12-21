@@ -321,3 +321,35 @@ test('계산 표: 이름 칸에 = 수식이나 [단위]를 덧붙인 열은 알�
   assert.deepEqual(fixed[2], { 초: '[10, 16, 20] s', 비율: '[16, 10, 8] m/s', 점검: '[초과, 초과, 이내]' });
   assert.equal(fixed[3], '초과');
 });
+
+// ── 3단계에서 고친 계산
+
+test('판정 표: 위의 스칼라를 표 안 열로 받아도 벡터 수식의 길이로 행 수를 정하고 열 차례와 무관하다', () => {
+  const rows = (code) => {
+    const result = evaluateSheet(['v := [6, 8, 4] m/s', '상한 := 7 m/s', table(code)]).at(-1);
+    return result.columns.map((column) => (column.status === 'ok' ? resultText(column.shown) : column.status));
+  };
+  assert.deepEqual(rows('| 기준 = 상한 | 결과 = if(기준 >= v, "아래", "위") |\n| --- | --- |'), ['[7, 7, 7] m/s', '[아래, 위, 아래]']);
+  assert.deepEqual(rows('| 결과 = if(상한 >= v, "아래", "위") | 기준 = 상한 |\n| --- | --- |'), ['[아래, 위, 아래]', '[7, 7, 7] m/s']);
+  // 고르지 않은 갈래의 다른 길이는 행 수를 바꾸지 않고, 고른 갈래의 실제 길이 차이는 오류다.
+  const pick = evaluateSheet(['v := [6, 8, 4] m/s', table('| 결과 = if(v > 0 m/s, v, [1, 2] m/s) |\n| --- |')]).at(-1);
+  assert.equal(resultText(pick.columns[0].shown), '[6, 8, 4] m/s');
+  const clash = evaluateSheet(['v := [6, 8, 4] m/s', 'w := [1, 2] m/s', table('| 합 = v + w |\n| --- |')]).at(-1);
+  assert.equal(clash.columns[0].status, 'error');
+});
+
+test('벡터 ^ 수와 수 ^ 벡터는 원소마다 거듭제곱하고, 벡터끼리와 내적 뒤의 거듭제곱은 구분한다', () => {
+  assert.equal(last('x := [3, 5, 7] m', 'x^2 = ?'), '[9, 25, 49] m²');
+  assert.equal(last('2^[0, 1, 2] = ?'), '[1, 2, 4]');
+  assert.equal(last('a := [1, 2] m', 'b := [3, 4] m', '(a * b)^2 = ?'), '121 m⁴');
+  assert.match(last('a := [1, 2]', 'a^[1, 2] = ?'), /^오류: 벡터를 벡터로 거듭제곱할 수 없습니다/u);
+  assert.equal(last('a := [1, 2]', 'vec(a^[1, 2]) = ?'), '[1, 4]');
+  assert.match(last('a := [1, -2]', 'a^0.5 = ?'), /^오류: 2번째 원소: 음수의 거듭제곱/u);
+});
+
+test('가져오지 못한 ⟪…⟫ 자리는 상수로 바꾸지 않고 그 이름과 아래 계산을 막는다', () => {
+  const out = sheet('각 := ⟪함수 sin⟫', '의존 := 각 * 2 = ?', '별개 := 3 m = ?');
+  assert.match(out[0], /^오류: 가져오지 못한 부분이 있어 계산하지 않습니다\(함수 sin\)/u);
+  assert.match(out[1], /^오류: .*각/u);
+  assert.equal(out[2], '3 m');
+});

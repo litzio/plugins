@@ -109,6 +109,12 @@ function tokenizeChunk(source, tokens, wsBefore) {
       else push({ k: 'num', v, raw: number[0] }, number[0].length);
       continue;
     }
+    // ⟪…⟫: 가져오기에서 옮기지 못한 조각의 자리 표시. 값으로 바꾸지 않고 그 줄을 오류로 둔다.
+    const marker = /^⟪([^⟫]*)⟫/u.exec(rest);
+    if (marker) {
+      push({ k: 'bad', v: marker[1].trim(), why: 'unsupported' }, marker[0].length);
+      continue;
+    }
     const sup = /^⁻?[⁰¹²³⁴⁵⁶⁷⁸⁹]+/u.exec(rest);
     if (sup) {
       const digits = [...sup[0].replace('⁻', '')].map((c) => SUPERSCRIPTS[c]).join('');
@@ -542,6 +548,10 @@ export function parseUnitText(text) {
 }
 
 function checkBad(tokens) {
+  const unsupported = tokens.find((token) => token.k === 'bad' && token.why === 'unsupported');
+  if (unsupported) {
+    throw new CalcError(`가져오지 못한 부분이 있어 계산하지 않습니다${unsupported.v ? `(${unsupported.v})` : ''}. 원본의 식을 보고 ⟪…⟫ 자리를 고쳐 씁니다.`);
+  }
   const bad = tokens.find((token) => token.k === 'bad');
   if (bad?.why === 'large') throw new CalcError(`${bad.v}는 너무 커서 계산할 수 없습니다.`);
   if (bad?.why === 'small') throw new CalcError(`${bad.v}는 너무 작아서 계산할 수 없습니다.`);
