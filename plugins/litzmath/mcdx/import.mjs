@@ -38,6 +38,13 @@ const STATUSES = ['match', 'mismatch', 'unsupported', 'incomparable'];
 const isPng = (bytes) => bytes?.length > 8 && PNG_SIGNATURE.every((value, index) => bytes[index] === value);
 const num = (value) => (value === undefined || value === null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value));
 const mathChildren = (node) => elements(node).filter((item) => !DISPLAY_ONLY.has(item.local));
+// 원소 정의 좌변(<indexer> 또는 <apply><indexer/>…)의 배열 자리. 원소 정의가 아니면 null
+const elementTarget = (lhs) => {
+  const parts = mathChildren(lhs);
+  if (lhs.local === 'indexer') return parts[0] ?? false;
+  if (lhs.local === 'apply' && parts[0]?.local === 'indexer') return parts[1] ?? false;
+  return null;
+};
 
 function toBase64(bytes) {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
@@ -446,10 +453,23 @@ class Importer {
     return { kind: 'calc', location };
   }
 
+  // 정의 좌변에서 알아볼 수 있는 대상 이름: 이름, 함수 이름, 원소 정의의 배열 이름, 여러 이름. 매개변수·원소 번호에 쓴 이름은 넣지 않는다.
+  defineTargets(lhs) {
+    if (!lhs) return [];
+    if (lhs.local === 'id') return [sourceName(lhs)];
+    if (lhs.local === 'function') {
+      const head = child(lhs, 'id');
+      return head ? [sourceName(head)] : [];
+    }
+    if (lhs.local === 'matrix') return descendants(lhs, (item) => item.local === 'id').map(sourceName);
+    const element = elementTarget(lhs);
+    return element?.local === 'id' ? [sourceName(element)] : [];
+  }
+
   // outer: <eval><define/>…</eval>의 바깥 표시 설정(unitOverride 등)
   define(node, converter, resultRef, inline, outer = null) {
     const [lhs, rhs] = mathChildren(node);
-    if (!lhs || !rhs) return this.blockDefine([lhs?.local === 'id' ? sourceName(lhs) : null], '비어 있는 정의', resultRef);
+    if (!lhs || !rhs) return this.blockDefine(this.defineTargets(lhs), '비어 있는 정의', resultRef);
     let exprNode = rhs;
     let show = outer ? this.show(outer, converter) : null;
     if (rhs.local === 'eval') {
@@ -460,16 +480,9 @@ class Importer {
     if (lhs.local === 'function') return this.functionDefine(lhs, exprNode, converter, resultRef);
     if (lhs.local !== 'id') {
       // 원소 정의(v[2] := …, <indexer> 또는 <apply><indexer/>…), 여러 이름에 한꺼번에 대입(<matrix> 좌변), 글자 좌변은 옮기지 않는다.
-      const parts = mathChildren(lhs);
-      const element = lhs.local === 'indexer' ? parts[0] : lhs.local === 'apply' && parts[0]?.local === 'indexer' ? parts[1] : null;
-      if (element !== null) {
-        const source = element?.local === 'id' ? sourceName(element) : null;
-        return this.blockDefine([source], `원소 정의 ${source ? displayName(source) : ''}`.trim(), resultRef);
-      }
-      if (lhs.local === 'matrix') {
-        const sources = descendants(lhs, (item) => item.local === 'id').map(sourceName);
-        return this.blockDefine(sources, '여러 이름에 한꺼번에 대입하는 정의', resultRef);
-      }
+      const targets = this.defineTargets(lhs);
+      if (lhs.local === 'matrix') return this.blockDefine(targets, '여러 이름에 한꺼번에 대입하는 정의', resultRef);
+      if (elementTarget(lhs) !== null) return this.blockDefine(targets, `원소 정의 ${targets[0] ? displayName(targets[0]) : ''}`.trim(), resultRef);
       return this.blockDefine([], `${lhs.local} 좌변의 정의`, resultRef);
     }
     const source = sourceName(lhs);
@@ -578,7 +591,8 @@ class Importer {
       const location = { block: this.sheet.blocks.length - 1 };
       this.unsupported(`글 영역을 읽지 못했습니다${why ? `(${why})` : ''}.`, location);
       this.event('unsupported', `읽을 수 없는 글 영역에 검토 안내를 남겼습니다${why ? `(${why})` : ''}.`, location);
-      return;
+      // 안내는 하나만 두고, 글 영역 안에 따로 들어 있는 수식은 아래에서 자리를 정하지 못한 글 속 수식으로 살린다.
+      root = null;
     }
     const flow = root ? readFlow(root) : { paragraphs: [], objects: [] };
     if (flow.objects.length) this.event('note', `글 안의 개체(${[...new Set(flow.objects)].join(', ')})는 옮기지 않았습니다.`);

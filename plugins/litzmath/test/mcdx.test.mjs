@@ -598,3 +598,70 @@ test('MCDX 검토: Mathcad의 단위 g는 중력 가속도, gm은 그램으로 �
   assert.equal(compareValues(resultOf(rs.data('a', rs.united(rs.real(0.5), [['kilogram', 1]]))), { kind: 'number', values: [0.5], d: [1, 0, 0, 0, 0, 0, 0], shape: [] }).status, 'match');
   assert.equal(compareValues(resultOf(rs.data('a', rs.united(rs.real(500), [['gram', 1]]))), { kind: 'number', values: [0.5], d: [1, 0, 0, 0, 0, 0, 0], shape: [] }).status, 'match');
 });
+
+// ── 두 번째 검토 반영
+
+test('MCDX 검토 2: 가리키는 곳이 없는 글 영역 안에 따로 든 수식은 안내 하나와 함께 차례대로 살린다', () => {
+  const inner = region(math(ml.define(ml.id('h'), ml.real(40))), { top: 0 }).replace(' top="0"', '');
+  const { blocks, report } = load(at([
+    math(ml.define(ml.id('h'), ml.real(4))),
+    `<text item-idref="lost"><regions>${inner}</regions></text>`,
+    math(ml.eval(ml.op('mult', ml.id('h'), ml.real(2)))),
+  ]));
+  const notes = blocks.filter((block) => block.kind === 'paragraph').map((block) => block.text);
+  assert.equal(notes.filter((text) => text.startsWith('검토 필요:')).length, 1);
+  assert.ok(notes.includes('글 속 수식(자리를 정하지 못함): h'));
+  assert.equal(shown(compute(blocks), 'h * 2'), '80');
+  assert.equal(report.summary.unsupported, 1);
+});
+
+test('MCDX 검토 2: 우변 없는 정의는 함수 이름·배열 이름·여러 이름도 막고, 매개변수·원소 번호의 이름과 다른 정상 이름은 그대로 둔다', () => {
+  const { blocks } = load(at([
+    math(ml.fn('quad', ['x'], ml.op('mult', ml.id('x'), ml.real(4)))),
+    math(ml.define(ml.id('x'), ml.real(2))),
+    math(ml.define(ml.id('k'), ml.real(0))),
+    math(ml.define(ml.id('v'), ml.matrix([ml.real(8), ml.real(12)]))),
+    math(ml.define(ml.id('w'), ml.matrix([ml.real(8), ml.real(12)]))),
+    math(ml.define(ml.id('first'), ml.real(8))),
+    math(ml.define(ml.id('second'), ml.real(7))),
+    math(`<ml:define><ml:function>${ml.id('quad', 'FUNCTION')}<ml:boundVars>${ml.id('x')}</ml:boundVars></ml:function></ml:define>`),
+    math(`<ml:define><ml:apply><ml:indexer/>${ml.id('v')}${ml.id('k')}</ml:apply></ml:define>`),
+    math(`<ml:define>${ml.index(ml.id('w'), ml.real(0))}</ml:define>`),
+    math(`<ml:define><ml:matrix rows="2" cols="1">${ml.id('first')}${ml.id('second')}</ml:matrix></ml:define>`),
+    math('<ml:define></ml:define>'),
+    math(ml.eval(ml.call('quad', ml.real(3)))),
+    math(ml.eval(ml.index(ml.id('v'), ml.real(0)))),
+    math(ml.eval(ml.index(ml.id('w'), ml.real(0)))),
+    math(ml.eval(ml.op('plus', ml.id('first'), ml.id('second')))),
+    math(ml.eval(ml.op('plus', ml.id('x'), ml.id('k')))),
+  ]), { origin: 0 });
+  const list = compute(blocks);
+  for (const prefix of ['quad(3)', 'v[1]', 'w[1]', 'first + second']) assert.match(shown(list, prefix), /^오류: 위의 ‘\w+’ 정의에 오류/u, prefix);
+  assert.equal(shown(list, 'x + k'), '2', '매개변수·원소 번호에 쓴 이름은 막지 않는다');
+  const lines = calcLines(blocks);
+  assert.ok(['quad', 'v', 'w', 'first', 'second'].every((name) => lines.includes(`${name} := ⟪비어 있는 정의⟫`)));
+  assert.ok(lines.includes('⟪비어 있는 정의⟫'), '완전히 빈 정의는 그대로 안내');
+});
+
+test('MCDX 검토 2: 숫자가 아닌 식에 곱한 맨 °C·°F는 ⟪…⟫로 남겨 아래 값과 판정도 막고, scale·숫자·온도차·K·정상 곱은 그대로다', () => {
+  const U = ml.unit;
+  const { blocks } = load(at([
+    math(ml.define(ml.id('a'), ml.op('mult', ml.parens(ml.op('plus', ml.real(7), ml.real(15))), U('°C')))),
+    math(ml.define(ml.id('z'), ml.real(22))),
+    math(ml.define(ml.id('b'), ml.op('mult', ml.id('z'), U('°C')))),
+    math(ml.define(ml.id('c'), ml.op('mult', U('°F'), ml.id('z')))),
+    math(ml.eval(ml.callVar('if', ml.op('lessThan', ml.id('b'), ml.scale(ml.real(30), U('°C'))), ml.str('적합'), ml.str('초과')))),
+    math(ml.define(ml.id('d'), ml.eval(ml.q(22, U('°C')), U('°C')))),
+    math(ml.define(ml.id('e'), ml.eval(ml.scale(ml.id('z'), U('°C')), U('°C')))),
+    math(ml.define(ml.id('f'), ml.eval(ml.op('mult', ml.id('z'), U('Δ°C')), U('K')))),
+    math(ml.define(ml.id('g2'), ml.eval(ml.op('mult', ml.id('z'), U('K')), U('K')))),
+    math(ml.define(ml.id('t'), ml.eval(ml.op('mult', ml.id('d'), ml.real(2)), U('K')))),
+    math(ml.define(ml.id('s'), ml.eval(ml.op('div', ml.id('z'), U('s')), U('Hz')))),
+    math(ml.define(ml.id('n'), ml.eval(ml.op('mult', ml.matrix([ml.real(1), ml.real(2)]), U('°C')), U('°C')))),
+  ]));
+  const list = compute(blocks);
+  for (const prefix of ['a :=', 'b :=', 'c :=']) assert.match(shown(list, prefix), /^오류: 가져오지 못한 부분.*온도 단위/u, prefix);
+  assert.match(shown(list, 'if(b <'), /^오류: 위의 ‘b’ 정의에 오류/u);
+  assert.deepEqual(['d :=', 'e :=', 'f :=', 'g2 :=', 't :=', 's :=', 'n :='].map((prefix) => shown(list, prefix)),
+    ['22 °C', '22 °C', '22 K', '22 K', '590.3 K', '22 Hz', '[1, 2] °C']);
+});

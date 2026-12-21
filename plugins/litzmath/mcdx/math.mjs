@@ -438,6 +438,8 @@ export class MathConverter {
       return { t: 'vecqty', vec: value, factors: combine([], scaled, 1) };
     }
     if (value.t === 'vecqty') return { t: 'vecqty', vec: value.vec, factors: combine(value.factors, scaled, 1) };
+    // °C·°F는 배율 단위가 아니라 식 * 1 °C로 옮기면 뜻이 바뀐다. 명시적인 곱에서 원본 뜻을 정할 수 없으니 남긴다(scale은 위에서 온도로 옮긴다).
+    if (factors.some((factor) => engineScale(factor.symbol))) return this.issue('숫자가 아닌 식에 곱한 온도 단위(°C·°F)');
     return { t: 'bin', op: sign > 0 ? '*' : '/', a: value, b: { t: 'qty', num: { t: 'num', text: '1' }, factors: combine([], factors, 1) } };
   }
 
