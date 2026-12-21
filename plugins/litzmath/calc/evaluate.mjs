@@ -737,7 +737,8 @@ function evaluateCell(text, unit, columnName, scope, warnings, isVariable) {
     if (isVec(value)) throw new CalcError('칸에는 값 하나를 씁니다. 원소는 t[2]처럼 꺼냅니다.');
     if (isBool(value) || isStr(value)) {
       if (unit) throw new CalcError(`단위가 있는 열에 ${kindName(value)}를 쓸 수 없습니다.`);
-      return { value, kind: 'text' };
+      // 식 칸(= if(…))이 낸 글자도 식 칸이다. 고르지 않았을 때는 계산한 글자를 보인다.
+      return { value, kind: 'text', formula: true };
     }
     return { value: checkColumnUnit(value, unit, columnName), kind: 'number', formula: true };
   } catch (error) {

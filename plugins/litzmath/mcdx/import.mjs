@@ -16,7 +16,7 @@ import { lookupUnit } from '../calc/units.mjs';
 import { tableFromCode, tableItem } from '../draft.mjs';
 import { bmpToPng, isBmp } from './bitmap.mjs';
 import { readFlow, locate, insertMentions } from './flow.mjs';
-import { MathConverter, NameMap, displayName, emit, engineUnit, hasBad, isPlaceholder, sourceName, unitText } from './math.mjs';
+import { MathConverter, NameMap, displayName, emit, emitFactor, engineUnit, hasBad, isPlaceholder, sourceName, temperatureOf, unitText } from './math.mjs';
 import { compareValues, computedValue, linkParents, readResults } from './results.mjs';
 import { attr, child, descendants, elements, parseXml, textContent } from './xml.mjs';
 import { isZip, readZip } from './zip.mjs';
@@ -234,6 +234,7 @@ class Importer {
     this.counts = { regions: 0, sections: 0, math: 0, defines: 0, evals: 0, functions: 0, displayOnly: 0, texts: 0, figures: 0, tables: 0, judgmentTables: 0, excelInputs: 0, excelOutputs: 0, unsupported: 0 };
     this.excelCount = 0;
     this.areaCount = 0;
+    this.gravity = false; // 맨 앞에 Mathcad 중력 가속도 g를 정의했는가
   }
 
   event(kind, message, location = null) {
@@ -246,6 +247,7 @@ class Importer {
       origin: this.origin,
       isDefined: (source) => this.defined.has(source),
       isFunction: (source) => this.functions.has(source),
+      gravity: this.gravity,
     });
   }
 
@@ -297,9 +299,15 @@ class Importer {
       const lhs = mathChildren(define)[0];
       if (lhs?.local === 'id') defined.add(sourceName(lhs));
     }
-    const used = new Set(descendants(root, (item) => item.local === 'id' && !/UNIT/iu.test(attr(item, 'labels') ?? '')).map(sourceName));
+    const lhsNodes = new Set(descendants(root, (item) => item.local === 'define' || item.local === 'localDefine').map((define) => mathChildren(define)[0]));
+    const ids = descendants(root, (item) => item.local === 'id');
+    // Mathcad의 단위 g는 중력 가속도다(그램은 gm). 라벨 없이 쓴 g도 정의가 없으면 같은 상수다.
+    const used = new Set(ids.filter((item) => !/UNIT/iu.test(attr(item, 'labels') ?? '') || sourceName(item) === 'g').map(sourceName));
     const constants = [['g', 'g := 9.80665 m/s^2', '표준 중력 가속도 g'], ['e', 'e := 2.718281828459045', '자연로그의 밑 e']];
     const lines = constants.filter(([name]) => used.has(name) && !defined.has(name));
+    // 식에서 ORIGIN을 쓰면 처음 배열 설정을 맨 앞에 둔다(작업지의 ORIGIN 정의는 문서 차례대로 그 뒤에 적용된다).
+    if (ids.some((item) => !lhsNodes.has(item) && sourceName(item) === 'ORIGIN')) lines.push(['ORIGIN', `ORIGIN := ${this.origin}`, `배열 시작 번호 ORIGIN(처음 설정 ${this.origin})`]);
+    this.gravity = lines.some(([name]) => name === 'g');
     if (!lines.length) return;
     this.sheet.paragraph(`원본이 정의 없이 쓴 Mathcad 내장 상수: ${lines.map(([, , label]) => label).join(', ')}.`);
     for (const [name, line] of lines) {
@@ -374,9 +382,10 @@ class Importer {
     const resultRef = attr(node, 'resultRef') ?? attr(mathChildren(node)[0], 'resultRef') ?? null;
     let top = mathChildren(node)[0];
     if (!top) return null;
-    if (top.local === 'eval' && mathChildren(top)[0]?.local === 'define') top = mathChildren(top)[0];
+    let outer = null;
+    if (top.local === 'eval' && mathChildren(top)[0]?.local === 'define') [top, ...outer] = mathChildren(top);
     const converter = this.converter();
-    if (top.local === 'define') return this.define(top, converter, resultRef, inline);
+    if (top.local === 'define') return this.define(top, converter, resultRef, inline, outer);
     if (top.local === 'eval') {
       const [exprNode, ...rest] = mathChildren(top);
       const expr = converter.convert(exprNode);
@@ -416,15 +425,33 @@ class Importer {
     return { text: ` = ? ${symbolText}`, display: { f, d, scale, text: symbolText } };
   }
 
-  define(node, converter, resultRef, inline) {
-    const [lhs, rhs] = mathChildren(node);
-    if (!lhs || !rhs) {
-      const location = this.sheet.calc('⟪비어 있는 정의⟫');
-      this.unsupported('비어 있는 정의입니다.', location, { resultRef });
+  // 옮기지 못한 정의: 알아볼 수 있는 대상 이름은 그 자리에서 오류 정의로 막아, 아래 계산이 예전 값을 쓰지 않게 한다.
+  blockDefine(sources, label, resultRef) {
+    const named = sources.filter(Boolean);
+    if (!named.length) {
+      const location = this.sheet.calc(`⟪${label}⟫`);
+      this.unsupported(`${label}은(는) 옮기지 못했습니다.`, location, { resultRef, kind: 'define', text: `⟪${label}⟫` });
       return { kind: 'calc', location };
     }
+    let location = null;
+    for (const source of named) {
+      const entry = this.names.get(source);
+      const line = `${entry.name ?? `⟪${entry.reason}⟫`} := ⟪${label}⟫`;
+      location = this.sheet.calc(line);
+      this.defined.add(source);
+      this.singleRow.delete(source);
+      if (source === 'ORIGIN') this.origin = null;
+      this.unsupported(`${label}은(는) 옮기지 못했습니다.`, location, { resultRef, kind: 'define', text: line });
+    }
+    return { kind: 'calc', location };
+  }
+
+  // outer: <eval><define/>…</eval>의 바깥 표시 설정(unitOverride 등)
+  define(node, converter, resultRef, inline, outer = null) {
+    const [lhs, rhs] = mathChildren(node);
+    if (!lhs || !rhs) return this.blockDefine([lhs?.local === 'id' ? sourceName(lhs) : null], '비어 있는 정의', resultRef);
     let exprNode = rhs;
-    let show = null;
+    let show = outer ? this.show(outer, converter) : null;
     if (rhs.local === 'eval') {
       const [inner, ...rest] = mathChildren(rhs);
       exprNode = inner;
@@ -432,16 +459,18 @@ class Importer {
     }
     if (lhs.local === 'function') return this.functionDefine(lhs, exprNode, converter, resultRef);
     if (lhs.local !== 'id') {
-      // 원소 정의(v[2] := …)나 글자 좌변은 옮기지 않는다. 바꾸려던 이름은 오류로 둔다.
-      const base = lhs.local === 'indexer' ? mathChildren(lhs)[0] : null;
-      const source = base?.local === 'id' ? sourceName(base) : null;
-      const entry = source ? this.names.get(source) : null;
-      const label = lhs.local === 'indexer' ? `원소 정의 ${source ?? ''}`.trim() : `${lhs.local} 좌변의 정의`;
-      const line = entry?.name ? `${entry.name} := ⟪${label}⟫` : `⟪${label}⟫`;
-      const location = this.sheet.calc(line);
-      if (source) this.defined.add(source);
-      this.unsupported(`${label}은(는) 옮기지 못했습니다.`, location, { resultRef, kind: 'define', text: line });
-      return { kind: 'calc', location };
+      // 원소 정의(v[2] := …, <indexer> 또는 <apply><indexer/>…), 여러 이름에 한꺼번에 대입(<matrix> 좌변), 글자 좌변은 옮기지 않는다.
+      const parts = mathChildren(lhs);
+      const element = lhs.local === 'indexer' ? parts[0] : lhs.local === 'apply' && parts[0]?.local === 'indexer' ? parts[1] : null;
+      if (element !== null) {
+        const source = element?.local === 'id' ? sourceName(element) : null;
+        return this.blockDefine([source], `원소 정의 ${source ? displayName(source) : ''}`.trim(), resultRef);
+      }
+      if (lhs.local === 'matrix') {
+        const sources = descendants(lhs, (item) => item.local === 'id').map(sourceName);
+        return this.blockDefine(sources, '여러 이름에 한꺼번에 대입하는 정의', resultRef);
+      }
+      return this.blockDefine([], `${lhs.local} 좌변의 정의`, resultRef);
     }
     const source = sourceName(lhs);
     const entry = this.names.get(source);
@@ -467,10 +496,16 @@ class Importer {
     this.defined.add(source);
     // ORIGIN을 정수로 다시 정하면 그 아래의 원소 번호에 쓴다.
     if (source === 'ORIGIN') {
-      const value = expr.t === 'num' ? Number(expr.text) : expr.t === 'neg' && expr.x.t === 'num' ? -Number(expr.x.text) : null;
+      let plain = expr;
+      while (plain.t === 'paren') plain = plain.x;
+      const value = plain.t === 'num' ? Number(plain.text) : plain.t === 'neg' && plain.x.t === 'num' ? -Number(plain.x.text) : null;
       if (Number.isInteger(value)) {
         this.origin = value;
         this.event('note', `ORIGIN을 ${value}로 정해 그 아래의 원소 번호를 1부터 세는 번호로 바꿨습니다.`, location);
+      } else {
+        // 정수 하나가 아니면 가져올 때 정하지 않고, 그 아래의 원소 번호는 계산서의 ORIGIN을 써서 바꾼다(원래 번호 - ORIGIN + 1).
+        this.origin = null;
+        this.event('note', 'ORIGIN을 식으로 정해 그 아래의 원소 번호는 계산서의 ORIGIN으로 바꿔 쓰도록 옮겼습니다.', location);
       }
     }
     if (show?.note) this.event('note', show.note, location);
@@ -515,18 +550,17 @@ class Importer {
   flowRoot(node) {
     const ref = attr(node, 'item-idref');
     if (ref) {
+      // 비어 있는 글과 달리, 가리키는 곳을 읽을 수 없는 글은 사유와 함께 검토 안내를 남긴다(외부 링크는 따라가지 않는다).
       const rel = this.rels.get(ref);
-      if (rel?.external) {
-        this.event('note', '글 영역이 가리키는 외부 링크는 따라가지 않았습니다.');
-        return null;
-      }
-      if (!rel?.target) return null;
+      if (rel?.external) throw new Error('외부 링크를 가리켜 따라가지 않음');
+      if (!rel?.target) throw new Error(`관계 ${ref.slice(0, 40)}가 없음`);
       const bytes = this.pkg.bytes(rel.target);
-      if (!bytes) return null;
+      if (!bytes) throw new Error('가리키는 글 파일이 패키지에 없음');
       if (isZip(bytes)) {
         const inner = readZip(bytes, NESTED_LIMITS);
         const name = inner.names.find((item) => /(^|\/)document\.xaml$/iu.test(item)) ?? inner.names.find((item) => /\.xaml$/iu.test(item));
-        return name ? parseXml(inner.read(name)) : null;
+        if (!name) throw new Error('글 묶음에 XAML이 없음');
+        return parseXml(inner.read(name));
       }
       return parseXml(bytes);
     }
@@ -538,9 +572,12 @@ class Importer {
     let root = null;
     try {
       root = this.flowRoot(node);
-    } catch {
-      this.sheet.paragraph('검토 필요: 글 영역 하나를 읽지 못했습니다. 원본에서 확인하세요.');
-      this.unsupported('글 영역을 읽지 못했습니다.', { block: this.sheet.blocks.length - 1 });
+    } catch (error) {
+      const why = String(error?.message ?? '').slice(0, 80);
+      this.sheet.paragraph(`검토 필요: 글 영역 하나를 읽지 못했습니다${why ? `(${why})` : ''}. 원본에서 확인하세요.`);
+      const location = { block: this.sheet.blocks.length - 1 };
+      this.unsupported(`글 영역을 읽지 못했습니다${why ? `(${why})` : ''}.`, location);
+      this.event('unsupported', `읽을 수 없는 글 영역에 검토 안내를 남겼습니다${why ? `(${why})` : ''}.`, location);
       return;
     }
     const flow = root ? readFlow(root) : { paragraphs: [], objects: [] };
@@ -691,22 +728,36 @@ class Importer {
   tableColumn(math) {
     const define = mathChildren(math).find((item) => item.local === 'define');
     const [lhs, rhs] = define ? mathChildren(define) : [];
-    if (lhs?.local !== 'id' || !rhs) return null;
+    if (lhs?.local !== 'id') return null;
     const source = sourceName(lhs);
     const entry = this.names.get(source);
+    if (!rhs) {
+      // 우변 없는 열도 빼지 않고 오류 열로 둬, 위에서 정의한 같은 이름의 예전 값을 쓰지 않게 한다.
+      this.defined.add(source);
+      return { source, name: entry.name ?? `⟪${source}⟫`, unit: '', cells: ['= ⟪비어 있는 열 정의⟫'], resultRef: attr(math, 'resultRef') ?? null, issues: ['비어 있는 열 정의'] };
+    }
     const converter = this.converter();
     const issues = [];
     if (!entry.name) issues.push(entry.reason);
     let valueNode = rhs;
     let unit = '';
     let unitCell = null;
+    let temperatureUnit = false;
     if (rhs.local === 'apply' && mathChildren(rhs)[0]?.local === 'scale') {
       const [, valuePart, unitPart] = mathChildren(rhs);
       valueNode = valuePart;
       if (!isPlaceholder(unitPart)) {
         const unitExpr = converter.convert(unitPart);
-        if (unitExpr.t === 'unit') unit = unitText(unitExpr.factors);
-        else if (unitExpr.t === 'name' && unitExpr.userUnit) unitCell = (raw) => `= ${raw} * ${unitExpr.name}`;
+        const scaled = unitExpr.t === 'unit' ? unitExpr.factors.filter((factor) => lookupUnit(factor.symbol)?.scale) : [];
+        if (unitExpr.t === 'unit' && scaled.length && (unitExpr.factors.length !== 1 || scaled[0].exp !== 1)) {
+          // °C·°F가 든 복합 단위는 배율이 아니라 옮기지 않는다.
+          const label = textContent(unitPart).trim();
+          unitCell = (raw) => `= ${raw} ⟪단위 ${label}⟫`;
+          issues.push(`단위 ${label}`);
+        } else if (unitExpr.t === 'unit') {
+          unit = unitText(unitExpr.factors);
+          temperatureUnit = scaled.length === 1;
+        } else if (unitExpr.t === 'name' && unitExpr.userUnit) unitCell = (raw) => `= ${raw} * ${unitExpr.name}`;
         else {
           const label = textContent(unitPart).trim();
           unitCell = (raw) => `= ${raw} ⟪단위 ${label}⟫`;
@@ -729,6 +780,10 @@ class Importer {
       const literal = expr.t === 'num' ? expr.text : expr.t === 'neg' && expr.x.t === 'num' ? `-${expr.x.text}` : null;
       if (literal !== null) return unitCell ? unitCell(literal) : literal;
       if (expr.t === 'qty' && !unitCell) return emit(expr);
+      // 식 칸은 열의 단위를 식과 함께 묶어 옮긴다(단위 칸의 단위는 숫자 칸에만 붙는다).
+      if (unitCell) return unitCell(emitFactor(expr));
+      if (unit && temperatureUnit) return `= ${emit(temperatureOf(expr, unit))}`;
+      if (unit) return `= ${emitFactor(expr)} * 1 ${unit}`;
       return `= ${emit(expr)}`;
     });
     issues.push(...converter.issues);

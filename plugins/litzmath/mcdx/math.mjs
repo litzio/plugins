@@ -14,6 +14,8 @@ const UNIT_ALIASES = new Map([
   ['degC', '°C'], ['degF', '°F'], ['℃', '°C'], ['℉', '°F'], ['ΔdegC', 'Δ°C'], ['ΔdegF', 'Δ°F'],
   ['hr', 'h'], ['day', 'd'], ['tonne', 't'], ['liter', 'L'], ['litre', 'L'], ['l', 'L'], ['ohm', 'Ω'], ['deg', '°'],
   ['sec', 's'],
+  // Mathcad의 gm은 그램이다(Mathcad의 g는 중력 가속도라 아래 MathConverter.id에서 따로 본다).
+  ['gm', 'g'],
 ]);
 
 // 단위 이름을 리츠매스가 아는 단위로. 모르면 null
@@ -149,6 +151,18 @@ function mathElements(node) {
   return elements(node).filter((item) => !DISPLAY.has(item.local));
 }
 
+// 온도 단위(°C·°F)면 엔진의 눈금 정보, 아니면 null
+const engineScale = (symbol) => lookupUnit(symbol)?.scale ?? null;
+
+// 단위 없는 식 x를 온도로: 0 °C + x * 1 Δ°C(괄호는 emit이 필요할 때만 넣는다)
+export function temperatureOf(value, symbol) {
+  return {
+    t: 'bin', op: '+',
+    a: { t: 'qty', num: { t: 'num', text: '0' }, factors: [{ symbol, exp: 1 }] },
+    b: { t: 'bin', op: '*', a: value, b: { t: 'qty', num: { t: 'num', text: '1' }, factors: [{ symbol: `Δ${symbol}`, exp: 1 }] } },
+  };
+}
+
 // 순수 단위 식(단위 이름의 곱·나눗셈·정수 거듭제곱)이면 인수 목록을 돌려준다.
 function unitFactors(expr) {
   if (expr.t === 'unit') return expr.factors;
@@ -173,9 +187,12 @@ function literalNumber(expr) {
 
 // 수식 문맥: names(NameMap), isUserUnit(이름 → 앞서 정의한 값인지), isDefined(원래 이름이 정의되었는지), origin(배열 시작 위치)
 export class MathConverter {
-  constructor({ names, origin = 0, isDefined = () => false, isFunction = () => false }) {
+  // origin이 null이면 가져올 때 시작 번호를 정할 수 없어 계산서의 ORIGIN으로 원소 번호를 바꾼다.
+  // gravity: 작업지가 정의하지 않은 Mathcad 단위 g(중력 가속도)를 맨 앞의 g 정의로 쓸 수 있는가
+  constructor({ names, origin = 0, isDefined = () => false, isFunction = () => false, gravity = false }) {
     this.names = names;
     this.origin = origin;
+    this.gravity = gravity;
     this.isDefined = isDefined;
     this.isFunction = isFunction;
     this.issues = [];
@@ -228,6 +245,8 @@ export class MathConverter {
     const shown = displayName(source);
     const labels = String(attr(node, 'labels') ?? '').toUpperCase();
     const asUnit = () => {
+      // Mathcad의 단위 g는 중력 가속도다(그램은 gm). 작업지가 g를 따로 정의했으면 어느 뜻인지 단정하지 않는다.
+      if (source === 'g') return this.gravity ? this.nameOf('g') : this.issue('단위 g(Mathcad의 중력 가속도)와 작업지에서 정의한 g가 겹침');
       const unit = engineUnit(source);
       if (unit) return { t: 'unit', factors: [{ symbol: unit.symbol, exp: 1 }] };
       // 앞서 값으로 정의한 사용자 단위는 그 값을 곱한다.
@@ -312,6 +331,12 @@ export class MathConverter {
     if (indexParts.length !== 1) return this.issue('행렬 원소(행·열 번호)');
     const index = this.convert(indexParts[0]);
     const literal = literalNumber(index);
+    if (this.origin === null) {
+      // 원래 번호 - ORIGIN + 1. ORIGIN을 계산할 수 없으면 이 원소 번호가 오류가 된다(이전 번호를 쓰지 않는다).
+      const origin = this.nameOf('ORIGIN');
+      if (origin.t === 'bad') return origin;
+      return { t: 'index', x: base, i: { t: 'bin', op: '+', a: { t: 'bin', op: '-', a: index, b: origin }, b: { t: 'num', text: '1' } } };
+    }
     const shift = 1 - this.origin;
     let position;
     if (literal !== null && Number.isInteger(literal)) position = { t: 'num', text: String(literal + shift) };
@@ -424,7 +449,18 @@ export class MathConverter {
     if (isPlaceholder(rest[1])) return value;
     const unit = this.convert(rest[1]);
     const factors = unitFactors(unit);
-    if (factors) return this.withUnit(value, factors, 1);
+    if (factors) {
+      // °C·°F는 배율이 아니다. 단위 없는 식에 붙이면 0 °C + 식 * 1 Δ°C로 옮긴다(숫자 하나는 그대로 7 °C).
+      const temperature = factors.find((factor) => engineScale(factor.symbol));
+      if (temperature) {
+        const literal = value.t === 'num' || (value.t === 'neg' && value.x.t === 'num')
+          || (value.t === 'vec' && value.items.every((item) => item.t === 'num' || (item.t === 'neg' && item.x.t === 'num')));
+        if (literal && factors.length === 1 && temperature.exp === 1) return this.withUnit(value, factors, 1);
+        if (factors.length !== 1 || temperature.exp !== 1 || value.t === 'qty' || value.t === 'vecqty') return this.issue(`온도 단위(${temperature.symbol})를 붙인 식`);
+        return temperatureOf(value, temperature.symbol);
+      }
+      return this.withUnit(value, factors, 1);
+    }
     if (unit.t === 'bad') return unit;
     return { t: 'bin', op: '*', a: value, b: unit };
   }
@@ -614,6 +650,9 @@ function precedence(expr) {
 }
 
 const sanitizeMarker = (text) => String(text).replace(/[⟪⟫"“”\r\n]/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 80);
+
+// 곱셈의 왼쪽에 둘 식(필요할 때만 괄호)
+export const emitFactor = (expr) => emit(expr, PREC.mul);
 
 export function emit(expr, min = 0) {
   const text = emitBare(expr);

@@ -374,8 +374,10 @@ export default function Screen(props) {
     setBusy('opening');
     try {
       const opened = await invoke('open', { path });
-      if (auto && draftRef.current !== before && dirtyRef.current) {
-        setExternal('changed');
+      if (draftRef.current !== before) {
+        // 읽는 사이 고친 초안은 늦게 온 내용으로 덮지 않는다.
+        if (auto) setExternal('changed');
+        else notify('open', '여는 사이 계산서를 고쳐서 열지 않았습니다. 고친 내용은 그대로입니다. 다시 열면 지금 변경을 버릴지 묻습니다.');
         return;
       }
       adoptOpened(opened);
@@ -414,9 +416,14 @@ export default function Screen(props) {
 
   // MCDX 가져오기: 고른 파일을 새 계산서(아직 저장 안 함)로 연다. 열린 계산서·파일과 섞지 않고 원본 파일은 건드리지 않는다.
   const importPath = useCallback(async (path) => {
+    const before = draftRef.current;
     setBusy('importing');
     try {
       const result = await invoke('import', { path });
+      if (draftRef.current !== before) {
+        notify('open', 'MCDX를 읽는 사이 계산서를 고쳐서 가져온 내용으로 바꾸지 않았습니다. 고친 내용은 그대로입니다.');
+        return;
+      }
       const next = createDraft({ title: result.title, blocks: result.blocks });
       const keys = new Map();
       const keyOf = (location) => {
@@ -1369,7 +1376,8 @@ export default function Screen(props) {
                         );
                       }
                       const raw = String(item.cells[column.id] ?? '');
-                      const computed = cell?.status === 'ok' && cell.formula && !chosen;
+                      // 고른 칸이라도 본문의 다른 줄로 초점이 옮겨 갔으면(active가 이 표가 아니면) 계산한 값을 보인다.
+                      const computed = cell?.status === 'ok' && cell.formula && !(chosen && active === row.key);
                       const apply = (current, text) => setCell(current, block.id, item.id, column.id, text);
                       return (
                         <td key={column.id} className="lm-grid-cell" data-kind={raw.trim().startsWith('=') ? 'expr' : undefined} data-selected={chosen ? 'true' : undefined}>

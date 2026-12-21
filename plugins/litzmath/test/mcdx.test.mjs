@@ -460,3 +460,141 @@ test('MCDX: 인라인 XAML(FlowDocument) 글도 문단으로 옮긴다', () => {
   const { blocks } = load([region(`<text><FlowDocument xmlns="${XAML}"><Paragraph><Run>측정은 하루 두 번 한다.</Run><LineBreak/><Run>둘째 줄</Run></Paragraph></FlowDocument></text>`, { top: 0 })]);
   assert.ok(blocks.some((block) => block.kind === 'paragraph' && block.text === '측정은 하루 두 번 한다.\n둘째 줄'));
 });
+
+// ── 첫 검토 반영: 입력 오류·미지원에서 예전 정상값을 흘리지 않는다
+
+const at = (list) => list.map((inner, index) => region(inner, { top: index * 10 }));
+
+test('MCDX 검토: scale로 단위 없는 식에 °C·°F를 붙이면 온도로 옮기고(배율이 아님), 숫자 하나·온도차·복합 단위를 가른다', () => {
+  const U = ml.unit;
+  const { blocks } = load(at([
+    math(ml.define(ml.id('a'), ml.scale(ml.op('plus', ml.real(7), ml.real(15)), U('°C')))),
+    math(ml.define(ml.id('b'), ml.eval(ml.scale(ml.parens(ml.real(27)), U('°C')), U('°C')))),
+    math(ml.define(ml.id('z'), ml.real(32))),
+    math(ml.define(ml.id('c'), ml.eval(ml.scale(ml.id('z'), U('°F')), U('°C')))),
+    math(ml.define(ml.id('n'), ml.eval(ml.scale(ml.op('neg', ml.id('z')), U('°F')), U('°C')))),
+    math(ml.define(ml.id('v'), ml.matrix([ml.real(1), ml.real(2)]))),
+    math(ml.define(ml.id('w'), ml.eval(ml.scale(ml.op('mult', ml.id('v'), ml.real(10)), U('°C')), U('°C')))),
+    math(ml.define(ml.id('k'), ml.eval(ml.scale(ml.real(7), U('°C')), U('K')))),
+    math(ml.define(ml.id('d'), ml.eval(ml.scale(ml.id('z'), U('Δ°C')), U('K')))),
+    math(ml.define(ml.id('r'), ml.scale(ml.id('z'), ml.op('div', U('°C'), U('s'))))),
+  ]));
+  const list = compute(blocks);
+  assert.equal(calcLines(blocks)[0], 'a := 0 °C + (7 + 15) * 1 Δ°C');
+  assert.equal(shown(list, 'b :='), '27 °C');
+  assert.equal(shown(list, 'c :='), '0 °C');
+  assert.equal(shown(list, 'n :='), '−35.556 °C');
+  assert.equal(shown(list, 'w :='), '[10, 20] °C');
+  assert.equal(shown(list, 'k :='), '280.15 K');
+  assert.equal(shown(list, 'd :='), '32 K');
+  assert.match(shown(list, 'r :='), /^오류: 가져오지 못한 부분/u, '°C가 든 복합 단위는 숫자를 만들지 않는다');
+});
+
+test('MCDX 검토: ORIGIN을 식으로 다시 정하거나 식에서 ORIGIN을 쓰면 계산서의 ORIGIN으로 원소 번호를 바꾸고, 계산할 수 없으면 그 원소 번호가 오류다', () => {
+  const { blocks } = load(at([
+    math(ml.define(ml.id('p'), ml.matrix([ml.real(8), ml.real(12)]))),
+    math(ml.define(ml.id('첫'), ml.eval(ml.index(ml.id('p'), ml.id('ORIGIN'))))),
+    math(ml.define(ml.id('ORIGIN'), ml.parens(ml.real(1)))),
+    math(ml.define(ml.id('둘'), ml.eval(ml.index(ml.id('p'), ml.real(1))))),
+    math(ml.define(ml.id('ORIGIN'), ml.op('plus', ml.real(0), ml.real(1)))),
+    math(ml.define(ml.id('셋'), ml.eval(ml.index(ml.id('p'), ml.real(1))))),
+    math(ml.define(ml.id('start'), ml.real(1))),
+    math(ml.define(ml.id('ORIGIN'), ml.id('start'))),
+    math(ml.define(ml.id('넷'), ml.eval(ml.index(ml.id('p'), ml.real(2))))),
+    math(ml.define(ml.id('ORIGIN'), ml.id('없는값'))),
+    math(ml.define(ml.id('다섯'), ml.eval(ml.index(ml.id('p'), ml.real(1))))),
+  ]), { origin: 0 });
+  const list = compute(blocks);
+  assert.equal(calcLines(blocks)[0], 'ORIGIN := 0', '식에서 쓴 ORIGIN은 처음 설정을 맨 앞에 둔다');
+  assert.deepEqual(['첫 :=', '둘 :=', '셋 :=', '넷 :='].map((prefix) => shown(list, prefix)), ['8', '8', '8', '12']);
+  assert.ok(calcLines(blocks).includes('넷 := p[2 - ORIGIN + 1] = ?'));
+  assert.match(shown(list, '다섯 :='), /^오류: .*ORIGIN/u, '이전 번호를 쓰지 않는다');
+});
+
+test('MCDX 검토: 원소 대입(<apply><indexer/>)·우변 없는 정의·여러 이름 좌변은 알아볼 수 있는 이름을 막아 아래 판정이 예전 값으로 통과하지 않는다', () => {
+  const { blocks, report } = load(at([
+    math(ml.define(ml.id('p'), ml.matrix([ml.real(8), ml.real(12)]))),
+    math(`<ml:define><ml:apply><ml:indexer/>${ml.id('p')}${ml.real(0)}</ml:apply>${ml.real(5)}</ml:define>`),
+    math(ml.eval(ml.index(ml.id('p'), ml.real(0)))),
+    math(ml.define(ml.id('q'), ml.real(9))),
+    math(`<ml:define>${ml.id('q')}</ml:define>`),
+    math(ml.eval(ml.id('q'))),
+    math(ml.define(ml.id('a'), ml.real(1))),
+    math(`<ml:define><ml:matrix rows="2" cols="1">${ml.id('a')}${ml.id('b')}</ml:matrix>${ml.matrix([ml.real(3), ml.real(4)])}</ml:define>`),
+    math(ml.eval(ml.callVar('if', ml.op('lessThan', ml.id('a'), ml.real(2)), ml.str('작음'), ml.str('큼')))),
+  ]));
+  const list = compute(blocks);
+  assert.match(shown(list, 'p[1]'), /^오류: 위의 ‘p’ 정의에 오류/u);
+  assert.match(shown(list, 'q = ?'), /^오류: 위의 ‘q’ 정의에 오류/u);
+  assert.match(shown(list, 'if(a < 2'), /^오류: 위의 ‘a’ 정의에 오류/u);
+  assert.ok(calcLines(blocks).includes('b := ⟪여러 이름에 한꺼번에 대입하는 정의⟫'));
+  assert.equal(report.checks.filter((check) => check.status === 'unsupported').length, 4);
+});
+
+test('MCDX 검토: 가리키는 곳을 읽을 수 없는 글은 사유와 함께 검토 안내를 남기고, 비어 있는 글은 조용히 넘어간다', () => {
+  const { blocks, report } = load(at(['<text item-idref="lost"/>', '<text item-idref="X2"/>', '<text item-idref="X3"/>', '<text/>']), {
+    rels: [['X2', 'xaml/없음.XamlPackage'], ['X3', 'https://example.invalid/a.xaml', undefined, 'External']],
+  });
+  const notes = blocks.filter((block) => block.kind === 'paragraph').map((block) => block.text);
+  assert.deepEqual(notes, [
+    '검토 필요: 글 영역 하나를 읽지 못했습니다(관계 lost가 없음). 원본에서 확인하세요.',
+    '검토 필요: 글 영역 하나를 읽지 못했습니다(가리키는 글 파일이 패키지에 없음). 원본에서 확인하세요.',
+    '검토 필요: 글 영역 하나를 읽지 못했습니다(외부 링크를 가리켜 따라가지 않음). 원본에서 확인하세요.',
+  ]);
+  assert.equal(report.summary.unsupported, 3);
+});
+
+test('MCDX 검토: 입력 표의 식 칸은 열 단위(%, s, °C, 사용자 단위, 모르는 단위)와 함께 옮기고, 우변 없는 열은 그 이름을 막는다', () => {
+  const U = ml.unit;
+  const plus = (a, b) => ml.op('plus', ml.real(a), ml.real(b));
+  const { blocks, report } = load(at([
+    math(ml.define(ml.id('step'), ml.q(3, U('m')))),
+    math(ml.define(ml.id('old'), ml.matrix([ml.real(11), ml.real(13)]))),
+    `<spec-table><math>${ml.define(ml.id('p'), ml.scale(ml.matrix([ml.real(15), ml.parens(plus(9, 11))]), U('%')))}</math>`
+      + `<math>${ml.define(ml.id('t'), ml.scale(ml.matrix([ml.real(15), plus(9, 11)]), U('s')))}</math>`
+      + `<math>${ml.define(ml.id('T'), ml.scale(ml.matrix([ml.real(15), plus(9, 11)]), U('°C')))}</math>`
+      + `<math>${ml.define(ml.id('L'), ml.scale(ml.matrix([plus(9, 11), plus(4, 6)]), ml.id('step', 'UNIT')))}</math>`
+      + `<math>${ml.define(ml.id('X'), ml.scale(ml.matrix([ml.real(1), plus(1, 1)]), U('furlong')))}</math>`
+      + `<math><ml:define>${ml.id('old')}</ml:define></math></spec-table>`,
+    math(ml.define(ml.id('o'), ml.eval(ml.index(ml.id('old'), ml.real(1))))),
+  ]));
+  const list = compute(blocks);
+  const table = blocks.find((block) => block.kind === 'table');
+  assert.deepEqual(shown(list, table.code.split('\n')[0]), { p: '[15, 20] %', t: '[15, 20] s', T: '[15, 20] °C', L: '[60, 30] m', X: 'error' });
+  assert.match(table.code, /\| = \(9 \+ 11\) \* 1 % \|/u);
+  assert.match(shown(list, 'o :='), /^오류: 위의 ‘old’ 정의에 오류/u, '우변 없는 열이 예전 13을 흘리지 않는다');
+  assert.ok(report.checks.some((check) => check.status === 'unsupported' && /비어 있는 열 정의/u.test(check.message)));
+  assert.ok(report.checks.some((check) => check.status === 'unsupported' && /furlong/u.test(check.message)));
+});
+
+test('MCDX 검토: <eval><define/>…</eval>의 바깥 표시 단위로 값을 보인다', () => {
+  const { blocks, report } = load(at([`<math resultRef="w1"><ml:eval><ml:define>${ml.id('w')}${ml.q(2, ml.unit('m'))}</ml:define><ml:unitOverride>${ml.unit('cm')}</ml:unitOverride></ml:eval></math>`]),
+    { results: results([rs.data('w1', rs.real(200))]) });
+  assert.equal(calcLines(blocks)[0], 'w := 2 m = ? cm');
+  assert.equal(shown(compute(blocks), 'w :='), '200 cm');
+  assert.equal(checkOf(report, 'w1').status, 'match');
+});
+
+test('MCDX 검토: Mathcad의 단위 g는 중력 가속도, gm은 그램으로 옮기고, 작업지가 g를 정의했으면 단위 g를 단정하지 않는다', () => {
+  const U = ml.unit;
+  const { blocks } = load(at([
+    math(ml.define(ml.id('W'), ml.eval(ml.op('mult', ml.scale(ml.real(80), U('kg')), U('g')), U('N')))),
+    math(ml.define(ml.id('m'), ml.eval(ml.scale(ml.real(500), U('gm')), U('kg')))),
+    math(ml.define(ml.id('s'), ml.eval(ml.scale(ml.real(500), U('mg')), U('g')))),
+  ]));
+  const list = compute(blocks);
+  assert.equal(shown(list, 'W :='), '784.53 N');
+  assert.equal(shown(list, 'm :='), '0.5 kg');
+  assert.ok(calcLines(blocks).includes('g := 9.80665 m/s^2'));
+  const own = load(at([
+    math(ml.define(ml.id('g'), ml.real(3))),
+    math(ml.define(ml.id('W'), ml.op('mult', ml.scale(ml.real(80), U('kg')), U('g')))),
+    math(ml.eval(ml.op('mult', ml.id('g'), ml.real(2)))),
+  ]));
+  const ownList = compute(own.blocks);
+  assert.match(shown(ownList, 'W :='), /^오류: 가져오지 못한 부분.*중력 가속도/u);
+  assert.equal(shown(ownList, 'g * 2'), '6');
+  // 저장 기록의 gram·kilogram은 질량이다.
+  assert.equal(compareValues(resultOf(rs.data('a', rs.united(rs.real(0.5), [['kilogram', 1]]))), { kind: 'number', values: [0.5], d: [1, 0, 0, 0, 0, 0, 0], shape: [] }).status, 'match');
+  assert.equal(compareValues(resultOf(rs.data('a', rs.united(rs.real(500), [['gram', 1]]))), { kind: 'number', values: [0.5], d: [1, 0, 0, 0, 0, 0, 0], shape: [] }).status, 'match');
+});
