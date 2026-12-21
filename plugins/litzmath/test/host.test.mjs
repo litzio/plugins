@@ -316,3 +316,27 @@ test('SDK: 계산 표의 칸을 고치면 그 표만 바뀌고, 처음부터 빈
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test('SDK: MCDX 가져오기는 원본을 읽기만 하고, 그림이 든 새 계산서의 작성 요청은 공개 SDK의 요청 형식을 통과한다', { skip }, async () => {
+  const { greenhouse } = await import('./mcdx-synth.mjs');
+  const { authoringImages } = await import('../document-model.mjs');
+  const folder = await mkdtemp(join(tmpdir(), 'litzmath-host-'));
+  try {
+    const path = join(folder, '환기 팬.mcdx');
+    const bytes = greenhouse();
+    await writeFile(path, bytes);
+    const result = host.importWorksheet({ path });
+    assert.equal(result.name, '환기 팬.mcdx');
+    assert.deepEqual(new Uint8Array(await readFile(path)), bytes, '원본은 그대로');
+    const blocks = saveBlocks(createDraft({ title: result.title, blocks: result.blocks }));
+    const request = { authoring: authoringFor({ title: result.title, blocks }), images: authoringImages(blocks) };
+    const parsed = sdk.core.authoredDocumentRequestSchema.safeParse(request);
+    assert.ok(parsed.success, JSON.stringify(parsed.error?.issues));
+    assert.throws(() => host.importWorksheet({ path: join(folder, '없음.md') }), refusal('invalid_path'));
+    assert.throws(() => host.importWorksheet({ path: '환기 팬.mcdx' }), refusal('invalid_path'));
+    await writeFile(join(folder, '깨짐.mcdx'), 'zip이 아님');
+    assert.throws(() => host.importWorksheet({ path: join(folder, '깨짐.mcdx') }), refusal('not_mcdx'));
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});

@@ -209,6 +209,7 @@ export function saveBlocks(draft) {
       return { origin: block.origin, kind: 'calc', code: block.lines.map((line) => line.text).join('\n') + block.tail, ...(block.meta ? { meta: block.meta } : {}) };
     }
     if (block.kind === 'fixed') return { origin: block.origin, kind: 'fixed' };
+    if (block.kind === 'figure') return { origin: null, kind: 'figure', image: block.image, alt: block.alt ?? '' };
     if (block.kind === 'table') return { origin: block.origin, kind: 'table', code: tableCode(block), ...(block.meta ? { meta: block.meta } : {}) };
     if (block.kind === 'heading') return { origin: block.origin, kind: 'heading', level: block.level, text: block.text };
     return { origin: block.origin, kind: 'paragraph', text: block.text };

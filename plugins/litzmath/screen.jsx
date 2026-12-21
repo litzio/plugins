@@ -2,10 +2,10 @@ import styleText from './screen-style.mjs';
 import { evaluateSheet, resultText } from './calc/evaluate.mjs';
 import { expressionTree, lineTree, nameTree, valueTree, vectorTree } from './calc/mathml.mjs';
 import { parseExpression } from './calc/parse.mjs';
-import { authoringFor, keptOnSave, savedContent } from './document-model.mjs';
+import { authoringFor, authoringImages, keptOnSave, savedContent } from './document-model.mjs';
 import {
   canonicalOf, createDraft, filledCells, findTable, insertAfter, insertTableColumn, insertTableRow, move, moveTableColumn, remove, removeTableColumn,
-  removeTableRow, rows, saveBlocks, setCell, setColumn, setColumnFormula, setText, setTitle, sheetItems, tableItem, tableProblems,
+  removeTableRow, rows, saveBlocks, setCell, setColumn, setColumnFormula, setText, setTitle, sheetItems, tableCode, tableItem, tableProblems,
 } from './draft.mjs';
 import { BLANK, EXAMPLE } from './example.mjs';
 
@@ -70,6 +70,17 @@ const isAbort = (error) => error?.name === 'AbortError';
 const isHeadingRow = (row) => row.kind === 'heading' || (row.kind === 'fixed' && row.block.type === 'heading');
 const cellKey = (blockId, rowId, columnId) => `${blockId}|${rowId}|${columnId}`;
 const headKey = (blockId, columnId, field) => `${blockId}|h|${columnId}|${field}`;
+const isMcdx = (path) => /\.mcdx$/iu.test(String(path ?? ''));
+
+// 계산에 쓰는 내용(계산식 줄과 계산 표). 가져온 뒤 이것이 그대로일 때만 원본 대조를 지금 값의 표시로 붙인다.
+const calcSignature = (list) => JSON.stringify(list.map((item) => (item.kind === 'calc' ? item.text : tableCode(item.block))));
+
+const CHECK_LABEL = { match: '원본과 일치', mismatch: '원본과 다름', unsupported: '옮기지 못함', incomparable: '대조 못 함' };
+const CHECK_TONE = { match: 'ok', mismatch: 'error', unsupported: 'warning', incomparable: 'neutral' };
+// 확인이 필요한 차례: 다름 → 옮기지 못함 → 그 밖의 대조 못 함(원본 오류·오래된 값·모양이 다른 기록 등).
+// 저장된 결과가 없을 뿐인 정의(no-stored)는 따로 접어 둔다.
+const CHECK_ORDER = { mismatch: 0, unsupported: 1, incomparable: 2 };
+const isQuiet = (check) => check.status === 'incomparable' && check.reason === 'no-stored';
 
 function formulaTree(text) {
   try {
@@ -175,6 +186,8 @@ export default function Screen(props) {
   const [selected, setSelected] = useState(null); // 표에서 고른 칸 { blockId, rowId, columnId }
   const [folded, setFolded] = useState(() => new Set()); // 접은 소제목의 id(화면에만 둔다)
   const [tocAnchor, setTocAnchor] = useState(null);
+  const [imported, setImported] = useState(null); // MCDX 가져오기: { name, report, signature, keys }
+  const [reportOpen, setReportOpen] = useState(true);
 
   const draftRef = useRef(null);
   const sheetRef = useRef(null);
@@ -183,7 +196,8 @@ export default function Screen(props) {
   const fields = useRef(new Map());
   const focusRequest = useRef(null);
   const lastFocus = useRef(null);
-  const known = useRef(new Set());
+  const known = useRef(new Set()); // 이 화면이 읽거나 쓴 revision(그 알림이 늦게 와도 다시 읽지 않는다)
+  const handled = useRef(null); // 마지막으로 처리한 파일 revision 알림(같은 알림은 한 번만 본다)
   const sequence = useRef(0);
   const sheetElement = useRef(null);
   const sourceBlocks = useRef(new Map()); // 마지막으로 읽거나 저장한 문서의 블록(origin별)
@@ -203,6 +217,20 @@ export default function Screen(props) {
   }, [items]);
   const errorOf = (result) => (result?.status === 'error' ? 1 : result?.status === 'table' ? result.errors : 0);
   const errorCount = useMemo(() => [...results.values()].reduce((sum, result) => sum + errorOf(result), 0), [results]);
+
+  // MCDX 대조: 계산 내용이 가져온 때와 같을 때만 줄마다 붙인다. 값을 고친 뒤에는 지금 값의 확인처럼 보이지 않게 뗀다.
+  const importCurrent = Boolean(imported && imported.signature === calcSignature(items));
+  const importChecks = useMemo(() => {
+    const map = new Map();
+    if (!imported) return map;
+    for (const check of imported.report.checks) {
+      const at = imported.keys.get(check.id);
+      if (!at?.key) continue;
+      if (!map.has(at.key)) map.set(at.key, []);
+      map.get(at.key).push({ check, ...at });
+    }
+    return map;
+  }, [imported]);
 
   // 행마다 속한 절(바로 위 소제목)과 정의의 자리
   const rowList = useMemo(() => (draft ? rows(draft) : []), [draft]);
@@ -325,21 +353,32 @@ export default function Screen(props) {
   const adoptOpened = useCallback((opened) => {
     sourceBlocks.current = new Map(opened.blocks.map((block) => [block.origin, block]));
     const next = createDraft(opened);
-    known.current = new Set([opened.revision]);
+    // 같은 파일을 다시 열면 앞서 읽거나 쓴 revision을 지운다면, 늦게 오는 그 알림을 바깥 변경으로 보고 되풀이해 다시 읽는다.
+    const samePath = sheetRef.current?.path === opened.path;
+    known.current = samePath ? new Set([...known.current, opened.revision]) : new Set([opened.revision]);
+    handled.current = null; // 지금 알림을 새 revision에 견줘 한 번 다시 본다.
     setSheet({ path: opened.path, name: opened.name, revision: opened.revision });
     resetDraft(next);
     setBaseline(savedContent({ title: next.title, blocks: saveBlocks(next) }));
     setExternal(null);
     setFailed(false);
+    setImported(null);
     clearNotice('open');
     clearNotice('save');
     setCurrentFile?.(opened.path);
   }, [resetDraft, clearNotice, setCurrentFile]);
 
-  const openPath = useCallback(async (path) => {
+  // auto: 바깥 변경을 따라 저절로 다시 읽기. 읽는 사이 사용자가 고쳤으면 늦게 온 내용으로 덮지 않고 충돌로 알린다.
+  const openPath = useCallback(async (path, { auto = false } = {}) => {
+    const before = draftRef.current;
     setBusy('opening');
     try {
-      adoptOpened(await invoke('open', { path }));
+      const opened = await invoke('open', { path });
+      if (auto && draftRef.current !== before && dirtyRef.current) {
+        setExternal('changed');
+        return;
+      }
+      adoptOpened(opened);
     } catch (error) {
       notify('open', error?.message || '문서를 열지 못했습니다.');
     } finally {
@@ -361,15 +400,69 @@ export default function Screen(props) {
     if (!(await askDiscard('지금 계산서의 저장하지 않은 변경이 사라집니다.'))) return;
     const next = createDraft(template);
     known.current = new Set();
+    handled.current = null;
     sourceBlocks.current = new Map();
     setSheet({ path: null, name: null, revision: null });
     resetDraft(next);
     setBaseline(savedContent({ title: next.title, blocks: saveBlocks(next) }));
     setExternal(null);
     setFailed(false);
+    setImported(null);
     setCurrentFile?.(null);
     requestFocus(template === BLANK ? rows(next)[0]?.key : TITLE_KEY, 'end');
   }, [askDiscard, resetDraft, setCurrentFile, requestFocus]);
+
+  // MCDX 가져오기: 고른 파일을 새 계산서(아직 저장 안 함)로 연다. 열린 계산서·파일과 섞지 않고 원본 파일은 건드리지 않는다.
+  const importPath = useCallback(async (path) => {
+    setBusy('importing');
+    try {
+      const result = await invoke('import', { path });
+      const next = createDraft({ title: result.title, blocks: result.blocks });
+      const keys = new Map();
+      const keyOf = (location) => {
+        const block = next.blocks[location?.block];
+        if (!block) return null;
+        if (block.kind === 'calc') return block.lines[location.line ?? 0]?.id ?? null;
+        return block.id;
+      };
+      for (const check of result.report.checks) {
+        keys.set(check.id, {
+          key: keyOf(check.location), column: check.location?.column ?? null,
+          cause: check.cause ? keyOf(check.cause.location) : null, causeColumn: check.cause?.location?.column ?? null,
+        });
+      }
+      known.current = new Set();
+      handled.current = null;
+      sourceBlocks.current = new Map();
+      setSheet({ path: null, name: null, revision: null });
+      resetDraft(next);
+      setBaseline(savedContent({ title: next.title, blocks: saveBlocks(next) }));
+      setExternal(null);
+      setFailed(false);
+      setCurrentFile?.(null);
+      const problems = result.report.checks.some((check) => check.status !== 'match');
+      setReportOpen(problems);
+      setImported({ name: result.name, report: result.report, signature: calcSignature(sheetItems(next)), keys });
+      clearNotice('open');
+    } catch (error) {
+      notify('open', error?.message || 'MCDX 파일을 가져오지 못했습니다.');
+    } finally {
+      setBusy(null);
+    }
+  }, [invoke, resetDraft, setCurrentFile, clearNotice, notify]);
+
+  const pickAndImport = useCallback(async () => {
+    let picked;
+    try {
+      picked = await pickPath({ kind: 'file', extensions: ['.mcdx'] });
+    } catch (error) {
+      if (!isAbort(error)) notify('open', error?.message || 'MCDX 파일을 고르지 못했습니다.');
+      return;
+    }
+    if (!picked) return;
+    if (!(await askDiscard('MCDX를 가져오면 지금 계산서의 저장하지 않은 변경이 사라집니다.'))) return;
+    await importPath(picked.path);
+  }, [pickPath, askDiscard, importPath, notify]);
 
   const pickAndOpen = useCallback(async () => {
     let picked;
@@ -400,6 +493,8 @@ export default function Screen(props) {
       if (block.kind === 'table' && savedBlock && sent.blocks.some((item) => item === block)) {
         return { ...block, origin, code: savedBlock.code, canonical: canonicalOf(savedBlock.code) };
       }
+      // 가져온 그림은 저장 뒤 문서의 고정 블록(그림)이 된다.
+      if (block.kind === 'figure' && savedBlock?.kind === 'fixed') return { ...savedBlock, id: block.id };
       return { ...block, origin };
     };
     const remap = (target) => ({ ...target, blocks: target.blocks.map(rebase) });
@@ -410,6 +505,7 @@ export default function Screen(props) {
     draftRef.current = next;
     setDraftState(next);
     known.current.add(saved.revision);
+    handled.current = null;
     setSheet({ path: saved.path, name: saved.name, revision: saved.revision });
     sourceBlocks.current = new Map(saved.blocks.map((block) => [block.origin, block]));
     setBaseline(savedContent({ title: saved.title ?? '', blocks: saved.blocks }));
@@ -428,12 +524,16 @@ export default function Screen(props) {
     }
     if (!folder) return false;
     const sent = draftRef.current;
+    // 보낸 초안 뒤의 입력은 되돌리기 한 번에 저장 전 입력과 묶지 않는다(저장한 값을 건너뛰어 되돌리지 않게).
+    history.current.last = null;
     setBusy('saving');
     try {
       const { name } = await invoke('name', { folder: folder.path, title: sent.title });
-      const receipt = await saveDocument({ name, authoring: authoringFor({ title: sent.title, blocks: saveBlocks(sent) }), folder: folder.path, open: false });
+      const blocks = saveBlocks(sent);
+      const receipt = await saveDocument({ name, authoring: authoringFor({ title: sent.title, blocks }), images: authoringImages(blocks), folder: folder.path, open: false });
       const saved = await invoke('open', { path: receipt.path });
       known.current = new Set([saved.revision]);
+      handled.current = null;
       adoptSaved(sent, saved);
       setCurrentFile?.(saved.path);
       return true;
@@ -460,6 +560,7 @@ export default function Screen(props) {
     if (current.path === null) return createNew();
     if (!dirtyRef.current) return true;
     const sent = draftRef.current;
+    history.current.last = null; // 저장 경계 밖 입력을 저장 전 입력과 한 번에 되돌리지 않는다.
     setBusy('saving');
     try {
       const saved = await invoke('save', { path: current.path, revision: current.revision, title: sent.title, blocks: saveBlocks(sent) });
@@ -495,7 +596,8 @@ export default function Screen(props) {
     let alive = true;
     (async () => {
       if (!(await askDiscard('다른 문서를 열면 지금 계산서의 저장하지 않은 변경이 사라집니다.')) || !alive) return;
-      await openPath(fileOpen.path);
+      if (isMcdx(fileOpen.path)) await importPath(fileOpen.path);
+      else await openPath(fileOpen.path);
     })();
     return () => { alive = false; };
   }, [fileOpen?.request]);
@@ -504,17 +606,26 @@ export default function Screen(props) {
   useEffect(() => {
     const observed = currentFileRevision;
     if (!observed || !sheet?.path || observed.path !== sheet.path || busy) return;
+    const key = `${observed.path}\n${observed.revision}`;
+    if (handled.current === key) return;
+    handled.current = key;
     if (observed.revision === null) {
       setExternal('missing');
+      return;
+    }
+    if (observed.revision === sheet.revision) {
+      // 지금 가진 revision의 알림이 왔으면 그보다 앞의 revision은 더는 기다리지 않는다(나중에 그 내용으로 되돌린 바깥 수정은 변경이다).
+      known.current = new Set([observed.revision]);
+      if (external === 'missing') setExternal(null);
       return;
     }
     if (known.current.has(observed.revision)) {
       if (external === 'missing') setExternal(null);
       return;
     }
-    if (!dirtyRef.current) openPath(sheet.path);
+    if (!dirtyRef.current) openPath(sheet.path, { auto: true });
     else setExternal('changed');
-  }, [currentFileRevision?.path, currentFileRevision?.revision, sheet?.path, busy]);
+  }, [currentFileRevision?.path, currentFileRevision?.revision, sheet?.path, sheet?.revision, busy]);
 
   // ── 접기와 보이는 행
   // 접은 소제목 아래로 같은 단계 이상의 소제목이 나올 때까지 숨긴다. 계산에는 영향이 없다.
@@ -586,6 +697,23 @@ export default function Screen(props) {
     setHistoryVersion((value) => value + 1);
   }, [items, reveal, requestFocus, uid]);
 
+  // 가져오기 보고에서 고른 행(계산식 줄·표·설명)으로 옮겨 간다. column: 표의 열 차례
+  const jumpKey = useCallback((rowKey, column = null) => {
+    if (!rowKey) return;
+    const current = draftRef.current;
+    const row = current ? rows(current).find((item) => item.key === rowKey) : null;
+    if (!row) return;
+    reveal(rowKey);
+    let field = ['calc', 'paragraph', 'heading'].includes(row.kind) ? rowKey : null;
+    if (row.kind === 'table') {
+      const target = row.block.columns[column ?? 0] ?? row.block.columns[0];
+      field = target && !row.block.broken ? headKey(row.block.id, target.id, 'name') : null;
+    }
+    if (field) requestFocus(field, 'end', true);
+    else document.getElementById(`${uid}-row-${rowKey}`)?.scrollIntoView({ block: 'center' });
+    setHistoryVersion((value) => value + 1);
+  }, [reveal, requestFocus, uid]);
+
   // ── 편집 동작
   const focusKeyFor = (nextDraft, key) => {
     const table = findTable(nextDraft, key);
@@ -606,7 +734,7 @@ export default function Screen(props) {
     commit(result.draft);
     const list = visible.list;
     const at = list.findIndex((row) => row.key === key);
-    const editable = (row) => row && row.kind !== 'fixed' && row.kind !== 'table';
+    const editable = (row) => row && row.kind !== 'fixed' && row.kind !== 'table' && row.kind !== 'figure';
     let target = null;
     for (let index = at - 1; index >= 0 && !target; index -= 1) if (editable(list[index])) target = list[index].key;
     for (let index = at + 1; index < list.length && !target; index += 1) if (editable(list[index])) target = list[index].key;
@@ -625,7 +753,7 @@ export default function Screen(props) {
 
   // 위·아래 행으로 초점을 옮긴다. 표는 위에서 들어오면 머리, 아래에서 들어오면 마지막 행이다.
   const focusNeighbour = useCallback((key, direction, caret) => {
-    const list = visible.list.filter((row) => row.kind !== 'fixed');
+    const list = visible.list.filter((row) => row.kind !== 'fixed' && row.kind !== 'figure');
     const at = list.findIndex((row) => row.key === key);
     const target = at < 0 ? null : list[at + direction];
     if (target?.kind === 'table') {
@@ -865,6 +993,7 @@ export default function Screen(props) {
   const log = history.current;
   let status = null;
   if (busy === 'opening') status = <ui.Status tone="progress" label="여는 중" />;
+  else if (busy === 'importing') status = <ui.Status tone="progress" label="MCDX 가져오는 중" />;
   else if (busy === 'saving') status = <ui.Status tone="progress" label="저장 중" />;
   else if (draft) {
     if (external === 'missing') status = <ui.Status tone="error" label="파일을 읽을 수 없음" />;
@@ -897,6 +1026,7 @@ export default function Screen(props) {
       ) : null}
       {external === 'changed' && sheet?.path ? <ui.Button onClick={reload}>다시 읽기</ui.Button> : null}
       <ui.Button onClick={pickAndOpen} disabled={Boolean(busy)}>문서 열기</ui.Button>
+      <ui.Button onClick={pickAndImport} disabled={Boolean(busy)}>MCDX 가져오기</ui.Button>
       <ui.Button onClick={() => startNew(BLANK)} disabled={Boolean(busy)}>새 계산서</ui.Button>
       <ui.Button variant="default" onClick={save} disabled={Boolean(busy) || (sheet?.path !== null && !dirty)}>저장</ui.Button>
     </>
@@ -917,6 +1047,101 @@ export default function Screen(props) {
       refs.push({ ...ref, section: there.text });
     }
     return { notes, refs };
+  };
+
+  // ── MCDX 대조 표시(줄 아래)
+  const importNotes = (rowKey) => {
+    const list = importCurrent ? importChecks.get(rowKey)?.filter(({ check }) => !isQuiet(check)) : null;
+    if (!list?.length) return null;
+    return (
+      <div className="lm-notes">
+        {list.map(({ check, cause }) => (
+          <p className="lm-note lm-import-note" data-kind="import" data-status={check.status} key={check.id}>
+            <span className="lm-import-tag" data-tone={CHECK_TONE[check.status]}>{CHECK_LABEL[check.status]}</span>
+            {check.status === 'match' ? null : <span>{check.message}</span>}
+            {cause && cause !== rowKey ? <ui.Button variant="ghost" size="sm" onClick={() => jumpKey(cause, imported.keys.get(check.id)?.causeColumn ?? null)}>첫 원인으로 이동</ui.Button> : null}
+          </p>
+        ))}
+      </div>
+    );
+  };
+
+  const renderImport = () => {
+    if (!imported || !draft) return null;
+    const { report, name } = imported;
+    const { summary } = report;
+    const { verified } = summary;
+    const problems = report.checks.filter((check) => check.status !== 'match' && !isQuiet(check))
+      .sort((a, b) => CHECK_ORDER[a.status] - CHECK_ORDER[b.status]);
+    const quiet = report.checks.filter(isQuiet);
+    const noResults = !summary.results;
+    const where = (check) => imported.keys.get(check.id) ?? {};
+    const counts = [
+      ['구역', summary.sections], ['수식', summary.math], ['결과 확인', summary.evals], ['함수', summary.functions],
+      ['설명', summary.texts], ['그림', summary.figures], ['표', summary.tables], ['판정 표', summary.judgmentTables], ['Excel 입력', summary.excelInputs], ['Excel 출력', summary.excelOutputs], ['옮기지 못함', summary.unsupported],
+    ].filter(([, count]) => count);
+    return (
+      <section className="lm-import" aria-label="MCDX 가져오기 결과">
+        <div className="lm-import-head">
+          <ui.Button variant="ghost" size="icon" aria-expanded={reportOpen} aria-label={reportOpen ? '가져오기 결과 접기' : '가져오기 결과 펼치기'} title={reportOpen ? '접기' : '펼치기'} onClick={() => setReportOpen((open) => !open)}>
+            <Icon name={reportOpen ? 'down' : 'right'} />
+          </ui.Button>
+          <span className="lm-import-title">{`‘${name}’에서 가져옴`}</span>
+          <span className="lm-import-counts">
+            {noResults ? <span className="lm-import-tag" data-tone="neutral">대조할 저장 결과 없음</span> : (['match', 'mismatch', 'unsupported', 'incomparable']).map((status) => (
+              <span key={status} className="lm-import-tag" data-tone={CHECK_TONE[status]}>{`${CHECK_LABEL[status]} ${verified[status]}`}</span>
+            ))}
+          </span>
+          <ui.Button variant="ghost" size="sm" onClick={() => setImported(null)}>결과 닫기</ui.Button>
+        </div>
+        {!importCurrent ? <p className="lm-import-stale">계산 내용을 고쳐 지금 값은 가져올 때와 다릅니다. 아래 대조는 가져올 때의 결과이며 지금 값을 확인한 것이 아닙니다.</p> : null}
+        {reportOpen ? (
+          <div className="lm-import-body">
+            <p className="lm-import-line">{counts.map(([label, count]) => `${label} ${count}`).join(' · ') || '옮긴 내용이 없습니다.'}</p>
+            {noResults ? <p className="lm-import-line">원본에 저장된 결과가 없어 대조할 자료가 없습니다. 값은 다시 계산만 했습니다.</p> : null}
+            {problems.length ? (
+              <ul className="lm-import-list" aria-label="원본과 맞춰 보지 못했거나 다른 곳">
+                {problems.map((check) => {
+                  const at = where(check);
+                  return (
+                    <li key={check.id}>
+                      <span className="lm-import-tag" data-tone={CHECK_TONE[check.status]}>{CHECK_LABEL[check.status]}</span>
+                      <span className="lm-import-text">{check.text || check.name || '식'}</span>
+                      <span className="lm-import-message">{check.message}</span>
+                      {at.key ? <ui.Button variant="ghost" size="sm" onClick={() => jumpKey(at.key, at.column)}>식으로 이동</ui.Button> : null}
+                      {at.cause && at.cause !== at.key ? <ui.Button variant="ghost" size="sm" onClick={() => jumpKey(at.cause, at.causeColumn)}>첫 원인으로 이동</ui.Button> : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+            {!problems.length && !noResults ? <p className="lm-import-line">{verified.match ? `저장된 결과가 있는 ${verified.match}곳은 원본과 같습니다. 확인이 필요한 곳은 없습니다.` : '확인이 필요한 곳은 없습니다.'}</p> : null}
+            {quiet.length && !noResults ? (
+              <details className="lm-import-events">
+                <summary>{`저장된 결과가 없어 대조하지 않은 정의 ${quiet.length}곳`}</summary>
+                <ul>{quiet.map((check) => <li key={check.id}>{`${check.text || check.name || '식'} — ${check.message}`}</li>)}</ul>
+              </details>
+            ) : null}
+            {report.excel.length ? (
+              <ul className="lm-import-list" aria-label="Excel 입력">
+                {report.excel.map((entry) => (
+                  <li key={`${entry.component}-${entry.cell}`}>
+                    <span className="lm-import-text">{`Excel ${entry.component} · ${entry.cell}`}</span>
+                    <span className="lm-import-message">{entry.status === 'ok' ? `가져올 때 값: ${entry.recomputed}` : entry.recomputed ?? '계산하지 못함'}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {report.events.length ? (
+              <details className="lm-import-events">
+                <summary>{`변환 기록 ${report.events.length}건`}</summary>
+                <ul>{report.events.map((event, index) => <li key={index}>{event.message}</li>)}</ul>
+              </details>
+            ) : null}
+          </div>
+        ) : null}
+      </section>
+    );
   };
 
   // ── 계산 표
@@ -1180,6 +1405,7 @@ export default function Screen(props) {
           </div>
           {detail}
           <Notes ui={ui} notes={notes} refs={refs} onJump={jumpTo} />
+          {importNotes(row.key)}
         </div>
         {rowMenu}
       </div>
@@ -1204,6 +1430,18 @@ export default function Screen(props) {
       />
     );
     if (row.kind === 'table') return renderTable(row, rowMenu);
+    if (row.kind === 'figure') {
+      const { block } = row;
+      return (
+        <div className="lm-row" key={row.key} id={`${uid}-row-${row.key}`}>
+          <figure className="lm-figure" aria-label="가져온 그림 (저장하면 문서 그림이 됨)">
+            <img src={`data:${block.image.mime};base64,${block.image.base64}`} alt={block.alt || '가져온 그림'} />
+            <figcaption className="lm-fixed-label">그림 · 저장하면 문서 그림으로 넣습니다</figcaption>
+          </figure>
+          {rowMenu}
+        </div>
+      );
+    }
     if (row.kind === 'fixed') {
       const { block } = row;
       return (
@@ -1276,6 +1514,7 @@ export default function Screen(props) {
             <CalcResult result={result} errorId={errorId} />
           </div>
           <Notes ui={ui} notes={notes} refs={refs} onJump={jumpTo} />
+          {importNotes(row.key)}
         </div>
         {rowMenu}
       </div>
@@ -1300,15 +1539,17 @@ export default function Screen(props) {
       <ui.Notifications items={notifications} />
       <div className="lm-root" onKeyDown={onRootKeyDown}>
         {!draft && busy === 'opening' ? <ui.InPlaceStatus>문서를 여는 중입니다.</ui.InPlaceStatus> : null}
-        {!draft && busy !== 'opening' ? (
+        {!draft && busy === 'importing' ? <ui.InPlaceStatus>MCDX 파일을 읽어 계산서로 옮기는 중입니다.</ui.InPlaceStatus> : null}
+        {!draft && busy !== 'opening' && busy !== 'importing' ? (
           <ui.EmptyState
             title="계산서를 새로 만들거나 문서를 여세요"
-            description="리치오 문서를 계산서로 열면 설명과 단위가 있는 계산식·계산 표를 한 장에서 고치고 결과를 바로 봅니다. 처음이면 예제로 시작해 값을 바꿔 보세요."
+            description="리치오 문서를 계산서로 열면 설명과 단위가 있는 계산식·계산 표를 한 장에서 고치고 결과를 바로 봅니다. Mathcad Prime 파일(.mcdx)은 가져와 고칠 수 있는 계산서로 옮깁니다. 처음이면 예제로 시작해 값을 바꿔 보세요."
             action={(
               <div className="lm-add">
                 <ui.Button variant="default" onClick={() => startNew(BLANK)}>새 계산서</ui.Button>
                 <ui.Button onClick={() => startNew(EXAMPLE)}>예제로 시작</ui.Button>
                 <ui.Button onClick={pickAndOpen}>문서 열기</ui.Button>
+                <ui.Button onClick={pickAndImport}>MCDX 가져오기</ui.Button>
               </div>
             )}
           />
@@ -1341,6 +1582,7 @@ export default function Screen(props) {
                 </ui.Button>
               ))}
             </div>
+            {renderImport()}
             <div className="lm-sheet" ref={sheetElement}>
               <input
                 ref={fieldRef(TITLE_KEY)}
@@ -1354,7 +1596,7 @@ export default function Screen(props) {
                   if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                   if (event.key === 'Enter' || event.key === 'ArrowDown') {
                     event.preventDefault();
-                    const first = visible.list.find((row) => row.kind !== 'fixed' && row.kind !== 'table');
+                    const first = visible.list.find((row) => row.kind !== 'fixed' && row.kind !== 'table' && row.kind !== 'figure');
                     if (first) requestFocus(first.key, 'end');
                     else if (event.key === 'Enter') insertBelow(null, 'calc');
                     setHistoryVersion((value) => value + 1);

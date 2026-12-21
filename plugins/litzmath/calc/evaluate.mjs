@@ -97,8 +97,10 @@ function divide(left, right) {
   return quantity(finite(a.v / b.v), cleanDims(a.d.map((value, index) => value - b.d[index])), scaled(a, b));
 }
 
+// 벡터 ^ 수와 수 ^ 벡터는 원소마다 거듭제곱한 벡터다(Mathcad Prime과 같다). 벡터끼리는 vec( )로 쓴다.
 function power(left, right) {
-  if (isVec(left) || isVec(right)) throw new CalcError('벡터는 거듭제곱할 수 없습니다. 원소마다 거듭제곱하려면 vec(v^2)처럼 vec로 감쌉니다.');
+  if (isVec(left) && isVec(right)) throw new CalcError('벡터를 벡터로 거듭제곱할 수 없습니다. 원소마다 거듭제곱하려면 vec(a^b)처럼 vec로 감쌉니다.');
+  if (isVec(left) || isVec(right)) return zip(left, right, power);
   const a = absolute(requireNumber(left));
   requireNumber(right);
   if (right.scale || !isDimensionless(right.d)) throw new CalcError('거듭제곱의 지수에는 단위가 없어야 합니다.');
@@ -522,7 +524,7 @@ function parseExpressionCached(text) {
 }
 
 // 식 안의 이름 쓰임새를 모은다. 결과: [{ name, usage: 'name' | 'call' }]. bound는 인수·괄호 안 이름이다.
-function freeNames(node, bound = new Set(), out = []) {
+export function freeNames(node, bound = new Set(), out = []) {
   const walk = (childNode, names = bound) => freeNames(childNode, names, out);
   switch (node.t) {
     case 'name':
@@ -679,7 +681,7 @@ function evaluateLine(line, index, env, definedAt) {
     const value = evaluate(line.expr, { scope, lane: null, depth: 0 });
     const shown = line.show ? present(value, line.show.unit) : null;
     if (line.kind === 'def') env.set(line.name, { value, at: index });
-    return { status: 'ok', parsed: line, shown, warnings, refs };
+    return { status: 'ok', parsed: line, shown, value, warnings, refs };
   } catch (error) {
     if (!(error instanceof CalcError)) throw error;
     if (line.kind === 'def' || line.kind === 'fn') env.set(line.name, { error: true, at: index });
@@ -892,16 +894,24 @@ function evaluateTable(table, index, env, definedAt) {
   }
   if (n === null) {
     // 값 열이 없는 표(판정 표 등): 수식을 첫 행으로 계산하면서 처음 만난 벡터의 길이가 행 수다.
+    // 벡터를 만나지 않은 열(‘기준 = 상한’)은 행마다 같은 값이므로, 오른쪽 열이 그 값을 쓰면서 행 수를 정하게 한다.
     const lane = { i: 0, n: null };
+    const scalars = [];
     for (const at of formulaIndexes) {
       const parsed = parsedFormulas.get(at);
       if (!parsed.node || results[at].unused) continue;
       try {
-        evaluate(parsed.node, { scope: columnScopeFor(results[at].name), lane });
+        const value = evaluate(parsed.node, { scope: columnScopeFor(results[at].name), lane });
+        const name = results[at].name;
+        if (lane.n === null && !isVec(value) && vars.get(name)?.notYet) {
+          vars.set(name, { value });
+          scalars.push(name);
+        }
       } catch (error) {
         if (!(error instanceof CalcError)) throw error;
       }
     }
+    for (const name of scalars) vars.set(name, { notYet: true });
     n = lane.n ?? 1;
   }
   for (const at of formulaIndexes) {
@@ -957,8 +967,8 @@ function evaluateTable(table, index, env, definedAt) {
   return {
     status: 'table',
     rows: n,
-    columns: results.map(({ name, kind, status, message, cells, shown, formula, unit }) => ({
-      name, kind, status, message: message ?? null, cells, shown: shown ?? null, formula, unitFactors: unit?.factors ?? null,
+    columns: results.map(({ name, kind, status, message, cells, shown, formula, unit, value }) => ({
+      name, kind, status, message: message ?? null, cells, shown: shown ?? null, formula, unitFactors: unit?.factors ?? null, value: value ?? null,
     })),
     errors: results.filter((result) => result.status === 'error').length,
     warnings: tableWarnings,
