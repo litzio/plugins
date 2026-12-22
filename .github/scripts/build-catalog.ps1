@@ -78,7 +78,7 @@ $work = (New-Item -ItemType Directory -Path $WorkDirectory).FullName
 $source = (New-Item -ItemType Directory -Path (Join-Path $work source)).FullName
 $output = (New-Item -ItemType Directory -Path (Join-Path $work output)).FullName
 $snapshot = Join-Path $work plugins.tar
-$pluginPaths = $local.path
+$pluginPaths = @($local.path)
 git archive --format=tar "--output=$snapshot" HEAD -- @pluginPaths
 tar -xf $snapshot -C $source
 Remove-Item -LiteralPath $snapshot

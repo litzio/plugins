@@ -4,15 +4,7 @@
 
 [문서 가져오기](plugins/document-import/README.md)는 PDF와 워드 문서(.docx)를 리치오 문서로 옮기고 원본과 결과를 나란히 보여 준다. 첫 시도의 교훈은 [다시 만들기 기록](docs/lessons.md)에, 플랫폼에서 막힌 점은 [리치오에 모자란 것](docs/platform-gaps.md)에 적는다. 첫 시도의 코드는 태그 `archive/2026-11-16-first-attempt`에 있다.
 
-[Jira Dashboard](plugins/jira-dashboard/README.md)는 Jira Data Center 이슈의 기한과 추이를 보여 준다.
-
-[Engineering Lifecycle](plugins/engineering-lifecycle/README.md)은 요구사항, 설계, 검증 증거와 평가 준비를 탐색한다.
-
-[회의록](plugins/meeting-notes/README.md)은 Windows x64에서 녹음을 전사해 원본 옆에 시각별 회의록을 만든다.
-
-[요구사항 도출](plugins/requirements/README.md)은 정형화된 리치오 문서에서 요구사항 후보를 찾고, 비서의 제안을 원문과 나란히 검토해 요구사항 문서로 만든다.
-
-[리츠매스](plugins/litzmath/README.md)는 리치오 문서를 계산서로 열어 단위가 있는 계산식과 계산 표·벡터·함수·판정을 고치고 수식과 결과를 바로 보여 준다. 플러그인 SDK 0.58.0 이상이 필요하다.
+유지 관리를 중단한 플러그인 여섯 개는 [보관 태그 `archive/2026-12-22-six-plugins`](https://github.com/litzio/plugins/tree/archive/2026-12-22-six-plugins)에 있다.
 
 [리츠심](https://github.com/litzio/litzsim)은 회로를 편집하고 시뮬레이션해 파형을 보여 준다. Windows x64 전용이다. 필요한 최소 플러그인 SDK 버전은 [외부 묶음 목록](catalog-external.txt)의 `local.litzsim` 행에서 확인한다.
 
@@ -20,7 +12,7 @@
 
 ## 공식 배포처
 
-현재 저장소 안의 다섯 플러그인은 플러그인 SDK 0.35.0 이상을 포함한 리치오가 필요하다. 새 알림과 대상 상태는 [공용 화면 계약](https://github.com/litzio/litzio/blob/main/docs/design/plugin-screens-v1.md#피드백의-세-자리-2206)을 따른다.
+문서 가져오기는 플러그인 SDK 0.35.0 이상을 포함한 리치오가 필요하다. 새 알림과 대상 상태는 [공용 화면 계약](https://github.com/litzio/litzio/blob/main/docs/design/plugin-screens-v1.md#피드백의-세-자리-2206)을 따른다.
 
 배포처 주소는 [GitHub Release의 최신 첨부 파일](https://github.com/litzio/plugins/releases/latest/download/)이다. 최신 Release 하나에 `plugins.json`과 두 목록의 꾸러미를 모두 둔다. 각 목록에는 공백으로 구분해 한 줄에 하나씩 적는다.
 
