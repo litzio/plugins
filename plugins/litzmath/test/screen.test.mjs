@@ -710,6 +710,30 @@ test('예제: 진입 화면의 모든 예제가 오류와 이름 경고 없이 �
   }
 });
 
+test('넓게 보기: 누르면 종이가 넓어지고 이 PC에 기억하며, 문서는 바꾸지 않는다', async () => {
+  const Screen = await loadScreen();
+  const { React, reset } = fakeReact();
+  const ui = new Proxy({}, { get: (_target, name) => name });
+  const stored = [];
+  const props = {
+    React, ui, invoke: async () => {}, pickPath: async () => null, saveDocument: async () => {}, openDocument: async () => ({}),
+    confirm: async () => true, setCurrentFile: () => {}, setUnsaved: () => {}, language: 'ko',
+    storage: { get: async () => undefined, set: async (...entry) => { stored.push(entry); } },
+  };
+  const render = () => { reset(); return expand(Screen(props)); };
+  const root = () => [...walk(render())].find((node) => node.props?.className === 'lm-root');
+  const toggle = () => [...walk(render())].find((node) => node.props?.['aria-label'] === '넓게 보기');
+  await button(render(), '새 계산서').props.onClick();
+  assert.equal(root().props['data-wide'], undefined);
+  toggle().props.onClick();
+  assert.equal(root().props['data-wide'], 'true');
+  assert.equal(toggle().props['aria-pressed'], true);
+  assert.equal([...walk(render())].find((node) => node.props?.['aria-label']?.startsWith('되돌리기')).props.disabled, true);
+  toggle().props.onClick();
+  assert.equal(root().props['data-wide'], undefined);
+  assert.deepEqual(stored, [['wide', true], ['wide', false]]);
+});
+
 test('튜토리얼: 진입 화면에서 시작해 단계마다 대신 입력하면 할 일이 끝나고 다음으로 넘어간다', async () => {
   const Screen = await loadScreen();
   const { React, reset } = fakeReact();
@@ -733,17 +757,19 @@ test('튜토리얼: 진입 화면에서 시작해 단계마다 대신 입력하�
       button(aside, '다음').props.onClick();
     } else button(aside, '마치기').props.onClick();
   }
+  assert.ok(textOf(panel(render(), '튜토리얼')).includes('끝까지 해 봤습니다'));
+  button(panel(render(), '튜토리얼'), '이 계산서 계속 쓰기').props.onClick();
   const tree = render();
   assert.equal(panel(tree, '튜토리얼'), undefined);
-  assert.ok(textOf(tree).includes('결과 48 km/h') && textOf(tree).includes('결과 초과'));
+  assert.ok(textOf(tree).includes('결과 OK'));
   assert.equal([...walk(tree)].filter((node) => node.props?.className === 'lm-error' || node.props?.className === 'lm-cell-error').length, 0);
 
   // 쓰는 법을 열면 본문에 친 글자가 함께 보이고, 닫으면 사라진다.
   const sources = () => [...walk(render())].filter((node) => node.props?.className === 'lm-source').map(textOf);
   assert.deepEqual(sources(), []);
   button(render(), '쓰는 법').props.onClick();
-  assert.ok(sources().some((text) => text.includes('속력 = 거리 / 시간 = ? km/h')));
-  assert.ok(sources().some((text) => text.includes('평균속력 [km/h] = 거리 / 주행시간')));
+  assert.ok(sources().some((text) => text.includes('t_wc = vec(t_d * k_R * k_C) = ? ms')));
+  assert.ok(sources().some((text) => text.includes('t_x [ms] = t_wc[1] * R_x / R_1')));
   button(render(), '쓰는 법').props.onClick();
   assert.deepEqual(sources(), []);
 

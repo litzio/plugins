@@ -95,7 +95,7 @@ function callTree(node) {
       return el('mrow', [mo('{'), table(rows, { columnalign: 'left', columnspacing: '1em' })]);
     }
     default:
-      return el('mrow', [el('mi', [node.fn]), mo('\u2061'), ...argumentsTree(node.args)]);
+      return el('mrow', [nameTree(node.fn), mo('\u2061'), ...argumentsTree(node.args)]);
   }
 }
 

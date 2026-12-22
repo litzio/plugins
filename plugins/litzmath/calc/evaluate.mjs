@@ -219,7 +219,7 @@ function temperatureMix(items, what) {
 }
 
 function compare(op, a, b) {
-  if (isVec(a) || isVec(b)) throw new CalcError('벡터는 바로 비교할 수 없습니다. 원소마다 비교하려면 vec(v <= 7 m/s)처럼 vec로 감쌉니다.');
+  if (isVec(a) || isVec(b)) throw new CalcError('벡터는 바로 비교할 수 없습니다. 한 값만 비교하려면 v[1]처럼 번호를 붙이고, 원소마다 비교하려면 vec(v <= 7 m/s)처럼 vec로 감쌉니다.');
   if (isStr(a) || isStr(b)) {
     if (!(isStr(a) && isStr(b))) throw new CalcError('글자는 글자와만 비교합니다.');
     if (op !== '==' && op !== '!=') throw new CalcError('글자는 ==와 !=로만 비교합니다.');

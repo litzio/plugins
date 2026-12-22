@@ -50,7 +50,9 @@ function numberTex(text) {
 }
 
 function rowsTex(node, inFraction) {
-  return node.children.map((row) => row.children.map((cell) => listTex(cell.children, inFraction)).join(' & ')).join(' \\\\ ');
+  const lines = node.children.map((row) => row.children.map((cell) => listTex(cell.children, inFraction)).join(' & '));
+  // 분수가 든 행은 위아래 분수와 붙지 않게 벌린다.
+  return lines.join(lines.some((line) => /\\d?frac/u.test(line)) ? ' \\\\[1.1em] ' : ' \\\\ ');
 }
 
 function listTex(children, inFraction) {

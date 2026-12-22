@@ -8,6 +8,7 @@ export default `
   --lm-leading: var(--line-height-document, 1.7);
   container-type: inline-size;
   position: relative;
+  isolation: isolate; /* 고치는 줄을 앞에 세워도 본체의 고정된 머리를 덮지 않게 한다 */
   min-width: 0;
   color: var(--id-color-text);
   font-size: var(--lm-text);
@@ -211,9 +212,19 @@ export default `
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
-  white-space: nowrap;
   padding-block: 0.125rem;
+  /* 긴 식은 연산자 뒤에서 줄을 바꾸고 결과는 통째로 다음 줄에 둔다. 그래도 넘치면 가로로 밀어 보고, 잘린 쪽을 흐리게 해 알린다 */
+  animation: lm-clipped linear both;
+  animation-timeline: scroll(self inline);
 }
+
+@keyframes lm-clipped {
+  from { mask-image: linear-gradient(to left, transparent, #000 3rem); }
+  to { mask-image: none; }
+}
+
+.lm-result { display: inline-block; white-space: nowrap; }
+.lm-right > .lm-tex + .lm-result { margin-block: 0.125rem; }
 
 .lm-whole { grid-column: 1 / -1; }
 
@@ -479,18 +490,18 @@ export default `
   font-size: inherit;
 }
 
-/* 원본과 일치한다는 표시는 본문을 끊지 않게 줄의 오른쪽 끝에 둔다 */
+/* 원본과 일치한다는 표시는 식을 덮지 않게 종이의 오른쪽 여백에 둔다 */
 .lm-notes[data-quiet] {
   position: absolute;
-  top: 0.375rem;
-  right: 0.75rem;
+  top: 0.5rem;
+  right: -1.5rem;
   padding: 0;
-  pointer-events: none;
 }
+.lm-import-match { color: var(--id-color-success); }
+.lm-import-match > .lm-icon { display: block; width: 0.9375rem; height: 0.9375rem; }
 
 .lm-row-table > .lm-table .lm-notes[data-quiet],
-.lm-row-table > .lm-notes[data-quiet] { top: auto; right: 0; bottom: 0.375rem; }
-.lm-notes[data-quiet] .lm-import-tag { border: 0; }
+.lm-row-table > .lm-notes[data-quiet] { top: auto; bottom: 0.375rem; }
 
 /* ── 계산 표: 기술 문서의 표처럼 가로줄만 둔다 */
 .lm-row-table { margin: 1.125rem 0 0; }
@@ -814,6 +825,15 @@ ol.lm-fixed-list { list-style: decimal; }
   .lm-rail + .lm-sheet { margin-inline: max(0px, calc((100% - 13rem - var(--lm-measure) - 2 * var(--lm-gutter)) / 2)) auto; max-width: min(calc(var(--lm-measure) + 2 * var(--lm-gutter)), calc(100% - 13rem)); }
 }
 
+/* 넓게 보기: 본문이 창 너비를 다 쓴다. 옆에 자리가 없는 목차는 좁은 창처럼 위에 접어 둔다 */
+.lm-root[data-wide] .lm-sheet,
+.lm-root[data-wide] .lm-rail + .lm-sheet { max-width: none; margin-inline: 0; }
+.lm-root[data-wide] .lm-rail { display: block; position: static; box-sizing: border-box; width: auto; max-width: none; margin: 0; padding: 0.75rem var(--lm-gutter) 0; }
+.lm-root[data-wide] .lm-rail > .lm-rail-title { position: static; margin: 0 0 0 -0.5rem; cursor: pointer; pointer-events: auto; }
+.lm-root[data-wide] .lm-rail > .lm-toc { position: static; max-width: 22rem; max-height: none; }
+.lm-root[data-wide] .lm-rail:not([data-open]) > .lm-toc { display: none; }
+.lm-root[data-wide] .lm-rail + .lm-sheet { padding-top: 0.75rem; }
+
 @container (max-width: 63.99rem) {
   .lm-rail { display: block; box-sizing: border-box; max-width: calc(var(--lm-measure) + 2 * var(--lm-gutter)); margin: 0 auto; padding: 0.75rem var(--lm-gutter) 0; }
   .lm-rail-title { margin-left: -0.5rem; cursor: pointer; }
@@ -1006,10 +1026,27 @@ ol.lm-fixed-list { list-style: decimal; }
 .lm-aside-head > :last-child { margin-left: auto; }
 .lm-aside-label { color: var(--id-color-text-muted); font-size: var(--font-size-xs, 0.75rem); font-weight: 650; }
 .lm-aside-count { color: var(--id-color-text-muted); font-size: var(--font-size-xs, 0.75rem); font-variant-numeric: tabular-nums; }
-.lm-steps { display: flex; flex: none; gap: 0.25rem; padding: 0 1.125rem; }
-.lm-steps > i { flex: 1; height: 3px; border-radius: 2px; background: var(--id-color-border-subtle); transition: background-color 160ms ease; }
-.lm-steps > i[data-state="done"] { background: var(--id-color-accent); }
-.lm-steps > i[data-state="now"] { background: var(--id-color-border-strong); }
+.lm-chapters { display: flex; flex: none; gap: 0.25rem; padding: 0 1.125rem; }
+.lm-chapters > button {
+  flex: 1;
+  min-width: 0;
+  padding: 0.125rem 0 0.25rem;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--id-color-text-muted);
+  font: inherit;
+  font-size: var(--font-size-xs, 0.75rem);
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.lm-chapters > button:hover,
+.lm-chapters > button[aria-current] { color: var(--id-color-text); }
+.lm-chapters > button[aria-current] { font-weight: 650; }
+.lm-chapters > button:focus-visible { outline: 2px solid var(--id-color-border-focus); outline-offset: 1px; }
+.lm-chapters i { display: block; height: 3px; margin-top: 0.25rem; overflow: hidden; border-radius: 2px; background: var(--id-color-border); }
+.lm-chapters b { display: block; height: 100%; border-radius: inherit; background: var(--id-color-accent); transition: width 160ms ease; }
 .lm-aside-body { min-height: 0; padding: 0.875rem 1.125rem 1rem; overflow-y: auto; scrollbar-width: thin; }
 .lm-aside-body p { margin: 0; color: var(--id-color-text-muted); }
 .lm-root .lm-aside .lm-aside-title { margin: 0 0 0.375rem; font-size: 1.125rem; font-weight: 700; line-height: 1.4; letter-spacing: -0.01em; }
@@ -1050,6 +1087,10 @@ ol.lm-fixed-list { list-style: decimal; }
 .lm-tasks > li[data-done] > .lm-task-mark { border-color: var(--id-color-success); background: var(--id-color-success); color: var(--id-color-surface); }
 .lm-task-mark > .lm-icon { width: 0.75rem; height: 0.75rem; stroke-width: 3; }
 .lm-aside .lm-task-code { margin-right: 0.375rem; padding: 0.1875rem 0.5rem; font-size: 0.9375rem; }
+.lm-task-keys { margin-top: 0.375rem; color: var(--id-color-text-muted); }
+.lm-task-view { margin-top: 0.375rem; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding-block: 0.1875rem; font-size: 0.9375rem; }
+.lm-aside-next { display: flex; flex-direction: column; align-items: stretch; gap: 0.5rem; margin-top: 1rem; }
+.lm-aside-foot kbd { margin-left: 0.25rem; border: 0; background: none; color: inherit; font-size: 0.6875rem; opacity: 0.75; }
 .lm-aside-body .lm-aside-after,
 .lm-aside-body .lm-aside-hint { padding: 0.5rem 0.75rem; border-radius: 6px; background: var(--id-color-surface-subtle); color: var(--id-color-text); }
 .lm-aside .lm-aside-after code,
@@ -1072,14 +1113,19 @@ ol.lm-fixed-list { list-style: decimal; }
 .lm-table > .lm-source { padding-top: 0.625rem; }
 
 /* 튜토리얼이 가리키는 곳 */
+.lm-row[data-point] { scroll-margin-block: 8rem; }
+.lm-row[data-point="add"] .lm-table-tools { opacity: 1; visibility: visible; }
+.lm-row[data-point="row"]:not([data-editing]) > .lm-eq,
+.lm-row[data-point="add"] .lm-table-tools > :last-child,
 .lm-row[data-point="value"] .lm-value,
-.lm-row[data-point="literal"] .lm-literal,
 .lm-row[data-point="head"] .lm-grid-head:nth-child(3):not([data-editing]) {
   outline: 2px solid var(--id-color-accent);
   outline-offset: 2px;
   animation: lm-point 1.4s ease-in-out infinite alternate;
 }
 .lm-row[data-point="head"] .lm-grid-head:nth-child(3):not([data-editing]) { outline-offset: -3px; }
+.lm-row[data-point="literal"] .lm-literal { background: var(--id-color-surface-selected); box-shadow: inset 0 -2px 0 var(--id-color-accent); animation: lm-point-literal 1.2s ease-in-out infinite alternate; }
+@keyframes lm-point-literal { to { box-shadow: inset 0 -2px 0 var(--id-color-border); } }
 @keyframes lm-point { to { outline-color: transparent; } }
 @media (prefers-reduced-motion: reduce) { .lm-row[data-point] * { animation: none !important; } }
 

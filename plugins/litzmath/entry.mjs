@@ -1,7 +1,7 @@
 // 계산식 줄의 입력을 돕는 글자 처리. 화면과 검사가 함께 쓰며 React에 기대지 않는다.
 
 import { present, resultText } from './calc/evaluate.mjs';
-import { NAME_PATTERN, parseUnitText } from './calc/parse.mjs';
+import { NAME_PATTERN, parseLine, parseUnitText } from './calc/parse.mjs';
 import { lookupUnit, sameDims, KELVIN, normalizeSymbols } from './calc/units.mjs';
 
 const DEFINE = new RegExp(`^(\\s*${NAME_PATTERN.source.slice(1)}(?:\\([^()]*\\))?\\s*)=(?![=?])(\\s*[^\\s?=].*)$`, 'su');
@@ -17,6 +17,47 @@ export function asDefinition(text) {
 export function asTyped(text) {
   const typed = text.replace(':=', '=');
   return asDefinition(typed) === text ? typed : text;
+}
+
+// ── 처음 쓰는 사람이 흔히 하는 실수: 뜻이 하나로 읽히면 고친 꼴을 권한다.
+const KEYS = Object.fromEntries([...'ㅂqㅈwㄷeㄱrㅅtㅛyㅕuㅑiㅐoㅔpㅁaㄴsㅇdㄹfㅎgㅗhㅓjㅏkㅣlㅋzㅌxㅊcㅍvㅠbㅜnㅡmㅃQㅉWㄸEㄲRㅆTㅒOㅖP'.matchAll(/(.)([A-Za-z])/gu)].map(([, jamo, key]) => [jamo, key]));
+const KOREAN_UNITS = {
+  킬로미터: 'km', 센티미터: 'cm', 밀리미터: 'mm', 미터: 'm', 밀리초: 'ms', 초: 's', 분: 'min', 시간: 'h', 킬로그램: 'kg', 그램: 'g', 톤: 't', 리터: 'L',
+  밀리볼트: 'mV', 킬로볼트: 'kV', 볼트: 'V', 밀리암페어: 'mA', 암페어: 'A', 킬로옴: 'kΩ', 옴: 'Ω', 킬로와트: 'kW', 와트: 'W', 뉴턴: 'N', 파스칼: 'Pa', 줄: 'J', 헤르츠: 'Hz', 퍼센트: '%', 프로: '%',
+};
+const KOREAN_UNIT = new RegExp(`(\\d\\s*)(${Object.keys(KOREAN_UNITS).join('|')})(?![\\p{L}\\d])`, 'gu');
+const readable = (text) => parseLine(asDefinition(text)).kind !== 'error';
+// 한글 상태로 친 단위는 대소문자를 알 수 없다. 아는 단위에서 찾는다.
+const unitCase = (typed) => [...TYPED_UNITS, ...UNIT_CHOICES].find((unit) => unit === typed) ?? [...TYPED_UNITS, ...UNIT_CHOICES].find((unit) => unit.toLowerCase() === typed.toLowerCase()) ?? typed;
+
+// 결과: { why, lines: [고친 줄…] } 또는 null
+export function repair(text) {
+  // ‘ㅑㄹ(…)’처럼 한글 상태로 친 함수는 함수 부르기로 읽히므로 따로 본다.
+  if (!text.trim() || (readable(text) && !/[ㄱ-ㅣ]\s*\(/u.test(text))) return null;
+  const parts = text.split(/\s*[,;]\s*(?=\p{L}[^,;=()]*=)/u);
+  if (parts.length > 1 && parts.every(readable)) return { why: '한 줄에 하나씩 씁니다.', lines: parts.map((part) => part.trim()) };
+  let next = text;
+  let why = null;
+  const latin = next.replace(/(\d\s*)?([ㄱ-ㅣ]+(?:[*/^]?[ㄱ-ㅣ\d]+)*)/gu, (_, digits = '', word) => {
+    const typed = [...word].map((letter) => KEYS[letter] ?? letter).join('');
+    return digits + (digits ? unitCase(typed) : typed);
+  });
+  if (latin !== next) [next, why] = [latin, '한글 상태로 친 글자가 있습니다. 한/영 키를 누르고 칩니다.'];
+  const units = next.replace(KOREAN_UNIT, (_, digits, unit) => digits + KOREAN_UNITS[unit]);
+  if (units !== next) [next, why] = [units, why ?? '단위는 기호로 씁니다.'];
+  if (!readable(next)) {
+    const [, name, value] = new RegExp(`^\\s*(${NAME_PATTERN.source.slice(1)})\\s*(?:[:：]\\s*|\\s)(?=[-+\\d.])(.+)$`, 'su').exec(next) ?? [];
+    if (name) [next, why] = [`${name} = ${value.trim()}`, why ?? '이름과 값 사이에 =를 씁니다.'];
+  }
+  if (!readable(next)) {
+    // 벡터: 대괄호를 빠뜨렸거나, 대괄호 안의 수를 띄어쓰기로만 나누었다.
+    const [, name, value] = /^([^=]*?):?=\s*([^=]+)$/su.exec(next) ?? [];
+    const inner = /^\s*\[([^,[\]]+)\]\s*$/su.exec(value ?? '')?.[1].trim().split(/\s+/u);
+    const list = inner?.length > 1 && inner.every((item) => /^[-+]?[\d.]+$/u.test(item)) ? inner.join(', ')
+      : value?.includes(',') && !/[[\]"]/u.test(value) ? value.trim() : null;
+    if (list) [next, why] = [`${name.trim()} = [${list}]`, why ?? '값 여러 개는 [ ] 안에 쉼표로 나누어 씁니다.'];
+  }
+  return why && readable(next) ? { why, lines: [next.trim()] } : null;
 }
 
 // 결과를 볼 단위를 바꾼다. unit이 비면 기본 단위로 둔다.
@@ -102,7 +143,7 @@ const FUNCTIONS = [
   { name: 'sum', insert: 'sum(', after: ')', hint: '합' },
   { name: 'length', insert: 'length(', after: ')', hint: '원소 수' },
   { name: 'vec', insert: 'vec(', after: ')', hint: '원소별 계산' },
-  { name: 'if', insert: 'if(', after: ', "적합", "초과")', hint: '조건에 따라 고르기' },
+  { name: 'if', insert: 'if(', after: ', "OK", "NOK")', hint: '조건, OK, NOK' },
   { name: 'pi', insert: 'π', after: '', hint: '원주율 π' },
 ];
 const TYPED_UNITS = ['m', 'mm', 'cm', 'km', 'μm', 's', 'ms', 'μs', 'min', 'h', 'kg', 'g', 'N', 'N*m', 'kN', 'Pa', 'kPa', 'MPa', 'bar', 'J', 'kJ', 'W', 'mW', 'kW', 'V', 'mV', 'kV', 'A', 'mA', 'μA', 'Ω', 'mΩ', 'kΩ', 'MΩ',
@@ -144,14 +185,14 @@ export function suggestions(text, caret, variables) {
     list.push(...greek);
   }
   const items = list.slice(0, 7);
-  if (!items.length || (items.length === 1 && items[0].label === word)) return null;
+  if (!items.length || (items.length === 1 && items[0].insert === word)) return null; // if → if( )처럼 이름이 같아도 채울 것이 있으면 보인다
   return { from, items };
 }
 
 // ‘/’로 여는 넣기 목록
 export const BLOCK_CHOICES = [
   { id: 'calc', kind: 'calc', label: '계산식', hint: '거리 = 120 m', text: '', keys: '계산식 수식 calc' },
-  { id: 'judge', kind: 'calc', label: '판정', hint: '기준과 견주어 적합·초과', text: '판정 := if(값 <= 기준, "적합", "초과")', select: [9, 10], keys: '판정 조건 if' },
+  { id: 'judge', kind: 'calc', label: '판정', hint: '기준과 견주어 OK·NOK', text: '판정 := if(값 <= 기준, "OK", "NOK")', select: [9, 10], keys: '판정 조건 if' },
   { id: 'function', kind: 'calc', label: '함수', hint: 'f(x) = …', text: 'f(x) := x', select: [8, 9], keys: '함수 function' },
   { id: 'table', kind: 'table', label: '계산 표', hint: '열마다 값이나 수식', keys: '계산표 계산 표 table' },
   { id: 'paragraph', kind: 'paragraph', label: '설명', hint: '본문 글', keys: '설명 글 문단 text' },
@@ -165,7 +206,7 @@ export function blockChoices(text) {
   return items.length ? items : null;
 }
 
-const BAD = /부적합|불합격|초과|미달|부족|위반|불만족|이탈|위험|불가|비정상|실패|^(?:ng|fail|failed|no)$/iu;
+const BAD = /부적합|불합격|초과|미달|부족|위반|불만족|이탈|위험|불가|비정상|실패|^(?:nok|not ok|ng|fail|failed|no)$/iu;
 const GOOD = /적합|합격|통과|만족|이내|정상|양호|안전|가능|충족|충분|^(?:ok|pass|passed|yes)$/iu;
 
 // 판정으로 읽히는 결과의 빛깔: 'ok' | 'bad' | null

@@ -21,6 +21,9 @@ test('조판: 식을 TeX로 옮겨도 묶음과 계산 순서가 그대로다', 
 });
 
 test('조판: 이름·단위·값의 글꼴과 간격', () => {
+  assert.equal(tex('R_par(a, b)'), `${treeTex(nameTree('R_par'))}(a,\\,b)`, '함수를 쓸 때도 정의와 같은 아래첨자로 그린다');
+  assert.match(tex('[a / b, c]'), /\\\\\[1\.1em\]/u, '벡터 안의 분수는 행 사이를 벌린다');
+  assert.doesNotMatch(tex('[a, b]'), /em\]/u);
   assert.equal(treeTex(nameTree('V_전원')), '{V}_{\\text{전원}}');
   assert.equal(treeTex(nameTree('거리')), '\\text{거리}');
   const inverse = one('a := 2 K^-1 * 3').implied;
