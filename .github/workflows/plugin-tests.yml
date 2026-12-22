@@ -39,22 +39,6 @@ jobs:
           done
           exit "$status"
 
-  meeting-notes-windows:
-    name: Meeting notes Windows tests
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: plugins/meeting-notes
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-      - run: npm ci
-      - run: npm test
-
   sdk-integration:
     name: PDF import SDK integration
     runs-on: ubuntu-latest
@@ -94,19 +78,4 @@ jobs:
           node --import "$loader" --test --test-reporter=tap pdf/test/*-host.test.mjs | tee "$report"
           grep -Fx '# tests 17' "$report"
           grep -Fx '# pass 17' "$report"
-          grep -Fx '# skipped 0' "$report"
-      - name: Run requirements SDK integration tests
-        working-directory: plugins/requirements
-        shell: bash
-        run: |
-          litzio="$GITHUB_WORKSPACE/litzio"
-          mkdir -p node_modules/@litzio
-          ln -s "$litzio/packages/plugin-sdk" node_modules/@litzio/plugin-sdk
-          loader=$(cd "$litzio" && node --input-type=module -e 'console.log(import.meta.resolve("tsx"))')
-          export REQUIREMENTS_TEST_CLI_ARGS
-          REQUIREMENTS_TEST_CLI_ARGS=$(node -p 'JSON.stringify(process.argv.slice(1))' -- --import "$loader" "$litzio/packages/cli/src/cli.ts")
-          report="$RUNNER_TEMP/requirements-sdk.tap"
-          node --import "$loader" --test --test-reporter=tap test/*-host.test.mjs | tee "$report"
-          grep -Fx '# tests 4' "$report"
-          grep -Fx '# pass 4' "$report"
           grep -Fx '# skipped 0' "$report"

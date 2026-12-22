@@ -12,15 +12,9 @@ body:
     attributes:
       label: "영역"
       options:
-        - "can-log"
         - "document-import"
-        - "engineering-lifecycle"
-        - "jira-dashboard"
-        - "meeting-notes"
-        - "requirements"
         - "catalog"
         - "docs"
-        - "contracts"
     validations:
       required: true
   - type: "textarea"
