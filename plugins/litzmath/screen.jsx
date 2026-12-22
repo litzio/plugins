@@ -1,6 +1,9 @@
 import styleText from './screen-style.mjs';
+import typesetStyle from './typeset-style.mjs';
 import { evaluateSheet, resultText } from './calc/evaluate.mjs';
-import { expressionTree, lineTree, nameTree, valueTree, vectorTree } from './calc/mathml.mjs';
+import { expressionTree, nameTree, valueTree } from './calc/mathml.mjs';
+import { asDefinition, blockChoices, literalSpan, scrubbed, suggestions, unitChoices, verdictTone, withResultUnit } from './entry.mjs';
+import { treeTex, typeset, typesetSource } from './typeset.mjs';
 import { parseExpression } from './calc/parse.mjs';
 import { authoringFor, authoringImages, keptOnSave, savedContent } from './document-model.mjs';
 import {
@@ -16,33 +19,9 @@ const HISTORY_LIMIT = 200;
 const COALESCE_MS = 1500;
 const TITLE_KEY = 'title';
 
-const HELP = '계산식은 ‘거리 := 120 m’처럼 :=로 정의하고, ‘v := 거리 / t = ? km/h’처럼 = ? 뒤에 보고 싶은 단위를 적습니다. '
-  + '단위는 숫자 바로 뒤에 붙여 씁니다. 벡터는 [20, 24, 30] s, 원소는 t[2], 원소별 계산은 vec(거리 / t)입니다. '
-  + '함수는 f(x) := …, 조건은 if(조건, 참일 때, 거짓일 때)입니다. 계산 표의 열 이름은 그 아래에서 벡터로 씁니다. '
-  + 'Enter 새 계산식, Alt+↑/↓ 옮기기, Shift+F10 줄 동작, Ctrl+Z 되돌리기, Ctrl+S 저장.';
-
-const PALETTE = [
-  { label: ':=', insert: ' := ', name: '정의 기호 := 넣기' },
-  { label: '= ?', insert: ' = ? ', name: '결과 보기 = ? 넣기' },
-  { label: 'xʸ', insert: '^', name: '거듭제곱 ^ 넣기' },
-  { label: '√', insert: '√(', after: ')', name: '제곱근 넣기' },
-  { label: 'ln', insert: 'ln(', after: ')', name: '자연로그 넣기' },
-  { label: 'π', insert: 'π', name: '원주율 π 넣기' },
-  { label: 'x₁', insert: '_', name: '이름의 아래첨자 _ 넣기' },
-  { label: '[ ]', insert: '[', after: ']', name: '벡터 [ ] 넣기' },
-  { label: 'x₍ᵢ₎', insert: '[', after: ']', name: '원소 번호 [ ] 넣기 (예: t[2])' },
-  { label: 'vec', insert: 'vec(', after: ')', name: '원소별 계산 vec( ) 넣기' },
-  { label: 'f(x)', insert: 'f(x) := ', name: '함수 정의 넣기' },
-  { label: 'if', insert: 'if(', after: ', "예", "아니오")', name: '조건 if( ) 넣기' },
-  { label: '≤', insert: ' ≤ ', name: '작거나 같다 ≤ 넣기' },
-  { label: '≥', insert: ' ≥ ', name: '크거나 같다 ≥ 넣기' },
-  { label: '" "', insert: '"', after: '"', name: '글자 따옴표 넣기' },
-  { label: '%', insert: ' %', name: '퍼센트 넣기' },
-  { label: 'μ', insert: 'μ', name: '마이크로 μ 넣기' },
-  { label: 'Ω', insert: 'Ω', name: '옴 Ω 넣기' },
-  { label: '°C', insert: ' °C', name: '섭씨 온도 °C 넣기' },
-  { label: 'Δ°C', insert: ' Δ°C', name: '섭씨 온도차 Δ°C 넣기' },
-];
+const HELP = '수식을 누르면 그 자리에서 고칩니다. ‘거리 = 120 m’처럼 쓰면 정의가 되고, ‘속력 = 거리 / 시간’처럼 쓰면 결과가 바로 붙습니다. '
+  + '결과를 누르면 단위를 바꾸고, 입력한 수를 좌우로 끌면 값이 바뀌며 아래 결과가 따라옵니다. 빈 줄에서 /를 누르면 설명·표·소제목을 넣습니다. '
+  + 'Enter 다음 줄, Tab 자동 완성, Alt+↑/↓ 옮기기, Shift+F10 줄 동작, Ctrl+Z 되돌리기, Ctrl+S 저장.';
 
 const ICONS = {
   undo: 'M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
@@ -52,19 +31,44 @@ const ICONS = {
   down: 'm6 9 6 6 6-6',
   right: 'm9 6 6 6-6 6',
   list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
+  plus: 'M12 5v14M5 12h14',
+  check: 'm5 12.5 4.5 4.5L19 7.5',
+  cross: 'm7 7 10 10M17 7 7 17',
 };
 
 function Icon({ name }) {
   return <svg className="lm-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d={ICONS[name]} /></svg>;
 }
 
-function mathElement(tree, key) {
-  if (typeof tree === 'string') return tree;
-  return React.createElement(tree.tag, { key, ...(tree.attrs ?? {}) }, ...tree.children.map((child, index) => mathElement(child, index)));
+// 조판한 수식. 화면 읽기 프로그램에는 옆의 입력칸과 결과 글자가 대신 읽힌다.
+function Tex({ tex, className }) {
+  return <span className={className ? `lm-tex ${className}` : 'lm-tex'} aria-hidden="true" dangerouslySetInnerHTML={{ __html: typeset(tex) }} />;
 }
 
-const math = (...children) => ({ tag: 'math', children: [{ tag: 'mrow', children }] });
-const mo = (text) => ({ tag: 'mo', children: [text] });
+// 한 줄을 왼쪽(이름)·오른쪽(식)으로 나눈다. 이어진 줄은 등호를 맞춰 세운다.
+function linePieces(parsed) {
+  if (!parsed) return null;
+  if (parsed.kind === 'def') return { left: treeTex(nameTree(parsed.name)), right: treeTex(expressionTree(parsed.expr)) };
+  if (parsed.kind === 'fn') return { left: `${treeTex(nameTree(parsed.name))}(${parsed.params.map((param) => treeTex(nameTree(param))).join(',\\,')})`, right: treeTex(expressionTree(parsed.expr)) };
+  if (parsed.kind !== 'eval') return null;
+  const whole = treeTex(expressionTree(parsed.expr));
+  return parsed.expr.t === 'name' ? { left: whole, right: null } : { left: null, right: whole };
+}
+
+const shownOf = (result) => (result?.status === 'ok' ? result.shown ?? result.implied ?? null : null);
+
+// 판정이나 글자로 나온 결과
+function Verdict({ shown }) {
+  const tone = verdictTone(shown);
+  return (
+    <span className="lm-verdict" data-tone={tone ?? undefined}>
+      {tone ? <Icon name={tone === 'ok' ? 'check' : 'cross'} /> : null}
+      {resultText(shown)}
+    </span>
+  );
+}
+
+const isWord = (shown) => 'text' in shown || 'bool' in shown;
 
 const isAbort = (error) => error?.name === 'AbortError';
 const isHeadingRow = (row) => row.kind === 'heading' || (row.kind === 'fixed' && row.block.type === 'heading');
@@ -82,9 +86,20 @@ const CHECK_TONE = { match: 'ok', mismatch: 'error', unsupported: 'warning', inc
 const CHECK_ORDER = { mismatch: 0, unsupported: 1, incomparable: 2 };
 const isQuiet = (check) => check.status === 'incomparable' && check.reason === 'no-stored';
 
-function formulaTree(text) {
+// 표 머리의 이름: 아래첨자를 살려 본문 글꼴로 쓴다.
+function headTitle(name) {
+  const at = name.indexOf('_');
+  return at > 0 && at < name.length - 1 ? <>{name.slice(0, at)}<sub>{name.slice(at + 1)}</sub></> : name;
+}
+
+const unitLabel = (unit) => unit.trim().replace(/\^(-?\d+)/gu, (_, digits) => [...digits].map((digit) => '⁰¹²³⁴⁵⁶⁷⁸⁹'[digit] ?? '⁻').join('')).replace(/\*/gu, '·');
+
+// 표 머리에는 식을 한눈에 볼 만큼만 쓴다. 글자로 답하는 판정 식은 갈림 대신 기준만 보인다.
+function formulaTex(text) {
   try {
-    return expressionTree(parseExpression(text.replace(/^\s*=(?!=)/u, '')));
+    const parsed = parseExpression(text.replace(/^\s*=(?!=)/u, ''));
+    if (parsed.t === 'call' && parsed.fn === 'if' && parsed.args.length === 3 && parsed.args.slice(1).every((arg) => arg.t === 'str')) return treeTex(expressionTree(parsed.args[0]), 'line');
+    return `= ${treeTex(expressionTree(parsed), 'line')}`;
   } catch {
     return null;
   }
@@ -115,27 +130,8 @@ function Notes({ ui, notes, refs, onJump }) {
   );
 }
 
-function CalcResult({ result, errorId }) {
-  if (!result || result.status === 'empty') return <div className="lm-result" />;
-  const formula = lineTree({ ...result, status: 'formula' });
-  const value = result.status === 'ok' && result.shown;
-  return (
-    <div className="lm-result">
-      {formula ? (
-        <div className="lm-math-line">
-          <span className="lm-math">{mathElement(formula)}</span>
-          {value ? (
-            <span className="lm-math lm-value">
-              <span aria-hidden="true">{mathElement(math(mo('='), valueTree(result.shown)))}</span>
-              <span className="lm-visually-hidden">결과 {resultText(result.shown)}</span>
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-      {result.status === 'error' ? <p className="lm-error" id={errorId}>{result.message}</p> : null}
-    </div>
-  );
-}
+// 목록이 열릴 때 한 번만 보이는 자리로 옮긴다.
+const showWhole = (element) => element?.scrollIntoView({ block: 'nearest' });
 
 function RowMenu({ ui, row, open, anchor, onOpen, onClose, actions }) {
   return (
@@ -152,7 +148,7 @@ function RowMenu({ ui, row, open, anchor, onOpen, onClose, actions }) {
       >
         <Icon name="more" />
       </ui.Button>
-      <ui.Popover anchor={open ? anchor : null} open={open} onOpenChange={(next, reason) => { if (!next) onClose(reason); }} label={row.kind === 'table' ? '표 동작' : '줄 동작'} side="bottom" align="end" compact>
+      {open ? <ui.Popover anchor={anchor} open onOpenChange={(next, reason) => { if (!next) onClose(reason); }} label={row.kind === 'table' ? '표 동작' : '줄 동작'} side="bottom" align="end" compact>
         <div className="lm-menu" role="group" aria-label={row.kind === 'table' ? '표 동작' : '줄 동작'}>
           {actions.map((action) => (action.separator
             ? <div key={action.id} className="lm-menu-separator" role="separator" />
@@ -162,7 +158,7 @@ function RowMenu({ ui, row, open, anchor, onOpen, onClose, actions }) {
               </ui.Button>
             )))}
         </div>
-      </ui.Popover>
+      </ui.Popover> : null}
     </div>
   );
 }
@@ -185,7 +181,10 @@ export default function Screen(props) {
   const [active, setActive] = useState(null); // 초점이 있는 행의 key
   const [selected, setSelected] = useState(null); // 표에서 고른 칸 { blockId, rowId, columnId }
   const [folded, setFolded] = useState(() => new Set()); // 접은 소제목의 id(화면에만 둔다)
-  const [tocAnchor, setTocAnchor] = useState(null);
+  const [tocOpen, setTocOpen] = useState(false); // 좁은 폭에서 펼친 목차
+  const [fileMenu, setFileMenu] = useState(null); // ‘파일’ 단추(목록을 열었을 때)
+  const [unitMenu, setUnitMenu] = useState(null); // { key, anchor } 결과의 단위를 고르는 중
+  const [typing, setTyping] = useState(null); // { key, caret, pick } 치고 있는 자리(자동 완성)
   const [imported, setImported] = useState(null); // MCDX 가져오기: { name, report, signature, keys }
   const [reportOpen, setReportOpen] = useState(true);
 
@@ -210,13 +209,55 @@ export default function Screen(props) {
   dirtyRef.current = dirty;
 
   // 계산: 계산식 줄과 계산 표를 위에서 아래로
-  const items = useMemo(() => (draft ? sheetItems(draft) : []), [draft]);
-  const results = useMemo(() => {
-    const evaluated = evaluateSheet(items.map((item) => (item.kind === 'calc' ? item.text : tableItem(item.block))));
-    return new Map(items.map((item, index) => [item.key, evaluated[index]]));
-  }, [items]);
+  // 고치고 있는 줄의 ‘이름 = 식’은 정의로 미리 읽는다. 줄을 떠나거나 저장할 때 글자도 := 로 바꾼다.
+  const items = useMemo(() => (draft ? sheetItems(draft).map((item) => (
+    item.kind === 'calc' && item.key === active ? { ...item, text: asDefinition(item.text) } : item)) : []), [draft, active]);
+  // 고치는 줄의 식이 아직 덜 써졌으면(구문 오류, 치다 만 이름) 아래 계산은 그 줄의 마지막 온전한 식으로 두고 옅게 보인다.
+  // 줄을 떠나면 쓴 그대로 계산한다. held: 그렇게 붙잡은 줄 아래의 key
+  const goodText = useRef(new Map());
+  const { results, held, unfinished } = useMemo(() => {
+    const run = (list) => evaluateSheet(list.map((item) => (item.kind === 'calc' ? item.text : tableItem(item.block))));
+    const evaluated = run(items);
+    const at = items.findIndex((item) => item.kind === 'calc' && item.key === active);
+    const waiting = new Set();
+    let typingKey = null;
+    if (at >= 0) {
+      const { key, text } = items[at];
+      const own = evaluated[at];
+      const partial = own.status !== 'ok' && (!linePieces(own.parsed) || /^정의되지 않은 이름/u.test(own.message ?? ''));
+      if (partial) typingKey = key;
+      if (!partial) goodText.current.set(key, text);
+      else if (goodText.current.has(key)) {
+        const kept = run(items.map((item, index) => (index === at ? { ...item, text: goodText.current.get(key) } : item)));
+        for (let index = at + 1; index < items.length; index += 1) {
+          if (JSON.stringify(kept[index]) === JSON.stringify(evaluated[index])) continue;
+          evaluated[index] = kept[index];
+          waiting.add(items[index].key);
+        }
+      }
+    }
+    return { results: new Map(items.map((item, index) => [item.key, evaluated[index]])), held: waiting, unfinished: typingKey };
+  }, [items, active]);
   const errorOf = (result) => (result?.status === 'error' ? 1 : result?.status === 'table' ? result.errors : 0);
-  const errorCount = useMemo(() => [...results.values()].reduce((sum, result) => sum + errorOf(result), 0), [results]);
+  // 아직 덜 친 줄은 오류로 세지 않는다. 줄을 떠나면 센다.
+  const errorCount = useMemo(() => [...results].reduce((sum, [key, result]) => sum + (key === unfinished ? 0 : errorOf(result)), 0), [results, unfinished]);
+
+  // 앞서 보인 결과와 달라진 자리는 잠깐 강조한다. 차례가 바뀔 때마다 표시를 새로 그려 한 번만 번쩍인다.
+  const seen = useRef(new Map());
+  const changes = useMemo(() => {
+    const next = new Map();
+    const note = (key, text) => {
+      const last = seen.current.get(key);
+      next.set(key, { text, stamp: last ? last.stamp + (last.text === text ? 0 : 1) : 0 });
+    };
+    for (const [key, result] of results) {
+      if (result?.status === 'table') {
+        result.columns.forEach((column, at) => column.cells.forEach((cell, index) => { if (cell?.formula !== undefined || cell?.shown) note(`${key}|${at}|${index}`, cell.shown ? resultText(cell.shown) : ''); }));
+      } else if (shownOf(result)) note(key, resultText(shownOf(result)));
+    }
+    seen.current = next;
+    return next;
+  }, [results]);
 
   // MCDX 대조: 계산 내용이 가져온 때와 같을 때만 줄마다 붙인다. 값을 고친 뒤에는 지금 값의 확인처럼 보이지 않게 뗀다.
   const importCurrent = Boolean(imported && imported.signature === calcSignature(items));
@@ -286,6 +327,9 @@ export default function Screen(props) {
     setDraftState(next);
     setFolded(new Set());
     setSelected(null);
+    setActive(null);
+    setTyping(null);
+    seen.current = new Map();
   }, []);
 
   const step = useCallback((from, to) => {
@@ -301,7 +345,26 @@ export default function Screen(props) {
   const undo = useCallback(() => step('past', 'future'), [step]);
   const redo = useCallback(() => step('future', 'past'), [step]);
 
+  // 줄을 떠난 뒤에도 초점은 계산서에 둔다. 밖으로 빠지면 Ctrl+Z·Ctrl+S가 이 화면에 오지 않는다.
+  const rootElement = useRef(null);
+  const rest = useCallback(() => rootElement.current?.focus({ preventScroll: true }), []);
+  // 브라우저의 되돌리기는 마지막에 친 입력칸만 몰래 바꾼다. 어디서 눌러도 계산서의 되돌리기로 바꾼다.
+  useEffect(() => {
+    const root = rootElement.current;
+    if (!root) return undefined;
+    const onBeforeInput = (event) => {
+      if (event.inputType !== 'historyUndo' && event.inputType !== 'historyRedo') return;
+      event.preventDefault();
+      if (event.inputType === 'historyUndo') undo();
+      else redo();
+    };
+    root.addEventListener('beforeinput', onBeforeInput, true);
+    return () => root.removeEventListener('beforeinput', onBeforeInput, true);
+  }, [undo, redo]);
+
   const revealRef = useRef(null); // 접힌 절을 펴는 함수(아래에서 정한다). 저장 전 확인이 쓴다.
+  const fromMenu = useRef(false);
+  const startEditRef = useRef(null);
   const requestFocus = useCallback((key, caret = 'end', scroll = false) => {
     if (key) focusRequest.current = { key, caret, scroll };
   }, []);
@@ -312,9 +375,18 @@ export default function Screen(props) {
     const element = fields.current.get(request.key);
     if (!element) return;
     focusRequest.current = null;
+    // 목록 창은 닫히면서 초점을 앞자리로 돌려놓는다. 목록에서 고른 일의 초점은 그 뒤에 한 번 더 옮긴다.
+    if (fromMenu.current) {
+      fromMenu.current = false;
+      setTimeout(() => { if (element.isConnected && document.activeElement !== element) startEditRef.current?.(request.key, request.caret); }, 60);
+    }
     element.focus();
     if (request.scroll) element.scrollIntoView?.({ block: 'center' });
     if (typeof element.value !== 'string') return;
+    if (Array.isArray(request.caret)) {
+      element.setSelectionRange?.(...request.caret);
+      return;
+    }
     const position = request.caret === 'start' ? 0 : typeof request.caret === 'number' ? request.caret : element.value.length;
     element.setSelectionRange?.(position, position);
   });
@@ -553,7 +625,17 @@ export default function Screen(props) {
     }
   }, [pickPath, invoke, saveDocument, adoptSaved, setCurrentFile, notify]);
 
+  // 줄의 ‘이름 = 식’을 계산식의 정의(:=)로 바꿔 적는다. 앞선 입력과 한 번에 되돌린다.
+  const settle = useCallback((key) => {
+    const row = key && draftRef.current ? rows(draftRef.current).find((item) => item.key === key && item.kind === 'calc') : null;
+    const text = row ? asDefinition(row.text) : null;
+    if (row && text !== row.text) commit(setText(draftRef.current, key, text), `text:${key}`);
+  }, [commit]);
+  const activeRef = useRef(null);
+  activeRef.current = active;
+
   const save = useCallback(async () => {
+    settle(activeRef.current);
     const current = sheetRef.current;
     if (!draftRef.current || busyRef.current) return false;
     // 다시 읽으면 뜻이 바뀌는 표 머리는 저장하지 않고 고칠 열로 옮겨 간다(초안은 그대로다).
@@ -581,7 +663,7 @@ export default function Screen(props) {
     } finally {
       setBusy(null);
     }
-  }, [createNew, invoke, adoptSaved, notify, requestFocus]);
+  }, [createNew, invoke, adoptSaved, notify, requestFocus, settle]);
 
   const saveRef = useRef(save);
   saveRef.current = save;
@@ -776,36 +858,6 @@ export default function Screen(props) {
     return true;
   }, [requestFocus, visible]);
 
-  const insertSymbol = useCallback((item) => {
-    const target = lastFocus.current;
-    const element = target && fields.current.get(target.key);
-    const calcRow = target && rows(draftRef.current).find((candidate) => candidate.key === target.key && candidate.kind === 'calc');
-    const tableField = target?.table;
-    if (!element || (!calcRow && !tableField)) {
-      const list = rows(draftRef.current);
-      const last = [...list].reverse().find((candidate) => candidate.kind === 'calc');
-      if (!last) {
-        const result = insertAfter(draftRef.current, list.at(-1)?.key ?? null, 'calc');
-        const withText = setText(result.draft, result.focus, item.insert.trim() + (item.after ?? ''));
-        commit(withText);
-        requestFocus(result.focus, item.insert.trim().length);
-        return;
-      }
-      lastFocus.current = { key: last.key, start: last.text.length, end: last.text.length };
-      insertSymbol(item);
-      return;
-    }
-    const value = element.value;
-    const start = Math.min(target.start ?? value.length, value.length);
-    const end = Math.min(target.end ?? start, value.length);
-    const chosen = value.slice(start, end);
-    const text = value.slice(0, start) + item.insert + chosen + (item.after ?? '') + value.slice(end);
-    commit(tableField ? tableField.apply(draftRef.current, text) : setText(draftRef.current, target.key, text));
-    const caret = start + item.insert.length + chosen.length;
-    lastFocus.current = { ...target, start: caret, end: caret };
-    requestFocus(target.key, caret);
-  }, [commit, requestFocus]);
-
   const fieldRef = (key) => (element) => {
     if (element) fields.current.set(key, element);
     else fields.current.delete(key);
@@ -817,10 +869,128 @@ export default function Screen(props) {
     if (event.type === 'focus' && active !== rowKey) setActive(rowKey);
   };
 
+  // 줄을 떠나면 그 줄은 완성된 수식으로 돌아간다. 창이 뒤로 가기만 했으면 그대로 둔다.
+  const leaveRow = (row) => (event) => {
+    if (event.currentTarget.contains(event.relatedTarget) || document.activeElement === event.target) return;
+    settle(row.key);
+    setActive((current) => (current === row.key ? null : current));
+    setTyping(null);
+  };
+
+  const startEdit = (key, caret = 'end') => {
+    const element = fields.current.get(key);
+    if (!element) return;
+    element.focus({ preventScroll: true });
+    if (Array.isArray(caret)) element.setSelectionRange(...caret);
+    else {
+      const at = caret === 'start' ? 0 : typeof caret === 'number' ? caret : element.value.length;
+      element.setSelectionRange(at, at);
+    }
+  };
+  startEditRef.current = startEdit;
+
+  // 입력한 수를 좌우로 끌어 바꾼다. 끌지 않고 누르기만 하면 그 수를 골라 고친다.
+  const lastGood = useRef(new Map()); // 줄마다 마지막으로 그린 수식
+  const drag = useRef(null);
+  const scrub = (row, span) => ({
+    onPointerDown: (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      drag.current = { x: event.clientX, text: row.text, span, moved: false };
+    },
+    onPointerMove: (event) => {
+      const from = drag.current;
+      if (!from) return;
+      const distance = event.clientX - from.x;
+      if (!from.moved && Math.abs(distance) < 5) return;
+      from.moved = true;
+      const steps = Math.trunc(distance / 6) * (event.shiftKey ? 10 : 1);
+      commit(setText(draftRef.current, row.key, from.text.slice(0, from.span.start) + scrubbed(from.span.raw, steps) + from.text.slice(from.span.end)), `scrub:${row.key}`);
+    },
+    onPointerUp: () => {
+      const from = drag.current;
+      drag.current = null;
+      if (from && !from.moved) startEdit(row.key, [from.span.start, from.span.end]);
+      else if (from) rest();
+    },
+    onPointerCancel: () => { drag.current = null; },
+  });
+
+  // ── 자동 완성과 ‘/’ 넣기 목록
+  const variablesAbove = (key) => {
+    const found = new Map();
+    for (const item of items) {
+      if (item.key === key) break;
+      const result = results.get(item.key);
+      if (item.kind === 'table') {
+        for (const column of result?.columns ?? []) if (column.name) found.set(column.name, column.shown ? resultText(column.shown) : '표의 열');
+      } else if (result?.parsed?.name) {
+        const value = result.status === 'ok' && result.value ? result.shown ?? result.implied ?? result.own : null;
+        found.set(result.parsed.name, result.parsed.kind === 'fn' ? `함수 (${result.parsed.params.join(', ')})` : value ? resultText(value) : '오류');
+      }
+    }
+    return [...found].map(([name, hint]) => ({ name, hint })).reverse();
+  };
+  const completionFor = (row, text) => {
+    if (!typing || typing.key !== row.key || active !== row.key) return null;
+    const blocks = blockChoices(text);
+    if (blocks) return { kind: 'block', items: blocks, pick: Math.min(Math.max(typing.pick, 0), blocks.length - 1) };
+    if (row.kind !== 'calc') return null;
+    const found = suggestions(text, typing.caret, variablesAbove(row.key));
+    return found ? { kind: 'word', ...found, pick: Math.min(typing.pick, found.items.length - 1) } : null;
+  };
+
+  const applyCompletion = (row, completion, item) => {
+    setTyping(null);
+    if (completion.kind === 'word') {
+      const element = fields.current.get(row.key);
+      const caret = typing?.caret ?? element.value.length;
+      const text = row.text.slice(0, completion.from) + item.insert + (item.after ?? '') + row.text.slice(caret);
+      commit(setText(draftRef.current, row.key, text), `text:${row.key}`);
+      requestFocus(row.key, completion.from + item.insert.length);
+      return;
+    }
+    const current = draftRef.current;
+    if (item.kind === 'calc' && row.kind === 'calc') {
+      commit(setText(current, row.key, item.text));
+      requestFocus(row.key, item.select ?? 'end');
+      return;
+    }
+    const added = insertAfter(current, row.key, item.kind);
+    let next = remove(added.draft, row.key).draft;
+    if (item.kind === 'calc') next = setText(next, added.focus, item.text);
+    commit(next);
+    requestFocus(focusKeyFor(next, added.focus), item.select ?? 'start');
+  };
+
   const onFieldKeyDown = (row) => (event) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const element = event.currentTarget;
     const { key } = row;
+    const text = row.kind === 'calc' ? row.text : row.block.text;
+    const completion = completionFor(row, text);
+    if (completion && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      const { length } = completion.items;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        setTyping({ ...typing, pick: completion.pick < 0 ? (step > 0 ? 0 : length - 1) : (completion.pick + step + length) % length });
+        return;
+      }
+      if ((event.key === 'Tab' && !event.shiftKey) || (event.key === 'Enter' && !event.shiftKey && completion.pick >= 0)) {
+        event.preventDefault();
+        applyCompletion(row, completion, completion.items[Math.max(completion.pick, 0)]);
+        return;
+      }
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      if (completion) setTyping(null);
+      else rest();
+      return;
+    }
     if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') {
       event.preventDefault();
       const button = element.closest('.lm-row')?.querySelector('[data-row-menu]');
@@ -834,6 +1004,7 @@ export default function Screen(props) {
     }
     if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
+      settle(key);
       insertBelow(key, 'calc');
       return;
     }
@@ -872,8 +1043,17 @@ export default function Screen(props) {
   };
 
   const changeText = (key) => (event) => {
-    commit(setText(draftRef.current, key, event.target.value), `text:${key}`);
-    lastFocus.current = { key, start: event.target.selectionStart, end: event.target.selectionEnd };
+    const { value, selectionStart, selectionEnd } = event.target;
+    // 빈 계산식 줄에 ‘# ’를 치면 소제목이 된다.
+    if (/^#{1,3} $/u.test(value) && rows(draftRef.current).some((row) => row.key === key && row.kind === 'calc')) {
+      const added = insertAfter(draftRef.current, key, 'heading');
+      commit(remove(added.draft, key).draft);
+      requestFocus(added.focus, 'start');
+      return;
+    }
+    commit(setText(draftRef.current, key, value), `text:${key}`);
+    lastFocus.current = { key, start: selectionStart, end: selectionEnd };
+    setTyping({ key, caret: selectionStart, pick: -1 });
   };
 
   // ── 계산 표 동작
@@ -997,6 +1177,14 @@ export default function Screen(props) {
   };
 
   // ── 머리
+  const openInTab = async () => {
+    try {
+      const opened = await openDocument({ path: sheet.path });
+      if (opened?.status === 'refused') notify('tab', opened.message || '문서 탭에서 열지 못했습니다.');
+    } catch (error) {
+      notify('tab', error?.message || '문서 탭에서 열지 못했습니다.');
+    }
+  };
   const log = history.current;
   let status = null;
   if (busy === 'opening') status = <ui.Status tone="progress" label="여는 중" />;
@@ -1021,20 +1209,19 @@ export default function Screen(props) {
     <>
       <ui.Button variant="ghost" size="icon" aria-label="되돌리기 (Ctrl+Z)" title="되돌리기 (Ctrl+Z)" disabled={!log.past.length} onClick={undo}><Icon name="undo" /></ui.Button>
       <ui.Button variant="ghost" size="icon" aria-label="다시 실행 (Ctrl+Y)" title="다시 실행 (Ctrl+Y)" disabled={!log.future.length} onClick={redo}><Icon name="redo" /></ui.Button>
-      {sheet?.path ? (
-        <ui.Button variant="ghost" size="icon" aria-label="문서 탭에서 열기" title="문서 탭에서 열기" onClick={async () => {
-          try {
-            const opened = await openDocument({ path: sheet.path });
-            if (opened?.status === 'refused') notify('tab', opened.message || '문서 탭에서 열지 못했습니다.');
-          } catch (error) {
-            notify('tab', error?.message || '문서 탭에서 열지 못했습니다.');
-          }
-        }}><Icon name="open" /></ui.Button>
-      ) : null}
       {external === 'changed' && sheet?.path ? <ui.Button onClick={reload}>다시 읽기</ui.Button> : null}
-      <ui.Button onClick={pickAndOpen} disabled={Boolean(busy)}>문서 열기</ui.Button>
-      <ui.Button onClick={pickAndImport} disabled={Boolean(busy)}>MCDX 가져오기</ui.Button>
-      <ui.Button onClick={() => startNew(BLANK)} disabled={Boolean(busy)}>새 계산서</ui.Button>
+      <ui.Button variant="ghost" aria-haspopup="dialog" aria-expanded={Boolean(fileMenu)} onClick={(event) => setFileMenu(fileMenu ? null : event.currentTarget)}>
+        파일 <Icon name="down" />
+      </ui.Button>
+      <ui.Popover anchor={fileMenu} open={Boolean(fileMenu)} onOpenChange={(next) => { if (!next) setFileMenu(null); }} label="파일" side="bottom" align="end" compact>
+        <div className="lm-menu" role="group" aria-label="파일">
+          {sheet?.path ? <ui.Button variant="ghost" size="sm" onClick={() => { setFileMenu(null); return openInTab(); }}>문서 탭에서 열기</ui.Button> : null}
+          {sheet?.path ? <div className="lm-menu-separator" role="separator" /> : null}
+          <ui.Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => { setFileMenu(null); return startNew(BLANK); }}>새 계산서</ui.Button>
+          <ui.Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => { setFileMenu(null); return pickAndOpen(); }}>문서 열기</ui.Button>
+          <ui.Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => { setFileMenu(null); return pickAndImport(); }}>MCDX 가져오기</ui.Button>
+        </div>
+      </ui.Popover>
       <ui.Button variant="default" onClick={save} disabled={Boolean(busy) || (sheet?.path !== null && !dirty)}>저장</ui.Button>
     </>
   ) : null;
@@ -1061,7 +1248,7 @@ export default function Screen(props) {
     const list = importCurrent ? importChecks.get(rowKey)?.filter(({ check }) => !isQuiet(check)) : null;
     if (!list?.length) return null;
     return (
-      <div className="lm-notes">
+      <div className="lm-notes" data-quiet={list.every(({ check }) => check.status === 'match') ? 'true' : undefined}>
         {list.map(({ check, cause }) => (
           <p className="lm-note lm-import-note" data-kind="import" data-status={check.status} key={check.id}>
             <span className="lm-import-tag" data-tone={CHECK_TONE[check.status]}>{CHECK_LABEL[check.status]}</span>
@@ -1179,6 +1366,10 @@ export default function Screen(props) {
     const dataRows = hasData
       ? block.rows.map((item, index) => ({ id: item.id, index, cells: item.cells }))
       : Array.from({ length: rowCount }, (_, index) => ({ id: index, index, cells: {} }));
+    // 수가 든 열은 자릿수가 맞게 오른쪽에 맞춘다.
+    const numeric = columns.map((_, at) => (columnResults[at]?.cells ?? []).some((cell) => cell?.shown && 'value' in cell.shown));
+    // 단위가 머리에 있으면 칸에는 수만 쓴다.
+    const cellText = (shown, column) => (column.unit.trim() && 'value' in shown ? resultText({ ...shown, factors: [] }) : resultText(shown));
     const go = (rowIndex, columnIndex, caret) => {
       const column = columns[columnIndex];
       if (!column) return false;
@@ -1254,6 +1445,8 @@ export default function Screen(props) {
       const key = headKey(block.id, column.id, field);
       const apply = (current, text) => setColumn(current, block.id, column.id, field, text);
       return (
+        <label className="lm-head-field">
+          <span>{{ name: '이름', unit: '단위', formula: '수식' }[field]}</span>
         <input
           ref={fieldRef(key)}
           className={`lm-cell-input lm-head-${field}`}
@@ -1270,60 +1463,43 @@ export default function Screen(props) {
           onSelect={remember(key, row.key, { apply })}
           onKeyDown={gridKeyDown(-1, columnIndex, field)}
         />
+        </label>
       );
     };
 
     const columnName = (column, columnIndex) => column.name.trim() || `${columnIndex + 1}열`;
     const detail = (() => {
-      if (!pick) return null;
+      if (!pick || active !== row.key) return null;
       const columnIndex = tableColumnAt(block, pick.columnId);
       const column = columns[columnIndex];
       const columnResult = columnResults[columnIndex];
       if (!column || !columnResult) return null;
       const rowIndex = pick.rowId === null ? -1 : hasData ? tableRowAt(block, pick.rowId) : Number(pick.rowId);
       const cell = rowIndex >= 0 ? columnResult.cells[rowIndex] : null;
-      const nameNode = column.name.trim() ? nameTree(column.name.trim()) : { tag: 'mi', children: [columnName(column, columnIndex)] };
+      const nameTex = column.name.trim() ? treeTex(nameTree(column.name.trim())) : `\\text{${columnIndex + 1}열}`;
       const parts = [];
       if (rowIndex >= 0) {
-        const element = { tag: 'msub', children: [nameNode, { tag: 'mrow', children: [mo('['), { tag: 'mn', children: [String(rowIndex + 1)] }, mo(']')] }] };
         const input = column.formula === null ? String(block.rows[rowIndex]?.cells[column.id] ?? '').trim() : null;
+        const words = cell?.status === 'ok' && isWord(cell.shown);
         parts.push(
           <span className="lm-detail-item" key="cell">
-            <span className="lm-math" aria-hidden="true">{mathElement(math(element, ...(cell?.status === 'ok' ? [mo('='), valueTree(cell.shown)] : [])))}</span>
+            <Tex tex={`{${nameTex}}_{[${rowIndex + 1}]}${cell?.status === 'ok' && !words ? `= ${treeTex(valueTree(cell.shown))}` : ''}`} />
+            {words ? <Verdict shown={cell.shown} /> : null}
             <span className="lm-visually-hidden">{`${columnName(column, columnIndex)}의 ${rowIndex + 1}번째 원소${cell?.status === 'ok' ? ` ${resultText(cell.shown)}` : ''}`}</span>
             {input && cell?.formula ? <span className="lm-detail-input">입력 {input}</span> : null}
           </span>,
         );
         if (cell?.status === 'error') parts.push(<span className="lm-error" key="error">{cell.message}</span>);
       }
-      if (column.formula !== null) {
-        const tree = formulaTree(column.formula);
-        if (tree) {
-          parts.push(
-            <span className="lm-detail-item" key="formula">
-              <span className="lm-detail-label">수식</span>
-              <span className="lm-math">{mathElement(math(nameNode, mo('='), tree))}</span>
-            </span>,
-          );
-        }
-      }
       if (columnResult.status === 'pending') parts.push(<span className="lm-detail-label" key="pending">{`${columnName(column, columnIndex)}: ${columnResult.message}`}</span>);
-      if (columnResult.status === 'ok' && columnResult.shown) {
-        parts.push(
-          <span className="lm-detail-item lm-detail-vector" key="vector">
-            <span className="lm-math" aria-hidden="true">{mathElement(math(nameNode, mo('='), valueTree(columnResult.shown)))}</span>
-            <span className="lm-visually-hidden">{`${columnName(column, columnIndex)} = ${resultText(columnResult.shown)}`}</span>
-          </span>,
-        );
-      }
       return parts.length ? <div className="lm-table-detail" aria-live="polite">{parts}</div> : null;
     })();
 
     return (
-      <div className="lm-row" key={row.key} id={`${uid}-row-${row.key}`}>
+      <div className="lm-row lm-row-table" key={row.key} id={`${uid}-row-${row.key}`} data-editing={active === row.key ? 'true' : undefined} data-held={held.has(row.key) ? 'true' : undefined} onBlur={leaveRow(row)}>
         <div className="lm-table" role="group" aria-label={label ? `계산 표: ${label}` : '계산 표'}>
           <div className="lm-table-scroll">
-            <table className="lm-grid">
+            <table className="lm-grid" style={columns.length < 4 ? { width: 'auto', minWidth: `${columns.length * 25}%` } : undefined}>
               <thead>
                 <tr>
                   <th className="lm-grid-index" scope="col"><span className="lm-visually-hidden">행 번호</span></th>
@@ -1332,12 +1508,36 @@ export default function Screen(props) {
                     const invalid = columnResult?.status === 'error';
                     const errorId = `${uid}-col-${column.id}`;
                     const name = columnName(column, columnIndex);
+                    const editingHead = active === row.key && pick?.columnId === column.id && pick.rowId === null;
+                    const formula = column.formula === null ? null : formulaTex(column.formula);
                     return (
-                      <th scope="col" key={column.id} className="lm-grid-head" data-formula={column.formula !== null ? 'true' : undefined} aria-invalid={invalid ? true : undefined}>
+                      <th
+                        scope="col"
+                        key={column.id}
+                        className="lm-grid-head"
+                        data-editing={editingHead ? 'true' : undefined}
+                        data-numeric={numeric[columnIndex] ? 'true' : undefined}
+                        data-formula={column.formula !== null ? 'true' : undefined}
+                        aria-invalid={invalid ? true : undefined}
+                        onMouseDown={(event) => {
+                          if (event.target.closest?.('input')) return;
+                          event.preventDefault();
+                          startEdit(headKey(block.id, column.id, event.target.closest?.('.lm-head-formula-view') ? 'formula' : 'name'));
+                        }}
+                      >
+                        <div className="lm-head-view" aria-hidden="true">
+                          <span className="lm-head-title">
+                            {column.name.trim() ? <span>{headTitle(column.name.trim())}</span> : <span className="lm-placeholder">이름 없음</span>}
+                            {column.unit.trim() ? <span className="lm-head-unit-view">{unitLabel(column.unit)}</span> : null}
+                          </span>
+                          {column.formula !== null ? (
+                            <span className="lm-head-formula-view">{formula ? <Tex tex={formula} /> : <span className="lm-placeholder">= {column.formula || '수식'}</span>}</span>
+                          ) : null}
+                        </div>
                         <div className="lm-head-fields">
-                          {headField(column, columnIndex, 'name', '이름', `${columnIndex + 1}열 이름`)}
-                          {headField(column, columnIndex, 'unit', '단위', `${name} 열 단위`)}
-                          {column.formula !== null ? headField(column, columnIndex, 'formula', '수식 (예: 거리 / t)', `${name} 열 수식`) : null}
+                          {headField(column, columnIndex, 'name', '예: 시간', `${columnIndex + 1}열 이름`)}
+                          {headField(column, columnIndex, 'unit', '예: s', `${name} 열 단위`)}
+                          {column.formula !== null ? headField(column, columnIndex, 'formula', '예: 거리 / t', `${name} 열 수식`) : null}
                         </div>
                         {invalid ? <p className="lm-cell-error" id={errorId}>{columnResult.message}</p> : null}
                       </th>
@@ -1354,9 +1554,10 @@ export default function Screen(props) {
                       const cell = columnResults[columnIndex]?.cells[item.index];
                       const chosen = pick && pick.rowId === item.id && pick.columnId === column.id;
                       const name = columnName(column, columnIndex);
+                      const change = changes.get(`${block.id}|${columnIndex}|${item.index}`);
                       if (column.formula !== null) {
                         return (
-                          <td key={column.id} className="lm-grid-cell" data-kind="formula" data-selected={chosen ? 'true' : undefined}>
+                          <td key={column.id} className="lm-grid-cell" data-kind="formula" data-numeric={numeric[columnIndex] ? 'true' : undefined} data-selected={chosen && active === row.key ? 'true' : undefined}>
                             <div
                               ref={fieldRef(key)}
                               className="lm-cell-output"
@@ -1365,12 +1566,15 @@ export default function Screen(props) {
                               aria-readonly="true"
                               aria-label={`${name} ${item.index + 1}행 (수식 결과)`}
                               aria-invalid={cell?.status === 'error' ? true : undefined}
-                              data-tone={cell?.shown && 'bool' in cell.shown ? String(cell.shown.bool) : undefined}
                               title={cell?.status === 'error' ? cell.message : undefined}
                               onFocus={() => { setSelected({ blockId: block.id, rowId: item.id, columnId: column.id }); if (active !== row.key) setActive(row.key); }}
                               onKeyDown={gridKeyDown(item.index, columnIndex, null)}
                             >
-                              {cell?.status === 'ok' ? resultText(cell.shown) : cell?.status === 'error' ? '오류' : ''}
+                              {cell?.status === 'ok' ? (
+                                <span key={change?.stamp ?? 0} className="lm-cell-value" data-changed={change?.stamp ? 'true' : undefined}>
+                                  {isWord(cell.shown) ? <Verdict shown={cell.shown} /> : cellText(cell.shown, column)}
+                                </span>
+                              ) : cell?.status === 'error' ? '오류' : ''}
                             </div>
                           </td>
                         );
@@ -1380,11 +1584,11 @@ export default function Screen(props) {
                       const computed = cell?.status === 'ok' && cell.formula && !(chosen && active === row.key);
                       const apply = (current, text) => setCell(current, block.id, item.id, column.id, text);
                       return (
-                        <td key={column.id} className="lm-grid-cell" data-kind={raw.trim().startsWith('=') ? 'expr' : undefined} data-selected={chosen ? 'true' : undefined}>
+                        <td key={column.id} className="lm-grid-cell" data-kind={raw.trim().startsWith('=') ? 'expr' : undefined} data-numeric={numeric[columnIndex] ? 'true' : undefined} data-selected={chosen && active === row.key ? 'true' : undefined}>
                           <input
                             ref={fieldRef(key)}
                             className="lm-cell-input"
-                            value={computed ? resultText(cell.shown) : raw}
+                            value={computed ? cellText(cell.shown, column) : raw}
                             aria-label={`${name} ${item.index + 1}행`}
                             aria-invalid={cell?.status === 'error' ? true : undefined}
                             title={cell?.status === 'error' ? cell.message : raw.trim().startsWith('=') ? raw : undefined}
@@ -1407,11 +1611,13 @@ export default function Screen(props) {
             </table>
           </div>
           <div className="lm-table-foot">
-            {hasData ? <ui.Button variant="ghost" size="sm" onClick={() => addTableRow(block.id, block.rows.length, pick?.columnId)}>행 추가</ui.Button> : null}
-            <ui.Button variant="ghost" size="sm" onClick={() => addTableColumn(block.id, columns.length)}>값 열 추가</ui.Button>
-            <ui.Button variant="ghost" size="sm" onClick={() => addTableColumn(block.id, columns.length, '')}>수식 열 추가</ui.Button>
+            <span className="lm-table-tools">
+              {hasData ? <ui.Button variant="ghost" size="sm" onClick={() => addTableRow(block.id, block.rows.length, pick?.columnId)}><Icon name="plus" />행<span className="lm-visually-hidden"> 추가</span></ui.Button> : null}
+              <ui.Button variant="ghost" size="sm" onClick={() => addTableColumn(block.id, columns.length)}><Icon name="plus" />값 열<span className="lm-visually-hidden"> 추가</span></ui.Button>
+              <ui.Button variant="ghost" size="sm" onClick={() => addTableColumn(block.id, columns.length, '')}><Icon name="plus" />수식 열<span className="lm-visually-hidden"> 추가</span></ui.Button>
+            </span>
+            {detail}
           </div>
-          {detail}
           <Notes ui={ui} notes={notes} refs={refs} onJump={jumpTo} />
           {importNotes(row.key)}
         </div>
@@ -1421,6 +1627,75 @@ export default function Screen(props) {
   };
 
   // ── 본문
+  const toParagraph = (row) => {
+    const added = insertAfter(draftRef.current, row.key, 'paragraph');
+    commit(remove(setText(added.draft, added.focus, row.text.trim()), row.key).draft);
+    requestFocus(added.focus, 'end');
+  };
+
+  const renderCompletion = (row, completion) => {
+    if (!completion) return null;
+    return (
+      <div className="lm-complete" ref={showWhole} role="listbox" aria-label={completion.kind === 'block' ? '넣기' : '자동 완성'}>
+        {completion.items.map((item, at) => (
+          <div
+            key={item.id ?? `${item.kind}-${item.label}`}
+            className="lm-complete-item"
+            role="option"
+            aria-selected={at === completion.pick}
+            onMouseDown={(event) => { event.preventDefault(); applyCompletion(row, completion, item); }}
+          >
+            <span className="lm-complete-label">{item.label}</span>
+            <span className="lm-complete-hint">{item.hint}</span>
+          </div>
+        ))}
+        <div className="lm-complete-foot">{completion.kind === 'block' ? 'Enter 넣기' : 'Tab 완성'} · ↑↓ 고르기</div>
+      </div>
+    );
+  };
+
+  // 이 화면에서 고치지 않는 블록은 문서에서 보이는 모습대로 보인다.
+  const inline = (content) => (content ?? []).map((item, at) => {
+    if (item.kind === 'math') return <span key={at} dangerouslySetInnerHTML={{ __html: typeset(item.value) }} />;
+    if (item.kind === 'break') return <br key={at} />;
+    const inner = item.children ? inline(item.children) : item.text ?? item.value ?? item.label ?? '';
+    if (item.kind === 'strong') return <strong key={at}>{inner}</strong>;
+    if (item.kind === 'emphasis') return <em key={at}>{inner}</em>;
+    if (item.kind === 'code') return <code key={at}>{inner}</code>;
+    return <span key={at}>{inner}</span>;
+  });
+  const listView = ({ ordered, start, items }) => {
+    const List = ordered ? 'ol' : 'ul';
+    return <List className="lm-fixed-list" start={ordered && start ? start : undefined}>{items.map((item, at) => <li key={at}>{inline(item.content)}{item.list ? listView(item.list) : null}</li>)}</List>;
+  };
+  const fixedView = (block) => {
+    const view = block.view;
+    if (view?.type === 'equation') return <div className="lm-fixed-equation" dangerouslySetInnerHTML={{ __html: typesetSource(view.latex) }} />;
+    if (view?.type === 'figure' && view.src) return <figure className="lm-fixed-figure"><img src={view.src} alt={view.alt} />{view.caption?.length ? <figcaption>{inline(view.caption)}</figcaption> : null}</figure>;
+    if (view?.type === 'paragraph') return <p className="lm-fixed-paragraph">{inline(view.content)}</p>;
+    if (view?.type === 'heading') return <p className="lm-fixed-heading" data-level={block.level}>{block.text}</p>;
+    if (view?.type === 'list') return listView(view);
+    if (view?.type === 'table') {
+      return (
+        <figure className="lm-fixed-table">
+          {view.caption?.length ? <figcaption>{inline(view.caption)}</figcaption> : null}
+          <div className="lm-table-scroll"><table><tbody>
+            {view.rows.map((cells, at) => <tr key={at}>{cells.map((cell, index) => (cell.header ? <th key={index}>{inline(cell.content)}</th> : <td key={index}>{inline(cell.content)}</td>))}</tr>)}
+          </tbody></table></div>
+        </figure>
+      );
+    }
+    if (view?.type === 'quote') return <blockquote className="lm-fixed-quote">{inline(view.content)}</blockquote>;
+    if (view?.type === 'code') return <pre className="lm-fixed-code">{view.code}</pre>;
+    if (view?.type === 'divider') return <hr className="lm-fixed-divider" />;
+    return (
+      <p className="lm-fixed-note">
+        <span className="lm-fixed-label">{block.label}</span>
+        {block.text ? <span className="lm-fixed-text">{block.text}</span> : null}
+      </p>
+    );
+  };
+
   const renderRow = (row, index) => {
     const menuOpen = menu?.key === row.key;
     const rowMenu = (
@@ -1434,7 +1709,7 @@ export default function Screen(props) {
           setMenu(null);
           if (reason === 'escape' && row.kind !== 'fixed') setTimeout(() => (fields.current.get(lastFocus.current?.key) ?? fields.current.get(row.key))?.focus(), 0);
         }}
-        actions={menuOpen ? menuActions(row) : []}
+        actions={menuOpen ? menuActions(row).map((action) => (action.run ? { ...action, run: () => { fromMenu.current = true; return action.run(); } } : action)) : []}
       />
     );
     if (row.kind === 'table') return renderTable(row, rowMenu);
@@ -1454,9 +1729,8 @@ export default function Screen(props) {
       const { block } = row;
       return (
         <div className="lm-row" key={row.key} id={`${uid}-row-${row.key}`}>
-          <div className="lm-fixed" role="group" aria-label={`${block.label} (이 화면에서는 고치지 않음)`} title="이 블록은 문서 탭에서 고칩니다. 계산서는 자리와 내용을 그대로 둡니다.">
-            <span className="lm-fixed-label">{block.label}</span>
-            {block.text ? <span className="lm-fixed-text">{block.text}</span> : null}
+          <div className="lm-fixed" role="group" aria-label={`${block.label} (이 화면에서는 고치지 않음)`} title={`${block.label} · 문서 탭에서 고칩니다`}>
+            {fixedView(block)}
           </div>
           {rowMenu}
         </div>
@@ -1468,6 +1742,7 @@ export default function Screen(props) {
       onChange: changeText(row.key),
       onFocus: remember(row.key, row.key),
       onSelect: remember(row.key, row.key),
+      onCompositionEnd: (event) => setTyping({ key: row.key, caret: event.currentTarget.selectionStart, pick: -1 }),
       spellCheck: false,
     };
     if (row.kind === 'heading') {
@@ -1475,11 +1750,13 @@ export default function Screen(props) {
       const summary = visible.hidden.get(row.key);
       const title = row.block.text.trim() || '제목 없는 절';
       return (
-        <div className="lm-row lm-row-heading" key={row.key} id={`${uid}-row-${row.key}`} data-level={row.block.level}>
+        <div className="lm-row lm-row-heading" key={row.key} id={`${uid}-row-${row.key}`} data-level={row.block.level} onBlur={leaveRow(row)}>
           <div className="lm-heading">
+            <span className="lm-fold" data-folded={isFolded ? 'true' : undefined}>
             <ui.Button variant="ghost" size="icon" aria-expanded={!isFolded} aria-label={`‘${title}’ ${isFolded ? '펼치기' : '접기'}`} title={isFolded ? '펼치기' : '접기'} onClick={() => toggleFold(row.key)}>
               <Icon name={isFolded ? 'right' : 'down'} />
             </ui.Button>
+            </span>
             <input {...common} className="lm-field lm-field-heading" data-level={row.block.level} value={row.block.text} placeholder="소제목" aria-label="소제목" />
             {isFolded && summary ? (
               <span className="lm-fold-summary">
@@ -1494,8 +1771,9 @@ export default function Screen(props) {
     }
     if (row.kind === 'paragraph') {
       return (
-        <div className="lm-row" key={row.key} id={`${uid}-row-${row.key}`}>
-          <textarea {...common} spellCheck className="lm-field lm-field-paragraph" rows={1} value={row.block.text} placeholder="설명" aria-label="설명" />
+        <div className="lm-row lm-row-paragraph" key={row.key} id={`${uid}-row-${row.key}`} data-editing={active === row.key ? 'true' : undefined} onBlur={leaveRow(row)}>
+          <textarea {...common} spellCheck className="lm-field lm-field-paragraph" rows={1} value={row.block.text} placeholder="설명을 씁니다. /를 누르면 계산식·표를 넣습니다" aria-label="설명" />
+          {renderCompletion(row, completionFor(row, row.block.text))}
           {rowMenu}
         </div>
       );
@@ -1503,55 +1781,176 @@ export default function Screen(props) {
     const result = results.get(row.key);
     const errorId = `${uid}-error-${index}`;
     const invalid = result?.status === 'error';
-    const { notes, refs } = notesFor(row.key, result);
+    const editing = active === row.key;
+    const shown = shownOf(result);
+    const change = changes.get(row.key);
+    const empty = !row.text.trim() || (editing && row.text.startsWith('/')); // ‘/’는 넣기 목록을 여는 글자다
+    // 고치는 도중 식이 잠깐 덜 써졌으면 앞의 수식을 옅게 남겨 화면이 흔들리지 않게 한다.
+    let pieces = invalid && !linePieces(result.parsed) ? null : linePieces(result?.parsed);
+    const stale = !pieces && editing && !empty ? lastGood.current.get(row.key)?.pieces ?? null : null;
+    const { notes, refs } = stale ? lastGood.current.get(row.key) : notesFor(row.key, result);
+    if (pieces) lastGood.current.set(row.key, { pieces, notes, refs });
+    pieces ??= stale;
+    const span = pieces && !stale ? literalSpan(row.text, result.parsed) : null;
+    const sentence = invalid && !pieces && /\p{L}{2,} +\p{L}/u.test(row.text) && !/[:=*/^+⟪]/u.test(row.text);
     return (
-      <div className="lm-row" key={row.key} id={`${uid}-row-${row.key}`}>
-        <div className="lm-calc-wrap">
-          <div className="lm-calc">
-            <input
-              {...common}
-              className="lm-field lm-field-calc"
-              value={row.text}
-              placeholder="예: 거리 := 120 m"
-              aria-label="계산식"
-              aria-invalid={invalid ? true : undefined}
-              aria-describedby={invalid ? errorId : undefined}
-              autoComplete="off"
-              autoCapitalize="off"
-            />
-            <CalcResult result={result} errorId={errorId} />
-          </div>
-          <Notes ui={ui} notes={notes} refs={refs} onJump={jumpTo} />
-          {importNotes(row.key)}
+      <div className="lm-row lm-row-calc" key={row.key} id={`${uid}-row-${row.key}`} data-editing={editing ? 'true' : undefined} data-invalid={invalid && !editing ? 'true' : undefined} data-held={held.has(row.key) ? 'true' : undefined} onBlur={leaveRow(row)}>
+        <div
+          className="lm-eq"
+          data-stale={stale ? 'true' : undefined}
+          onMouseDown={(event) => {
+            if (event.button !== 0 || event.target.closest?.('button')) return;
+            event.preventDefault();
+            startEdit(row.key);
+          }}
+        >
+          {pieces?.left ? <Tex className="lm-left" tex={pieces.left} /> : null}
+          <span className={pieces?.left ? 'lm-right' : 'lm-right lm-whole'}>
+            {pieces?.right && !span ? <Tex tex={pieces.left ? `{}=${pieces.right}` : pieces.right} /> : null}
+            {span ? (
+              <>
+                <Tex tex="{}={}" />
+                <span className="lm-literal" title="끌어서 값을 바꿉니다 (Shift: 10배). 누르면 고칩니다" {...scrub(row, span)}><Tex tex={pieces.right} /></span>
+              </>
+            ) : null}
+            {!pieces && !empty ? <span className="lm-raw">{row.text}</span> : null}
+            {empty ? <span className="lm-raw lm-placeholder">{editing ? '새 계산식' : '빈 계산식'}</span> : null}
+            {shown ? (
+              <>
+                <Tex tex="{}={}" />
+                <button
+                  type="button"
+                  className="lm-value"
+                  tabIndex={-1}
+                  title={isWord(shown) ? undefined : '눌러서 단위 바꾸기'}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    if (isWord(shown) || !unitChoices(result.value).length) startEdit(row.key);
+                    else setUnitMenu(unitMenu?.key === row.key ? null : { key: row.key, anchor: event.currentTarget });
+                  }}
+                >
+                  <span key={change?.stamp ?? 0} className="lm-value-text" data-changed={change?.stamp ? 'true' : undefined}>
+                    {isWord(shown) ? <Verdict shown={shown} /> : <Tex tex={treeTex(valueTree(shown))} />}
+                  </span>
+                  <span className="lm-visually-hidden">결과 {resultText(shown)}</span>
+                </button>
+              </>
+            ) : null}
+          </span>
         </div>
+        <div className="lm-editor">
+          <input
+            {...common}
+            className="lm-field lm-field-calc"
+            value={row.text}
+            placeholder="식을 씁니다. / 를 누르면 설명·표를 넣습니다"
+            aria-label="계산식"
+            aria-invalid={invalid ? true : undefined}
+            aria-describedby={invalid ? errorId : undefined}
+            autoComplete="off"
+            autoCapitalize="off"
+          />
+          {renderCompletion(row, completionFor(row, row.text))}
+        </div>
+        {editing && (!invalid || empty) ? <p className="lm-hint" aria-hidden="true">{empty ? '예: 거리 = 120 m' : 'Enter 다음 줄 · Esc 마침'}</p> : null}
+        {invalid && !(editing && empty) ? (
+          <p className="lm-error" id={errorId}>
+            {result.message}
+            {sentence ? <button type="button" className="lm-link" onMouseDown={(event) => event.preventDefault()} onClick={() => toParagraph(row)}>설명으로 바꾸기</button> : null}
+          </p>
+        ) : null}
+        <Notes ui={ui} notes={notes} refs={refs} onJump={jumpTo} />
+        {importNotes(row.key)}
         {rowMenu}
       </div>
+    );
+  };
+
+  // 이어진 계산식은 한 묶음으로 그려 등호를 맞춘다.
+  const renderRows = () => {
+    const out = [];
+    let group = [];
+    let count = 0;
+    const flush = () => {
+      if (group.length) out.push(<div className="lm-eqs" key={`eqs-${count}`}>{group}</div>);
+      if (group.length) count += 1;
+      group = [];
+    };
+    visible.list.forEach((row, index) => {
+      if (row.kind === 'calc') group.push(renderRow(row, index));
+      else {
+        flush();
+        out.push(renderRow(row, index));
+      }
+    });
+    flush();
+    return out;
+  };
+
+  // 결과의 단위 고르기: 단위 이름만이 아니라 그 단위로 본 값을 보고 고른다.
+  const renderUnitMenu = () => {
+    const row = unitMenu ? rowList.find((item) => item.key === unitMenu.key) : null;
+    const result = row ? results.get(row.key) : null;
+    const shown = shownOf(result);
+    const now = shown ? resultText(shown) : '';
+    return (
+      <ui.Popover anchor={row ? unitMenu.anchor : null} open={Boolean(row && shown)} onOpenChange={(next) => { if (!next) setUnitMenu(null); }} label="결과 단위" side="bottom" align="start" compact>
+        <div className="lm-menu lm-unit-menu" role="group" aria-label="결과 단위">
+          {(row && shown ? unitChoices(result.value) : []).map((choice) => (
+            <ui.Button key={choice.unit} variant="ghost" size="sm" aria-pressed={choice.text === now} onClick={() => {
+              commit(setText(draftRef.current, row.key, withResultUnit(asDefinition(row.text), choice.unit)));
+              setUnitMenu(null);
+              rest();
+            }}>
+              <span className="lm-unit-value">{choice.text}</span>
+              {choice.text === now ? <Icon name="check" /> : null}
+            </ui.Button>
+          ))}
+        </div>
+      </ui.Popover>
     );
   };
 
   // 목차: 소제목 목록에서 고르면 그 절로 옮겨 간다(접혀 있으면 편다).
   const headings = rowList.filter(isHeadingRow);
   const goToHeading = (row) => {
-    setTocAnchor(null);
+    setTocOpen(false);
     reveal(row.key, true);
     if (row.kind === 'heading') requestFocus(row.key, 'end', true);
     else document.getElementById(`${uid}-row-${row.key}`)?.scrollIntoView({ block: 'center' });
     setHistoryVersion((value) => value + 1);
   };
   const minLevel = Math.min(...headings.map((row) => row.block.level));
+  // 절마다 오류와 기준을 벗어난 판정이 있는지
+  const marks = new Map();
+  for (const row of rowList) {
+    const section = layout.sectionOf.get(row.key);
+    if (!section) continue;
+    const mark = marks.get(section.key) ?? { errors: 0, bad: 0, ok: 0 };
+    const result = results.get(row.key);
+    mark.errors += row.key === unfinished ? 0 : errorOf(result);
+    const shownList = result?.status === 'table' ? result.columns.flatMap((column) => column.cells.map((cell) => cell?.shown)) : [shownOf(result)];
+    for (const shown of shownList) {
+      const tone = verdictTone(shown);
+      if (tone) mark[tone] += 1;
+    }
+    marks.set(section.key, mark);
+  }
+  const markLabel = ({ errors, bad, ok } = {}) => (errors ? { tone: 'error', text: `오류 ${errors}` } : bad ? { tone: 'bad', text: `벗어남 ${bad}` } : ok ? { tone: 'ok', text: '모두 통과' } : null);
 
   const lastKey = rowList.at(-1)?.key ?? null;
   return (
     <ui.ScreenLayout details={draft ? (sheet?.name ?? '새 계산서') : undefined} description={HELP} status={statusArea} actions={actions}>
+      <style>{typesetStyle}</style>
       <style>{styleText}</style>
       <ui.Notifications items={notifications} />
-      <div className="lm-root" onKeyDown={onRootKeyDown}>
+      <div className="lm-root" ref={rootElement} tabIndex={-1} onKeyDown={onRootKeyDown} data-rail={draft && headings.length > 1 ? 'true' : undefined}>
         {!draft && busy === 'opening' ? <ui.InPlaceStatus>문서를 여는 중입니다.</ui.InPlaceStatus> : null}
         {!draft && busy === 'importing' ? <ui.InPlaceStatus>MCDX 파일을 읽어 계산서로 옮기는 중입니다.</ui.InPlaceStatus> : null}
         {!draft && busy !== 'opening' && busy !== 'importing' ? (
           <ui.EmptyState
             title="계산서를 새로 만들거나 문서를 여세요"
-            description="리치오 문서를 계산서로 열면 설명과 단위가 있는 계산식·계산 표를 한 장에서 고치고 결과를 바로 봅니다. Mathcad Prime 파일(.mcdx)은 가져와 고칠 수 있는 계산서로 옮깁니다. 처음이면 예제로 시작해 값을 바꿔 보세요."
+            description="설명과 단위가 있는 수식을 문서처럼 쓰고 결과를 바로 봅니다. 처음이면 예제를 열어 값을 바꿔 보세요."
             action={(
               <div className="lm-add">
                 <ui.Button variant="default" onClick={() => startNew(BLANK)}>새 계산서</ui.Button>
@@ -1564,34 +1963,24 @@ export default function Screen(props) {
         ) : null}
         {draft ? (
           <>
-            <div className="lm-palette" role="toolbar" aria-label="기호 넣기">
-              {headings.length ? (
-                <>
-                  <ui.Button variant="ghost" size="sm" aria-haspopup="dialog" aria-expanded={Boolean(tocAnchor)} onClick={(event) => setTocAnchor(tocAnchor ? null : event.currentTarget)}>
-                    <Icon name="list" /> 목차
-                  </ui.Button>
-                  <ui.Popover anchor={tocAnchor} open={Boolean(tocAnchor)} onOpenChange={(next) => { if (!next) setTocAnchor(null); }} label="목차" side="bottom" align="start" compact>
-                    <nav className="lm-toc" aria-label="목차">
-                      {headings.map((row) => (
-                        <ui.Button key={row.key} variant="ghost" size="sm" onClick={() => goToHeading(row)}>
-                          <span className="lm-toc-item" style={{ paddingInlineStart: `${(row.block.level - minLevel) * 1}rem` }}>{(row.block.text || '').trim() || '제목 없는 절'}</span>
-                          {visible.hidden.get(row.key)?.errors ? <span className="lm-fold-errors">{` · 오류 ${visible.hidden.get(row.key).errors}`}</span> : null}
-                        </ui.Button>
-                      ))}
-                    </nav>
-                  </ui.Popover>
-                  <span className="lm-palette-sep" aria-hidden="true" />
-                </>
-              ) : null}
-              <span className="lm-palette-label" aria-hidden="true">넣기</span>
-              {PALETTE.map((item) => (
-                <ui.Button key={item.name} variant="ghost" size="sm" aria-label={item.name} title={item.name} onMouseDown={(event) => event.preventDefault()} onClick={() => insertSymbol(item)}>
-                  {item.label}
-                </ui.Button>
-              ))}
-            </div>
-            {renderImport()}
+            {headings.length > 1 ? (
+              <aside className="lm-rail" data-open={tocOpen ? 'true' : undefined}>
+                <button type="button" className="lm-rail-title" aria-expanded={tocOpen} onClick={() => setTocOpen((open) => !open)}><Icon name="list" />목차</button>
+                <nav className="lm-toc" aria-label="목차">
+                  {headings.map((row) => {
+                    const mark = markLabel(marks.get(row.key));
+                    return (
+                      <ui.Button key={row.key} variant="ghost" size="sm" onClick={() => goToHeading(row)}>
+                        <span className="lm-toc-item" style={{ paddingInlineStart: `${(row.block.level - minLevel) * 0.875}rem` }}>{(row.block.text || '').trim() || '제목 없는 절'}</span>
+                        {mark ? <i className="lm-toc-mark" data-tone={mark.tone} title={mark.text} aria-label={mark.text} /> : null}
+                      </ui.Button>
+                    );
+                  })}
+                </nav>
+              </aside>
+            ) : null}
             <div className="lm-sheet" ref={sheetElement}>
+              {renderImport()}
               <input
                 ref={fieldRef(TITLE_KEY)}
                 className="lm-title"
@@ -1611,13 +2000,24 @@ export default function Screen(props) {
                   }
                 }}
               />
-              {visible.list.map(renderRow)}
-              <div className="lm-add">
-                <ui.Button size="sm" onClick={() => insertBelow(lastKey, 'calc')}>계산식 넣기</ui.Button>
-                <ui.Button size="sm" onClick={() => insertBelow(lastKey, 'table')}>계산 표 넣기</ui.Button>
-                <ui.Button size="sm" onClick={() => insertBelow(lastKey, 'paragraph')}>설명 넣기</ui.Button>
-                <ui.Button size="sm" onClick={() => insertBelow(lastKey, 'heading')}>소제목 넣기</ui.Button>
+              {renderRows()}
+              <div
+                className="lm-tail"
+                onMouseDown={(event) => {
+                  if (event.target !== event.currentTarget) return;
+                  event.preventDefault();
+                  const last = rowList.at(-1);
+                  if (last?.kind === 'calc' && !last.text.trim()) startEdit(last.key);
+                  else insertBelow(lastKey, 'calc');
+                }}
+              >
+                <span className="lm-insert" role="group" aria-label="이어서 넣기">
+                  {[['calc', '계산식'], ['table', '계산 표'], ['paragraph', '설명'], ['heading', '소제목']].map(([kind, label]) => (
+                    <ui.Button key={kind} variant="ghost" size="sm" onClick={() => insertBelow(lastKey, kind)}><Icon name="plus" />{label}<span className="lm-visually-hidden"> 넣기</span></ui.Button>
+                  ))}
+                </span>
               </div>
+              {renderUnitMenu()}
             </div>
           </>
         ) : null}

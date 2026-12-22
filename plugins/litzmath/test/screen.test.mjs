@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild-wasm';
+import { EXAMPLE } from '../example.mjs';
+import { SPEED_SHEET } from './fixtures/speed-sheet.mjs';
 
 // 리치오 Host처럼 화면을 묶어 불러오고, JSX를 객체로 받아 그린다(실제 화면 확인은 따로 한다).
 async function loadScreen() {
@@ -48,6 +50,9 @@ function expand(node) {
   if (typeof node.type === 'function') return expand(node.type(node.props));
   return { ...node, props: { ...node.props, children: expand(node.props.children) } };
 }
+
+// 조판한 HTML을 모은 글자
+const markup = (tree) => [...walk(tree)].map((node) => node.props?.dangerouslySetInnerHTML?.__html ?? '').join('');
 
 function* walk(node) {
   if (Array.isArray(node)) {
@@ -96,20 +101,50 @@ test('화면: 빈 상태에서 예제로 시작하면 계산식과 결과가 그
   assert.deepEqual(statuses, ['저장 안 한 새 계산서']);
 
   const inputs = [...walk(tree)].filter((node) => node.type === 'input' && node.props['aria-label'] === '계산식').map((node) => node.props.value);
+  assert.deepEqual(inputs, EXAMPLE.blocks.filter((block) => block.kind === 'calc').flatMap((block) => block.code.split('\n')));
+  const body = textOf(tree);
+  assert.ok(body.includes('결과 0.01995 Ω·mm²/m'), body);
+  assert.ok(body.includes('결과 23.521 V'), '= ?를 쓰지 않은 정의도 계산한 값을 보인다');
+  assert.ok(body.includes('결과 적합'));
+  assert.ok(!body.includes('결과 24 V'), '적어 넣은 값을 결과로 되풀이하지 않는다');
+  assert.equal([...walk(tree)].filter((node) => node.props?.className === 'lm-error').length, 0);
+  assert.equal(unsaved.length, 0);
+});
+
+test('화면: 계산서를 열어 칸과 식을 고치면 결과·판정·오류가 함께 바뀐다', async () => {
+  const Screen = await loadScreen();
+  const { React, reset } = fakeReact();
+  const ui = new Proxy({}, { get: (_target, name) => name });
+  const props = {
+    React,
+    ui,
+    invoke: async (op) => { assert.equal(op, 'open'); return { path: '속력.md', name: '속력.md', revision: 'v1', title: SPEED_SHEET.title, blocks: SPEED_SHEET.blocks.map((block, origin) => ({ ...block, origin })) }; },
+    pickPath: async () => ({ path: '속력.md' }),
+    saveDocument: async () => { throw new Error('호출하지 않아야 합니다.'); },
+    openDocument: async () => ({ status: 'opened' }),
+    confirm: async () => true,
+    setCurrentFile: () => {},
+    setUnsaved: () => {},
+    language: 'ko',
+  };
+  const render = () => { reset(); return expand(Screen(props)); };
+  await button([...walk(render())].find((node) => node.type === 'EmptyState').props.action, '문서 열기').props.onClick();
+
+  let tree = render();
+  const inputs = [...walk(tree)].filter((node) => node.type === 'input' && node.props['aria-label'] === '계산식').map((node) => node.props.value);
   assert.deepEqual(inputs.slice(0, 3), ['거리 := 120 m', 'v_기준 := 7 m/s', 'v := vec(거리 / t) = ? m/s']);
   let body = textOf(tree);
   assert.ok(body.includes('결과 [6, 5, 4] m/s'), body);
   assert.ok(body.includes('결과 [21.6, 18, 14.4] km/h'));
-  assert.ok([...walk(tree)].some((node) => node.type === 'math'));
-  assert.ok([...walk(tree)].some((node) => node.type === 'mtable'), '벡터는 열벡터로 그린다');
-  assert.equal(unsaved.length, 0);
+  assert.ok(markup(tree).includes('class="katex"'));
+  assert.ok(markup(tree).includes('mtable'), '벡터는 열벡터로 그린다');
 
   // 계산 표: 머리의 이름·단위와 칸이 입력칸으로 보이고, 식 칸(= 0.5 min)은 계산한 값으로 보인다.
   const field = (label) => [...walk(render())].find((node) => node.type === 'input' && node.props['aria-label'] === label);
   assert.equal(field('1열 이름').props.value, '구간');
   assert.equal(field('t 열 단위').props.value, 's');
   assert.equal(field('t 2행').props.value, '24');
-  assert.equal(field('t 3행').props.value, '30 s');
+  assert.equal(field('t 3행').props.value, '30');
   const verdict = () => [...walk(render())].filter((node) => node.props?.['aria-label']?.startsWith('결과 ') && node.props['aria-label'].endsWith('(수식 결과)')).map(textOf);
   assert.deepEqual(verdict(), ['적합', '적합', '적합']);
 
@@ -137,7 +172,7 @@ test('화면: 빈 상태에서 예제로 시작하면 계산식과 결과가 그
   tree = render();
   const after = [...walk(tree)].find((node) => node.type === 'ScreenLayout');
   const counts = [...walk(after.props.status)].filter((node) => node.type === 'Status').map((node) => node.props.label);
-  assert.deepEqual(counts, ['계산 오류 5곳', '저장 안 한 새 계산서']);
+  assert.deepEqual(counts, ['계산 오류 5곳', '저장 안 됨']);
 });
 
 test('화면: 새 계산서에 넣은 계산 표에 값 없이 첫 열 이름만 써도 화면이 유지되고, 그 열을 쓰는 줄은 아직 계산할 수 없다고 보인다', async () => {

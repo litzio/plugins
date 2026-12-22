@@ -641,6 +641,22 @@ function redefineWarning(env, name, index) {
   };
 }
 
+// 결과를 묻지 않은 정의의 값. 식으로 정한 값은 implied(화면이 결과로 보인다), 적은 값 그대로면 own이다.
+const WRITTEN = new Set(['num', 'qty', 'str']);
+const isWritten = (expr) => {
+  if (expr.t === 'neg') return isWritten(expr.x);
+  if (expr.t === 'vecqty') return isWritten(expr.vec);
+  return expr.t === 'vec' ? expr.items.every(isWritten) : WRITTEN.has(expr.t);
+};
+function unasked(expr, value) {
+  try {
+    const shown = present(value);
+    return isWritten(expr) ? { own: shown } : { implied: shown };
+  } catch {
+    return {};
+  }
+}
+
 function evaluateLine(line, index, env, definedAt) {
   if (line.kind === 'empty') return { status: 'empty', parsed: line };
   const warnings = [];
@@ -681,7 +697,7 @@ function evaluateLine(line, index, env, definedAt) {
     const value = evaluate(line.expr, { scope, lane: null, depth: 0 });
     const shown = line.show ? present(value, line.show.unit) : null;
     if (line.kind === 'def') env.set(line.name, { value, at: index });
-    return { status: 'ok', parsed: line, shown, value, warnings, refs };
+    return { status: 'ok', parsed: line, shown, ...(line.show ? {} : unasked(line.expr, value)), value, warnings, refs };
   } catch (error) {
     if (!(error instanceof CalcError)) throw error;
     if (line.kind === 'def' || line.kind === 'fn') env.set(line.name, { error: true, at: index });

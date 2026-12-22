@@ -4,7 +4,9 @@
 
 [문서 가져오기](plugins/document-import/README.md)는 PDF와 워드 문서(.docx)를 리치오 문서로 옮기고 원본과 결과를 나란히 보여 준다. 첫 시도의 교훈은 [다시 만들기 기록](docs/lessons.md)에, 플랫폼에서 막힌 점은 [리치오에 모자란 것](docs/platform-gaps.md)에 적는다. 첫 시도의 코드는 태그 `archive/2026-11-16-first-attempt`에 있다.
 
-유지 관리를 중단한 플러그인 여섯 개는 [보관 태그 `archive/2026-12-22-six-plugins`](https://github.com/litzio/plugins/tree/archive/2026-12-22-six-plugins)에 있다.
+[리츠매스](plugins/litzmath/README.md)는 단위가 있는 계산식과 계산 표를 기술 문서처럼 읽고 그 자리에서 고친다. 아직 공식 배포처에는 올리지 않았다.
+
+유지 관리를 중단한 플러그인 다섯 개는 [보관 태그 `archive/2026-12-22-six-plugins`](https://github.com/litzio/plugins/tree/archive/2026-12-22-six-plugins)에 있다.
 
 [리츠심](https://github.com/litzio/litzsim)은 회로를 편집하고 시뮬레이션해 파형을 보여 준다. Windows x64 전용이다. 필요한 최소 플러그인 SDK 버전은 [외부 묶음 목록](catalog-external.txt)의 `local.litzsim` 행에서 확인한다.
 

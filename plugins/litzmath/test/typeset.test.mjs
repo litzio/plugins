@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { evaluateSheet, resultText } from '../calc/evaluate.mjs';
+import { expressionTree, nameTree, valueTree } from '../calc/mathml.mjs';
+import { parseExpression, parseLine } from '../calc/parse.mjs';
+import { asDefinition, blockChoices, literalSpan, scrubbed, suggestions, unitChoices, verdictTone, withResultUnit } from '../entry.mjs';
+import { treeTex, typeset } from '../typeset.mjs';
+
+const tex = (text, mode) => treeTex(expressionTree(parseExpression(text)), mode);
+const one = (...lines) => evaluateSheet(lines).at(-1);
+
+test('조판: 식을 TeX로 옮겨도 묶음과 계산 순서가 그대로다', () => {
+  assert.match(tex('(a + b) / c'), /^\\dfrac\{.*a\+b.*\}\{c\}$/u);
+  assert.equal(tex('a - (b - c)'), 'a-(b-c)');
+  assert.match(tex('sqrt(x^2 + 1)'), /^\\sqrt\{/u);
+  // 표 머리의 한 줄 분수는 괄호로 묶음을 지킨다.
+  assert.equal(tex('(a + b) / (c * d)', 'line'), '(a+b)\\,/\\,(c\\cdot d)');
+  assert.equal(tex('a * b / c', 'line'), 'a\\cdot b\\,/\\,c');
+  assert.equal(tex('a / (b / c)', 'line'), 'a\\,/\\,(b\\,/\\,c)');
+  assert.equal(tex('a / (b - c)', 'line'), 'a\\,/\\,(b-c)');
+});
+
+test('조판: 이름·단위·값의 글꼴과 간격', () => {
+  assert.equal(treeTex(nameTree('V_전원')), '{V}_{\\text{전원}}');
+  assert.equal(treeTex(nameTree('거리')), '\\text{거리}');
+  const inverse = one('a := 2 K^-1 * 3').implied;
+  assert.match(treeTex(valueTree(inverse)), /6\\,.*K.*\^\{.*-.*1/u, '1/K은 수에 붙어 읽히지 않게 지수로 쓴다');
+  assert.match(treeTex(valueTree(one('v := 120 m / (20 s)').implied)), /6\\,\\mathrm\{m\}.*\/.*\\mathrm\{s\}/u);
+});
+
+test('조판: 여러 꼴의 식이 오류 없이 그려지고 입력한 글자는 HTML로 해석되지 않는다', () => {
+  for (const text of ['if(a <= b, "적합", "초과")', '[1, 2, 3] m', 'a[2] + b_1.2', 'max(a, b)^2', '25 °C', '3 μm * 2 kΩ', 'abs(-x) + ln(y) * π', '"<img src=x onerror=alert(1)> \\\\ $ % # {}"']) {
+    const html = typeset(tex(text));
+    assert.ok(html.includes('class="katex"'), text);
+    assert.ok(!html.includes('katex-error'), text);
+    assert.ok(!html.includes('<img'), text);
+  }
+});
+
+test('결과: = ?를 쓰지 않은 식은 계산한 값을, 적어 넣은 값은 값만 따로 돌려준다', () => {
+  const [first, second] = evaluateSheet(['거리 := 120 m', 'v := 거리 / (20 s)']);
+  assert.ok(!first.implied);
+  assert.equal(resultText(first.own), '120 m');
+  assert.equal(resultText(second.implied), '6 m/s');
+  assert.ok(!second.shown);
+});
+
+test('입력: 이름 = 식은 정의로 읽고, 값 보기와 비교는 그대로 둔다', () => {
+  assert.equal(asDefinition('거리 = 120 m'), '거리 := 120 m');
+  assert.equal(asDefinition('v = 거리 / t'), 'v := 거리 / t');
+  for (const text of ['v = ? m/s', 'v =', 'v := 거리 / t = ? km/h', 'if(a == b, 1, 2)', 'a <= b', '']) assert.equal(asDefinition(text), text);
+});
+
+test('입력: 결과의 단위를 바꿔도 식과 값의 크기는 그대로다', () => {
+  const start = 'v := 120 m / (20 s)';
+  const { value } = one(start);
+  const choices = unitChoices(value);
+  assert.ok(choices.length > 1);
+  for (const { unit, text } of choices) {
+    const next = withResultUnit(start, unit);
+    assert.ok(next.startsWith(start), next);
+    const result = one(next);
+    assert.equal(resultText(result.shown), text);
+    assert.deepEqual(result.value.value ?? result.value.v, value.value ?? value.v);
+  }
+  assert.equal(withResultUnit('v := 120 m / (20 s) = ? km/h', 'm/s'), 'v := 120 m / (20 s) = ? m/s');
+});
+
+test('입력: 끌어서 바꾸는 수의 자리와 크기', () => {
+  const text = '길이 := -12.5 mm';
+  const span = literalSpan(text, parseLine(text));
+  assert.equal(text.slice(span.start, span.end), '-12.5');
+  assert.equal(literalSpan('v := a / 2', parseLine('v := a / 2')), null);
+  assert.equal(scrubbed('24', 1), '25');
+  assert.equal(scrubbed('0.75', -1), '0.74');
+  assert.ok(Number(scrubbed('3', -500)) > 0, '양수는 0 아래로 내려가지 않는다');
+});
+
+test('입력: 자동 완성은 위에서 정의한 이름·함수·단위를 자리에 맞게 권한다', () => {
+  const names = [{ name: 'V_전원', hint: '24 V' }, { name: '길이', hint: '8 m' }];
+  const at = (text) => suggestions(text, text.length, names)?.items.map((item) => item.label) ?? null;
+  assert.deepEqual(at('P = V_'), ['V_전원']);
+  assert.ok(at('x = 3 m').includes('mm'));
+  assert.equal(at('길'), null, '새로 짓는 이름에는 권하지 않는다');
+  assert.equal(at('판정 = if(a, "길'), null, '따옴표 안에는 권하지 않는다');
+  assert.deepEqual(blockChoices('/표')?.map((item) => item.id) ?? blockChoices('/계산 표')?.map((item) => item.id), ['table']);
+  assert.equal(blockChoices('a/b'), null);
+});
+
+test('판정: 부정하는 말이 먼저고, 판정이 아닌 글자에는 색을 두지 않는다', () => {
+  const tones = Object.fromEntries(['적합', '부적합', '합격', '불합격', '초과', 'OK', 'NG', '첫째'].map((text) => [text, verdictTone({ text })]));
+  assert.deepEqual(tones, { 적합: 'ok', 부적합: 'bad', 합격: 'ok', 불합격: 'bad', 초과: 'bad', OK: 'ok', NG: 'bad', 첫째: null });
+});
+
+test('결과: 이름이 든 벡터는 계산한 값을 보이고 수만 적은 벡터는 되풀이하지 않는다', () => {
+  const [, named, written] = evaluateSheet(['a := 3 m', 'b := [a, 2 m]', 'c := [1, 2] m']);
+  assert.equal(resultText(named.implied), '[3, 2] m');
+  assert.ok(!written.implied);
+});

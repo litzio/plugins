@@ -34,7 +34,8 @@ function joinFactors(factors) {
 export function unitTree(factors) {
   const numerator = factors.filter((factor) => factor.exp > 0);
   const denominator = factors.filter((factor) => factor.exp < 0).map((factor) => ({ ...factor, exp: -factor.exp }));
-  const top = numerator.length ? joinFactors(numerator) : [mn('1')];
+  if (!numerator.length) return el('mrow', joinFactors(factors)); // 1/K은 수에 붙어 읽히므로 K⁻¹로 쓴다
+  const top = joinFactors(numerator);
   if (!denominator.length) return el('mrow', top);
   const bottom = denominator.length > 1 ? [mo('('), ...joinFactors(denominator), mo(')')] : joinFactors(denominator);
   return el('mrow', [...top, el('mo', ['/'], { lspace: '0', rspace: '0' }), ...bottom]);

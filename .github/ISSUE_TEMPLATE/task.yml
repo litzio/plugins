@@ -12,6 +12,7 @@ body:
       label: "영역"
       options:
         - "document-import"
+        - "litzmath"
         - "catalog"
         - "docs"
     validations:

@@ -340,3 +340,23 @@ test('SDK: MCDX 가져오기는 원본을 읽기만 하고, 그림이 든 새 �
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test('SDK: 고치지 않는 블록은 문서에서 보이는 모습을 함께 돌려주고, 웹 주소나 없는 그림은 이름만 돌려준다', { skip }, async () => {
+  const { folder, path } = await setup();
+  try {
+    const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+    await writeFile(join(folder, 'reference.png'), Buffer.from(pixel, 'base64'));
+    const { blocks } = open(path);
+    const views = new Map(blocks.filter((block) => block.view).map((block) => [block.view.type, block.view]));
+    assert.equal(blocks[2].view.src, `data:image/png;base64,${pixel}`);
+    assert.equal(blocks[4].view, undefined, '없는 그림은 이름만 보인다');
+    assert.ok(views.get('equation').latex);
+    assert.equal(views.get('table').rows.length, 3);
+    assert.ok(views.get('list').items.length);
+    assert.ok(blocks.every((block) => block.kind === 'fixed' || !block.view));
+    // 보이는 모습은 저장으로 보내지 않는다.
+    assert.ok(saveBlocks(createDraft({ title: '', blocks })).every((block) => !block.view));
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { basename, isAbsolute, join } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import {
   PluginPublicError, bodyEndIndex, getEditableDocument, insertCodeBlock, insertHeading, insertParagraph, machineNodes, parse,
   removeBlock, serialize, updateCodeBlock, updateDocumentTitle, updateHeadingInlineContent, updateParagraphInlineContent,
@@ -30,9 +30,62 @@ function view(document) {
   return { title: editable.title ?? null, nodes, blocks: readBlocks(nodes, bodyEndIndex(document)) };
 }
 
+const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
+const IMAGE_LIMIT = 4 * 1024 * 1024;
+
+// 문서 옆의 그림 파일만 읽는다. 웹 주소, 큰 파일, 읽지 못한 그림은 이름만 보인다.
+function imageData(path, url) {
+  if (typeof url !== 'string' || !url || /^[a-z][a-z\d+.-]*:|^[\\/]/iu.test(url)) return null;
+  try {
+    const file = resolve(dirname(path), decodeURIComponent(url.split(/[?#]/u)[0]));
+    const type = IMAGE_TYPES[extname(file).toLowerCase()];
+    if (!type || statSync(file).size > IMAGE_LIMIT) return null;
+    return `data:${type};base64,${readFileSync(file).toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
+// 이 화면에서 고치지 않는 블록을 문서에서 보이는 모습대로 그릴 내용. 저장과 비교에는 쓰지 않는다.
+function fixedView(path, nodes, index) {
+  const [node, ...rest] = nodes.filter((item) => item.path[0] === index);
+  switch (node?.type) {
+    case 'paragraph':
+    case 'quote':
+      return { type: node.type, content: node.content };
+    case 'heading':
+    case 'divider':
+      return { type: node.type };
+    case 'equation':
+      return { type: 'equation', latex: node.latex };
+    case 'code':
+      return { type: 'code', code: node.code };
+    case 'list':
+      return node.checklist ? null : { type: 'list', ordered: node.ordered, start: node.start, items: node.items };
+    case 'table': {
+      const cells = rest.filter((item) => item.type === 'cell');
+      const spans = cells.some((cell) => (cell.colspan ?? cell.colSpan ?? 1) > 1 || (cell.rowspan ?? cell.rowSpan ?? 1) > 1);
+      if (spans || !cells.length) return null;
+      const rows = [];
+      for (const cell of cells) (rows[cell.path[1]] ??= []).push({ header: cell.header, content: cell.content });
+      return { type: 'table', caption: node.caption, rows: rows.filter(Boolean) };
+    }
+    case 'figure': {
+      const src = imageData(path, node.imageUrl);
+      return src ? { type: 'figure', src, alt: node.imageAlt ?? '', caption: rest.find((item) => item.type === 'caption')?.content } : null;
+    }
+    default:
+      return null;
+  }
+}
+
 function describe(path, revision, document) {
-  const { title, blocks } = view(document);
-  return { path, name: basename(path), revision, title, blocks };
+  const { title, nodes, blocks } = view(document);
+  const shown = blocks.map((block) => {
+    const look = block.kind === 'fixed' ? fixedView(path, nodes, block.origin) : null;
+    return look ? { ...block, view: look } : block;
+  });
+  return { path, name: basename(path), revision, title, blocks: shown };
 }
 
 const APPLY = {
