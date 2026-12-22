@@ -834,7 +834,6 @@ ol.lm-fixed-list { list-style: decimal; }
 .lm-menu-separator { height: 1px; margin: 0.25rem 0; background: var(--id-color-border-subtle); }
 .lm-unit-menu { min-width: 9.5rem; max-height: 20rem; overflow-y: auto; }
 .lm-unit-menu > * { justify-content: space-between; font-variant-numeric: tabular-nums; }
-.lm-add { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 
 .lm-icon {
   flex: none;
@@ -856,6 +855,114 @@ ol.lm-fixed-list { list-style: decimal; }
   white-space: nowrap;
 }
 
+/* ── 진입 화면 */
+.lm-start {
+  box-sizing: border-box;
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: clamp(1.5rem, 7vh, 5rem) 1.5rem 3rem;
+}
+
+.lm-start-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 3.5rem;
+}
+
+/* 본체의 제목 규칙보다 앞서게 뿌리 이름을 함께 쓴다 */
+.lm-start p,
+.lm-start-sheet { margin: 0; }
+
+.lm-root .lm-start .lm-start-title { margin: 0; font-size: 2.25rem; font-weight: 700; line-height: 1.3; letter-spacing: -0.02em; }
+
+.lm-start-text p {
+  max-width: 26rem;
+  margin-top: 0.875rem;
+  color: var(--id-color-text-muted);
+  line-height: var(--lm-leading);
+  word-break: keep-all;
+}
+
+.lm-start-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1.75rem; }
+
+.lm-start-sheet {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  padding: 1.5rem 1.75rem 1.125rem;
+  border: 1px solid var(--id-color-border-subtle);
+  border-radius: 12px;
+  background: var(--id-color-surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 12px 32px rgb(0 0 0 / 8%);
+}
+
+.lm-start-line {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  column-gap: 0.375rem;
+  align-items: baseline;
+  min-height: 2.375rem;
+}
+
+.lm-start-line:has(.mfrac) { min-height: 3.375rem; }
+.lm-start-line .lm-value { cursor: default; }
+.lm-start-line .lm-verdict { margin-left: 0.625rem; }
+.lm-start-line .lm-literal { box-shadow: inset 0 -1.5px 0 var(--id-color-accent); }
+.lm-start-line .lm-literal:focus-visible { outline: 2px solid var(--id-color-border-focus); }
+
+.lm-start-sheet figcaption {
+  grid-column: 1 / -1;
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--id-color-border-subtle);
+  color: var(--id-color-text-muted);
+  font-size: var(--font-size-xs, 0.75rem);
+}
+
+.lm-root .lm-start .lm-start-section { margin: 3.5rem 0 0; font-size: 1rem; font-weight: 650; }
+
+.lm-start-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: 0.875rem;
+}
+
+.lm-start-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0 0 1rem;
+  overflow: hidden;
+  border: 1px solid var(--id-color-border-subtle);
+  border-radius: 10px;
+  background: var(--id-color-surface);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.lm-start-card:hover { border-color: var(--id-color-accent); box-shadow: 0 6px 20px rgb(0 0 0 / 8%); }
+.lm-start-card:focus-visible { outline: 2px solid var(--id-color-border-focus); outline-offset: 2px; }
+
+.lm-start-formula {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 6.5rem;
+  margin-bottom: 0.875rem;
+  background: var(--id-color-surface-subtle);
+  pointer-events: none;
+}
+
+.lm-start-name,
+.lm-start-note { padding: 0 1rem; word-break: keep-all; }
+.lm-start-name { font-size: 0.9375rem; font-weight: 650; }
+.lm-start-note { margin-top: 0.25rem; color: var(--id-color-text-muted); font-size: var(--font-size-sm, 0.875rem); line-height: 1.5; }
+
 /* ── 좁은 폭 */
 @container (max-width: 44rem) {
   .lm-sheet { padding-inline: 0; }
@@ -864,7 +971,18 @@ ol.lm-fixed-list { list-style: decimal; }
   .lm-root .lm-row > .lm-row-actions { top: 0.25rem; right: 0; left: auto; z-index: 1; border-radius: 4px; background: var(--id-color-surface); }
   .lm-fold { position: static; opacity: 1; align-self: center; margin-left: -0.25rem; }
   .lm-complete { min-width: 14rem; }
+  .lm-head-view,
+  .lm-grid-cell > .lm-cell-input,
+  .lm-grid-cell > .lm-cell-output { padding-inline: 0.5rem; }
+  .lm-grid-cell > .lm-cell-input,
+  .lm-grid-cell > .lm-cell-output { min-width: 3.5rem; }
   .lm-title { font-size: 1.625rem; }
+  .lm-start { padding: 1.5rem 0 2rem; }
+  .lm-root .lm-start .lm-start-title { font-size: 1.75rem; }
+  .lm-root .lm-start .lm-start-section { margin-top: 2.5rem; }
+  .lm-start-formula { height: 5rem; }
+  .lm-start-hero { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
+  .lm-start-cards { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* MCDX 가져오기: 그림과 결과 */

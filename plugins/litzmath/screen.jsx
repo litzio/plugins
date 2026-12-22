@@ -10,7 +10,7 @@ import {
   canonicalOf, createDraft, filledCells, findTable, insertAfter, insertTableColumn, insertTableRow, move, moveTableColumn, remove, removeTableColumn,
   removeTableRow, rows, saveBlocks, setCell, setColumn, setColumnFormula, setText, setTitle, sheetItems, tableCode, tableItem, tableProblems,
 } from './draft.mjs';
-import { BLANK, EXAMPLE } from './example.mjs';
+import { BLANK, EXAMPLES, SPECIMEN } from './example.mjs';
 
 // 화면의 JSX는 Screen이 받은 React로 그린다.
 let React;
@@ -148,7 +148,7 @@ function RowMenu({ ui, row, open, anchor, onOpen, onClose, actions }) {
       >
         <Icon name="more" />
       </ui.Button>
-      {open ? <ui.Popover anchor={anchor} open onOpenChange={(next, reason) => { if (!next) onClose(reason); }} label={row.kind === 'table' ? '표 동작' : '줄 동작'} side="bottom" align="end" compact>
+      {open ? <ui.Popover anchor={anchor} open onOpenChange={(next, reason) => { if (!next) onClose(reason); }} label={row.kind === 'table' ? '표 동작' : '줄 동작'} side="bottom" align="start" compact>
         <div className="lm-menu" role="group" aria-label={row.kind === 'table' ? '표 동작' : '줄 동작'}>
           {actions.map((action) => (action.separator
             ? <div key={action.id} className="lm-menu-separator" role="separator" />
@@ -185,6 +185,7 @@ export default function Screen(props) {
   const [fileMenu, setFileMenu] = useState(null); // ‘파일’ 단추(목록을 열었을 때)
   const [unitMenu, setUnitMenu] = useState(null); // { key, anchor } 결과의 단위를 고르는 중
   const [typing, setTyping] = useState(null); // { key, caret, pick } 치고 있는 자리(자동 완성)
+  const [specimen, setSpecimen] = useState(SPECIMEN); // 진입 화면의 견본
   const [imported, setImported] = useState(null); // MCDX 가져오기: { name, report, signature, keys }
   const [reportOpen, setReportOpen] = useState(true);
 
@@ -1198,6 +1199,87 @@ export default function Screen(props) {
     else if (dirty) status = <ui.Status tone="neutral" label="저장 안 됨" hideIndicator />;
     else status = <ui.Status tone="ok" label="저장됨" />;
   }
+  // ── 진입 화면: 끌면 바로 계산되는 견본과 예제
+  const nudge = (index, span, base, steps) => setSpecimen((lines) => lines.map((line, at) => (
+    at === index ? base.slice(0, span.start) + scrubbed(span.raw, steps) + base.slice(span.end) : line)));
+  const renderSpecimen = () => evaluateSheet(specimen).map((result, index) => {
+    const line = specimen[index];
+    const shown = shownOf(result);
+    const span = literalSpan(line, result.parsed);
+    const { left, right } = linePieces(result.parsed);
+    const { name } = result.parsed;
+    return (
+      <div className="lm-start-line" key={name}>
+        <Tex tex={left} />
+        <span className="lm-right">
+          {span ? (
+            <>
+              <Tex tex="{}={}" />
+              <span
+                className="lm-literal"
+                role="slider"
+                tabIndex={0}
+                aria-label={`${name} 값`}
+                aria-valuenow={Number(span.raw)}
+                aria-valuetext={line.split(':=')[1].trim()}
+                title="좌우로 끌어 보세요"
+                onPointerDown={(event) => {
+                  if (event.button !== 0) return;
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  drag.current = { x: event.clientX, text: line, span };
+                }}
+                onPointerMove={(event) => { if (drag.current) nudge(index, drag.current.span, drag.current.text, Math.trunc((event.clientX - drag.current.x) / 8)); }}
+                onPointerUp={() => { drag.current = null; }}
+                onPointerCancel={() => { drag.current = null; }}
+                onKeyDown={(event) => {
+                  const step = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[event.key];
+                  if (!step) return;
+                  event.preventDefault();
+                  nudge(index, span, line, step);
+                }}
+              ><Tex tex={right} /></span>
+            </>
+          ) : <Tex tex={isWord(shown) ? formulaTex(line.split(':=')[1]) : `{}=${right}`} />}
+          {span ? null : isWord(shown) ? <Verdict shown={shown} /> : (
+            <>
+              <Tex tex="{}={}" />
+              <span className="lm-value"><Tex tex={treeTex(valueTree(shown))} /></span>
+            </>
+          )}
+        </span>
+      </div>
+    );
+  });
+  const renderStart = () => (
+    <div className="lm-start">
+      <div className="lm-start-hero">
+        <div className="lm-start-text">
+          <h2 className="lm-start-title">문서처럼 쓰는 계산서</h2>
+          <p>단위가 있는 수식을 쓰면 결과와 판정이 바로 붙습니다. 저장하면 리치오 문서(.md)로 남습니다.</p>
+          <div className="lm-start-actions">
+            <ui.Button variant="default" onClick={() => startNew(BLANK)}>새 계산서</ui.Button>
+            <ui.Button onClick={pickAndOpen}>문서 열기</ui.Button>
+            <ui.Button variant="ghost" title="Mathcad Prime 파일을 고칠 수 있는 계산서로 옮깁니다" onClick={pickAndImport}>MCDX 가져오기</ui.Button>
+          </div>
+        </div>
+        <figure className="lm-start-sheet" aria-label="끌어서 바꿔 보는 견본">
+          {renderSpecimen()}
+          <figcaption>밑줄 친 값을 좌우로 끌어 보세요</figcaption>
+        </figure>
+      </div>
+      <h3 className="lm-start-section">예제로 시작</h3>
+      <div className="lm-start-cards">
+        {EXAMPLES.map(({ id, sheet: sample, note, tex }) => (
+          <button type="button" className="lm-start-card" key={id} onClick={() => startNew(sample)}>
+            <span className="lm-start-formula" aria-hidden="true"><Tex tex={tex} /></span>
+            <span className="lm-start-name">{sample.title}</span>
+            <span className="lm-start-note">{note}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
   const statusArea = draft ? (
     <>
       {errorCount ? <ui.Status tone="error" variant="plain" label={`계산 오류 ${errorCount}곳`} /> : null}
@@ -1947,20 +2029,7 @@ export default function Screen(props) {
       <div className="lm-root" ref={rootElement} tabIndex={-1} onKeyDown={onRootKeyDown} data-rail={draft && headings.length > 1 ? 'true' : undefined}>
         {!draft && busy === 'opening' ? <ui.InPlaceStatus>문서를 여는 중입니다.</ui.InPlaceStatus> : null}
         {!draft && busy === 'importing' ? <ui.InPlaceStatus>MCDX 파일을 읽어 계산서로 옮기는 중입니다.</ui.InPlaceStatus> : null}
-        {!draft && busy !== 'opening' && busy !== 'importing' ? (
-          <ui.EmptyState
-            title="계산서를 새로 만들거나 문서를 여세요"
-            description="설명과 단위가 있는 수식을 문서처럼 쓰고 결과를 바로 봅니다. 처음이면 예제를 열어 값을 바꿔 보세요."
-            action={(
-              <div className="lm-add">
-                <ui.Button variant="default" onClick={() => startNew(BLANK)}>새 계산서</ui.Button>
-                <ui.Button onClick={() => startNew(EXAMPLE)}>예제로 시작</ui.Button>
-                <ui.Button onClick={pickAndOpen}>문서 열기</ui.Button>
-                <ui.Button onClick={pickAndImport}>MCDX 가져오기</ui.Button>
-              </div>
-            )}
-          />
-        ) : null}
+        {!draft && busy !== 'opening' && busy !== 'importing' ? renderStart() : null}
         {draft ? (
           <>
             {headings.length > 1 ? (

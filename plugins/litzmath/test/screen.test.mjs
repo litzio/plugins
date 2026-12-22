@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild-wasm';
-import { EXAMPLE } from '../example.mjs';
+import { evaluateSheet } from '../calc/evaluate.mjs';
+import { EXAMPLE, EXAMPLES } from '../example.mjs';
+import { createDraft, sheetItems, tableItem } from '../draft.mjs';
 import { SPEED_SHEET } from './fixtures/speed-sheet.mjs';
 
 // 리치오 Host처럼 화면을 묶어 불러오고, JSX를 객체로 받아 그린다(실제 화면 확인은 따로 한다).
@@ -66,7 +68,7 @@ function* walk(node) {
 }
 
 const textOf = (node) => [...walk(node)].flatMap((item) => (item.props?.children ?? []).flat(Infinity)).filter((child) => typeof child === 'string' || typeof child === 'number').join(' ').replace(/\s+/gu, ' ');
-const button = (tree, label) => [...walk(tree)].find((node) => node.type === 'Button' && textOf(node).includes(label));
+const button = (tree, label) => [...walk(tree)].find((node) => (node.type === 'Button' || node.type === 'button') && textOf(node).includes(label));
 
 test('화면: 빈 상태에서 예제로 시작하면 계산식과 결과가 그려지고, 저장 안 한 새 계산서로 표시된다', async () => {
   const Screen = await loadScreen();
@@ -88,11 +90,20 @@ test('화면: 빈 상태에서 예제로 시작하면 계산식과 결과가 그
   const render = () => { reset(); return expand(Screen(props)); };
 
   let tree = render();
-  const empty = [...walk(tree)].find((node) => node.type === 'EmptyState');
+  const empty = [...walk(tree)].find((node) => node.props?.className === 'lm-start');
   assert.ok(empty);
-  assert.equal(empty.props.title, '계산서를 새로 만들거나 문서를 여세요');
+  assert.ok(textOf(empty).includes('문서처럼 쓰는 계산서'));
+  // 견본의 전압을 올리면 결과와 판정이 바뀐다.
+  const sample = () => textOf([...walk(render())].find((node) => node.props?.className === 'lm-start-sheet'));
+  assert.ok(sample().includes('적합'));
+  const volts = [...walk(tree)].find((node) => node.props?.role === 'slider' && node.props['aria-label'] === 'V 값');
+  volts.props.onKeyDown({ key: 'ArrowRight', preventDefault() {} });
+  volts.props.onKeyDown({ key: 'ArrowRight', preventDefault() {} });
+  const next = [...walk(render())].find((node) => node.props?.role === 'slider' && node.props['aria-label'] === 'V 값');
+  next.props.onKeyDown({ key: 'ArrowRight', preventDefault() {} });
+  assert.equal(sample().includes('초과'), true);
 
-  await button(empty.props.action, '예제로 시작').props.onClick();
+  await button(empty, '전원 배선의 전압 강하 검토').props.onClick();
   tree = render();
   const layout = [...walk(tree)].find((node) => node.type === 'ScreenLayout');
   assert.equal(layout.props.details, '새 계산서');
@@ -128,7 +139,7 @@ test('화면: 계산서를 열어 칸과 식을 고치면 결과·판정·오류
     language: 'ko',
   };
   const render = () => { reset(); return expand(Screen(props)); };
-  await button([...walk(render())].find((node) => node.type === 'EmptyState').props.action, '문서 열기').props.onClick();
+  await button([...walk(render())].find((node) => node.props?.className === 'lm-start'), '문서 열기').props.onClick();
 
   let tree = render();
   const inputs = [...walk(tree)].filter((node) => node.type === 'input' && node.props['aria-label'] === '계산식').map((node) => node.props.value);
@@ -196,8 +207,8 @@ test('화면: 새 계산서에 넣은 계산 표에 값 없이 첫 열 이름만
   const field = (label) => all().find((node) => node.type === 'input' && node.props['aria-label'] === label);
   const type = (node, value) => node.props.onChange({ target: { value, selectionStart: value.length, selectionEnd: value.length } });
 
-  const empty = all().find((node) => node.type === 'EmptyState');
-  await button(empty.props.action, '새 계산서').props.onClick();
+  const empty = all().find((node) => node.props?.className === 'lm-start');
+  await button(empty, '새 계산서').props.onClick();
   type(field('계산식'), '한도 := 2 W');
   button(render(), '계산 표 넣기').props.onClick();
   type(field('1열 이름'), '전압');
@@ -256,7 +267,7 @@ test('화면: 목차에서 고른 절은 자신과 조상만 펴고, 같은 단�
   };
   const render = () => { reset(); return expand(Screen(props)); };
   const all = () => [...walk(render())];
-  await button(all().find((node) => node.type === 'EmptyState').props.action, '문서 열기').props.onClick();
+  await button(all().find((node) => node.props?.className === 'lm-start'), '문서 열기').props.onClick();
   const fold = (title) => all().find((node) => node.type === 'Button' && /^‘.+’ (접기|펼치기)$/u.test(node.props['aria-label'] ?? '') && node.props['aria-label'].startsWith(`‘${title}’`));
   const isOpen = (title) => fold(title)?.props['aria-expanded'];
   const toc = (title) => [...walk(all().find((node) => node.type === 'nav' && node.props['aria-label'] === '목차'))].find((node) => node.type === 'Button' && textOf(node).trim() === title);
@@ -305,7 +316,7 @@ test('화면: 저장하면 뜻이 바뀌는 열 이름이 있으면 쓰지 않�
   };
   const render = () => { reset(); return expand(Screen(props)); };
   const all = () => [...walk(render())];
-  await button(all().find((node) => node.type === 'EmptyState').props.action, '예제로 시작').props.onClick();
+  await button(all().find((node) => node.props?.className === 'lm-start'), '전원 배선의 전압 강하 검토').props.onClick();
   const field = (label) => all().find((node) => node.type === 'input' && node.props['aria-label'] === label);
   field('2열 이름').props.onChange({ target: { value: 't = 거리 / 6 m', selectionStart: 3, selectionEnd: 3 } });
   const saveButton = all().find((node) => node.type === 'Button' && textOf(node).trim() === '저장');
@@ -358,7 +369,7 @@ test('화면: MCDX를 가져오면 저장 안 한 새 계산서로 열리고, �
   };
   const render = () => { reset(); return expand(Screen(props)); };
   const all = () => [...walk(render())];
-  await button(all().find((node) => node.type === 'EmptyState').props.action, 'MCDX 가져오기').props.onClick();
+  await button(all().find((node) => node.props?.className === 'lm-start'), 'MCDX 가져오기').props.onClick();
   assert.deepEqual(calls, ['import']);
   const statuses = () => [...walk(all().find((node) => node.type === 'ScreenLayout').props.status)].filter((node) => node.type === 'Status').map((node) => node.props.label);
   assert.ok(statuses().includes('저장 안 한 새 계산서'));
@@ -424,7 +435,7 @@ test('화면: 저장을 보낸 뒤 이어 친 글자는 되돌리기 한 번에 
   const undo = () => all().find((node) => node.type === 'Button' && node.props['aria-label'] === '되돌리기 (Ctrl+Z)').props.onClick();
   const save = () => all().find((node) => node.type === 'Button' && textOf(node).trim() === '저장').props.onClick();
 
-  await button(all().find((node) => node.type === 'EmptyState').props.action, '새 계산서').props.onClick();
+  await button(all().find((node) => node.props?.className === 'lm-start'), '새 계산서').props.onClick();
   type('유량 := 30 mL/s');
   type('유량 := 40 mL/s');
   assert.equal(await save(), true, '새 문서 첫 저장');
@@ -604,7 +615,7 @@ test('화면: 가져온 Excel 판정 칸(= if(…))은 고르지 않았을 때 �
   const focus = (label) => { const node = field(label); const element = { value: node.props.value, selectionStart: 0, selectionEnd: 0 }; node.props.onFocus({ type: 'focus', target: element, currentTarget: element }); };
   const judged = () => field('엑셀1_문구 1행').props.value;
 
-  await button(all().find((node) => node.type === 'EmptyState').props.action, 'MCDX 가져오기').props.onClick();
+  await button(all().find((node) => node.props?.className === 'lm-start'), 'MCDX 가져오기').props.onClick();
   assert.equal(judged(), '정상', '고르기 전');
   focus('엑셀1_문구 1행');
   assert.equal(judged(), '= if(Q[1] < 기준, "점검", "정상")', '고른 동안만 식');
@@ -662,7 +673,7 @@ test('화면: 직접 문서를 열거나 MCDX를 가져오는 응답을 기다�
   const type = (value) => calc().props.onChange({ target: { value, selectionStart: value.length, selectionEnd: value.length } });
   const notices = () => all().filter((node) => node.type === 'Notifications').flatMap((node) => node.props.items.map((item) => item.message)).join(' | ');
 
-  await button(all().find((node) => node.type === 'EmptyState').props.action, '새 계산서').props.onClick();
+  await button(all().find((node) => node.props?.className === 'lm-start'), '새 계산서').props.onClick();
   type('양 := 15 L');
 
   for (const label of ['문서 열기', 'MCDX 가져오기']) {
@@ -684,4 +695,16 @@ test('화면: 직접 문서를 열거나 MCDX를 가져오는 응답을 기다�
   // 고치지 않았으면 그대로 연다.
   await button(render(), '문서 열기').props.onClick();
   assert.equal(calc().props.value, '양 := 99 L');
+});
+
+test('예제: 진입 화면의 모든 예제가 오류와 이름 경고 없이 계산되고 적합과 초과가 함께 나온다', () => {
+  for (const { id, sheet } of EXAMPLES) {
+    const results = evaluateSheet(sheetItems(createDraft(sheet)).map((item) => (item.kind === 'calc' ? item.text : tableItem(item.block))));
+    const verdicts = [];
+    for (const result of results) {
+      assert.ok(result.status === 'ok' || (result.status === 'table' && !result.errors), `${id}: ${JSON.stringify(result.message ?? result)}`);
+      for (const column of result.columns ?? []) for (const cell of column.cells) if (cell.shown?.text) verdicts.push(cell.shown.text);
+    }
+    assert.ok(verdicts.includes('적합') && verdicts.includes('초과'), id);
+  }
 });
