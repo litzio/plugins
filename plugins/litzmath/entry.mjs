@@ -13,6 +13,12 @@ export function asDefinition(text) {
   return text.replace(DEFINE, '$1:=$2');
 }
 
+// 정의를 치는 그대로(‘이름 = 식’) 보인다. 다시 읽어 같은 정의가 되지 않는 줄은 그대로 둔다.
+export function asTyped(text) {
+  const typed = text.replace(':=', '=');
+  return asDefinition(typed) === text ? typed : text;
+}
+
 // 결과를 볼 단위를 바꾼다. unit이 비면 기본 단위로 둔다.
 export function withResultUnit(text, unit) {
   const base = text.replace(RESULT_TAIL, '').trimEnd();
@@ -103,6 +109,14 @@ const TYPED_UNITS = ['m', 'mm', 'cm', 'km', 'μm', 's', 'ms', 'μs', 'min', 'h',
   'F', 'μF', 'nF', 'pF', 'H', 'mH', 'μH', 'Hz', 'kHz', 'MHz', '°C', 'K', 'L', 'L/min', '%', 'ppm', 'm/s', 'km/h', 'm^2', 'mm^2', 'm^3', 'Wh', 'kWh', 'Ah'];
 const UNIT_KEYS = { ohm: 'Ω', kohm: 'kΩ', mohm: 'mΩ', degc: '°C', c: '°C', um: 'μm', us: 'μs', ua: 'μA', uf: 'μF', uh: 'μH' };
 
+// 그리스 글자는 영문 이름으로 쳐서 넣는다. 첫 글자가 대문자면 대문자다.
+const GREEK = {
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', zeta: 'ζ', eta: 'η', theta: 'θ', lambda: 'λ', mu: 'μ', nu: 'ν',
+  rho: 'ρ', sigma: 'σ', tau: 'τ', phi: 'φ', psi: 'ψ', omega: 'ω', Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+};
+const LATIN = new Map(Object.entries(GREEK).map(([latin, letter]) => [letter, latin]));
+const romanized = (name) => [...name].map((letter) => LATIN.get(letter) ?? letter).join('');
+
 // 커서 앞에 치고 있는 낱말에 맞는 이름·함수·단위. variables: [{ name, hint }] 위에서 정의한 것
 // 결과: { from, items: [{ kind, label, insert, after?, hint }] } 또는 null
 export function suggestions(text, caret, variables) {
@@ -112,8 +126,10 @@ export function suggestions(text, caret, variables) {
   if (!word) return null;
   const from = caret - word.length;
   const lead = before.slice(0, from);
-  // 줄 맨 앞의 이름은 새로 짓는 이름일 수 있어 권하지 않는다.
-  if (!lead.trim()) return null;
+  const greek = word.length < 2 ? [] : Object.entries(GREEK).filter(([latin]) => latin.startsWith(word))
+    .map(([latin, letter]) => ({ kind: 'letter', label: letter, insert: letter, hint: latin }));
+  // 줄 맨 앞의 이름은 새로 짓는 이름일 수 있어 그리스 글자만 권한다.
+  if (!lead.trim()) return greek.length ? { from, items: greek.slice(0, 7) } : null;
   const lower = normalizeSymbols(word).toLowerCase();
   const starts = (name) => name.toLowerCase().startsWith(lower);
   const unitPlace = /(?:\d|\?|[\p{L}Ω%]\s*[*/])\s*$/u.test(lead) && (/\d\s*$/u.test(lead) || /\?/u.test(lead));
@@ -123,8 +139,9 @@ export function suggestions(text, caret, variables) {
     for (const unit of new Set([...TYPED_UNITS.filter(starts), ...alias])) if (lookupUnit(unit) || /[*/^]/u.test(unit)) list.push({ kind: 'unit', label: unit, insert: unit, hint: '단위' });
     list.sort((a, b) => a.label.length - b.label.length);
   } else {
-    for (const item of variables) if (starts(item.name)) list.push({ kind: 'name', label: item.name, insert: item.name, hint: item.hint });
+    for (const item of variables) if (starts(item.name) || starts(romanized(item.name))) list.push({ kind: 'name', label: item.name, insert: item.name, hint: item.hint });
     for (const item of FUNCTIONS) if (starts(item.name)) list.push({ kind: 'function', label: item.name === 'pi' ? 'π' : item.name, insert: item.insert, after: item.after, hint: item.hint });
+    list.push(...greek);
   }
   const items = list.slice(0, 7);
   if (!items.length || (items.length === 1 && items[0].label === word)) return null;
@@ -143,7 +160,7 @@ export const BLOCK_CHOICES = [
 
 export function blockChoices(text) {
   if (!text.startsWith('/')) return null;
-  const query = text.slice(1).trim().toLowerCase();
+  const query = text.slice(1).replace(/\s+/gu, '').toLowerCase(); // ‘/계산 표’처럼 보이는 이름대로 쳐도 찾는다
   const items = BLOCK_CHOICES.filter((item) => !query || item.keys.split(' ').some((key) => key.toLowerCase().startsWith(query)));
   return items.length ? items : null;
 }

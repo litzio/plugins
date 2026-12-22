@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild-wasm';
 import { evaluateSheet } from '../calc/evaluate.mjs';
 import { EXAMPLE, EXAMPLES } from '../example.mjs';
+import { STEPS } from '../lesson.mjs';
 import { createDraft, sheetItems, tableItem } from '../draft.mjs';
 import { SPEED_SHEET } from './fixtures/speed-sheet.mjs';
 
@@ -707,4 +708,46 @@ test('예제: 진입 화면의 모든 예제가 오류와 이름 경고 없이 �
     }
     assert.ok(verdicts.includes('적합') && verdicts.includes('초과'), id);
   }
+});
+
+test('튜토리얼: 진입 화면에서 시작해 단계마다 대신 입력하면 할 일이 끝나고 다음으로 넘어간다', async () => {
+  const Screen = await loadScreen();
+  const { React, reset } = fakeReact();
+  const ui = new Proxy({}, { get: (_target, name) => name });
+  const props = {
+    React, ui, invoke: async () => {}, pickPath: async () => null, saveDocument: async () => {}, openDocument: async () => ({}),
+    confirm: async () => true, setCurrentFile: () => {}, setUnsaved: () => {}, language: 'ko',
+  };
+  const render = () => { reset(); return expand(Screen(props)); };
+  const panel = (tree, label) => [...walk(tree)].find((node) => node.type === 'aside' && node.props['aria-label'] === label);
+  await button(render(), '튜토리얼: 한 줄씩 써 보기').props.onClick();
+  for (const [at, step] of STEPS.entries()) {
+    let aside = panel(render(), '튜토리얼');
+    assert.ok(textOf(aside).includes(step.title), step.id);
+    assert.ok(textOf(aside).includes(`${at + 1} / ${STEPS.length}`));
+    if (step.fill) {
+      assert.ok(button(aside, '건너뛰기'), `${step.id}: 하기 전에는 끝나지 않은 단계다`);
+      button(aside, '대신 입력').props.onClick();
+      aside = panel(render(), '튜토리얼');
+      assert.ok(button(aside, '다음'), `${step.id}: ${textOf(aside)}`);
+      button(aside, '다음').props.onClick();
+    } else button(aside, '마치기').props.onClick();
+  }
+  const tree = render();
+  assert.equal(panel(tree, '튜토리얼'), undefined);
+  assert.ok(textOf(tree).includes('결과 48 km/h') && textOf(tree).includes('결과 초과'));
+  assert.equal([...walk(tree)].filter((node) => node.props?.className === 'lm-error' || node.props?.className === 'lm-cell-error').length, 0);
+
+  // 쓰는 법을 열면 본문에 친 글자가 함께 보이고, 닫으면 사라진다.
+  const sources = () => [...walk(render())].filter((node) => node.props?.className === 'lm-source').map(textOf);
+  assert.deepEqual(sources(), []);
+  button(render(), '쓰는 법').props.onClick();
+  assert.ok(sources().some((text) => text.includes('속력 = 거리 / 시간 = ? km/h')));
+  assert.ok(sources().some((text) => text.includes('평균속력 [km/h] = 거리 / 주행시간')));
+  button(render(), '쓰는 법').props.onClick();
+  assert.deepEqual(sources(), []);
+
+  // 파일 메뉴의 처음 화면으로 돌아간다.
+  await button(render(), '처음 화면').props.onClick();
+  assert.ok([...walk(render())].some((node) => node.props?.className === 'lm-start'));
 });

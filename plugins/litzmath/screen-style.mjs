@@ -498,6 +498,7 @@ export default `
 .lm-table { min-width: 0; }
 
 .lm-table-scroll {
+  position: relative; /* 칸 속의 숨긴 글자가 표 밖으로 넘치지 않게 한다 */
   max-width: 100%;
   overflow-x: auto;
   scrollbar-width: thin;
@@ -860,7 +861,7 @@ ol.lm-fixed-list { list-style: decimal; }
   box-sizing: border-box;
   max-width: 60rem;
   margin: 0 auto;
-  padding: clamp(1.5rem, 7vh, 5rem) 1.5rem 3rem;
+  padding: clamp(1.25rem, 4vh, 3.5rem) 1.5rem 3rem;
 }
 
 .lm-start-hero {
@@ -920,7 +921,7 @@ ol.lm-fixed-list { list-style: decimal; }
   font-size: var(--font-size-xs, 0.75rem);
 }
 
-.lm-root .lm-start .lm-start-section { margin: 3.5rem 0 0; font-size: 1rem; font-weight: 650; }
+.lm-root .lm-start .lm-start-section { margin: 2.25rem 0 0; font-size: 1rem; font-weight: 650; }
 
 .lm-start-cards {
   display: grid;
@@ -958,10 +959,131 @@ ol.lm-fixed-list { list-style: decimal; }
   pointer-events: none;
 }
 
+.lm-start-lesson { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: center; width: 100%; margin-top: 0.875rem; padding: 0; }
+.lm-start-lesson > .lm-start-formula { gap: 0.875rem; height: 6rem; margin: 0; }
+.lm-root .lm-start-lesson code { padding: 0.25rem 0.625rem; border: 1px solid var(--id-color-border); background: var(--id-color-surface); font-size: 0.9375rem; white-space: nowrap; }
+.lm-start-lesson .lm-icon { color: var(--id-color-text-muted); }
+.lm-start-lesson-text { display: flex; flex-direction: column; padding: 0.75rem 0.5rem; }
+
 .lm-start-name,
 .lm-start-note { padding: 0 1rem; word-break: keep-all; }
 .lm-start-name { font-size: 0.9375rem; font-weight: 650; }
 .lm-start-note { margin-top: 0.25rem; color: var(--id-color-text-muted); font-size: var(--font-size-sm, 0.875rem); line-height: 1.5; }
+
+/* ── 튜토리얼과 쓰는 법: 넓으면 오른쪽, 좁으면 아래에 붙는다 */
+.lm-aside {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  max-height: 46vh;
+  min-width: 0;
+  border: 1px solid var(--id-color-border);
+  border-radius: 12px;
+  background: var(--id-color-surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 8px 28px rgb(0 0 0 / 10%);
+  font-size: var(--font-size-sm, 0.875rem);
+  line-height: 1.65;
+  word-break: keep-all;
+}
+
+@container (max-width: 63.99rem) {
+  .lm-aside { box-shadow: 0 1.5rem 0 var(--id-color-surface), 0 -4px 20px rgb(0 0 0 / 10%); }
+  /* 아래에 붙은 창이 고치는 줄을 가리지 않게 한다 */
+  .lm-layout[data-aside] .lm-field,
+  .lm-layout[data-aside] .lm-cell-input,
+  .lm-layout[data-aside] .lm-complete { scroll-margin-bottom: 50vh; }
+}
+
+@container (min-width: 64rem) {
+  .lm-layout[data-aside] { display: grid; grid-template-columns: minmax(0, 1fr) 21.5rem; align-items: start; }
+  .lm-aside { top: 5.5rem; bottom: auto; max-height: calc(100vh - 9rem); margin-top: 1.5rem; }
+}
+
+.lm-aside-head { display: flex; flex: none; align-items: center; gap: 0.5rem; padding: 0.5rem 0.5rem 0.25rem 1.125rem; }
+.lm-aside-head > :last-child { margin-left: auto; }
+.lm-aside-label { color: var(--id-color-text-muted); font-size: var(--font-size-xs, 0.75rem); font-weight: 650; }
+.lm-aside-count { color: var(--id-color-text-muted); font-size: var(--font-size-xs, 0.75rem); font-variant-numeric: tabular-nums; }
+.lm-steps { display: flex; flex: none; gap: 0.25rem; padding: 0 1.125rem; }
+.lm-steps > i { flex: 1; height: 3px; border-radius: 2px; background: var(--id-color-border-subtle); transition: background-color 160ms ease; }
+.lm-steps > i[data-state="done"] { background: var(--id-color-accent); }
+.lm-steps > i[data-state="now"] { background: var(--id-color-border-strong); }
+.lm-aside-body { min-height: 0; padding: 0.875rem 1.125rem 1rem; overflow-y: auto; scrollbar-width: thin; }
+.lm-aside-body p { margin: 0; color: var(--id-color-text-muted); }
+.lm-root .lm-aside .lm-aside-title { margin: 0 0 0.375rem; font-size: 1.125rem; font-weight: 700; line-height: 1.4; letter-spacing: -0.01em; }
+
+.lm-aside code,
+.lm-source > code,
+.lm-start-lesson code {
+  padding: 0.0625rem 0.3125rem;
+  border: 0;
+  border-radius: 4px;
+  background: var(--id-color-surface-subtle);
+  color: var(--id-color-text);
+  font-family: inherit;
+  font-size: 0.9375em;
+  overflow-wrap: anywhere;
+}
+
+.lm-tasks code { display: inline-block; max-width: 100%; box-sizing: border-box; }
+
+.lm-aside kbd {
+  display: inline-block;
+  vertical-align: 0.0625em;
+  padding: 0 0.3125rem;
+  border: 1px solid var(--id-color-border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--id-color-surface);
+  color: var(--id-color-text);
+  font-family: inherit;
+  font-size: 0.8125em;
+  line-height: 1.5;
+}
+
+.lm-aside strong { color: var(--id-color-text); font-weight: 650; }
+.lm-tasks { display: flex; flex-direction: column; gap: 0.625rem; margin: 1rem 0; padding: 0; list-style: none; }
+.lm-tasks > li { display: grid; grid-template-columns: 1.125rem minmax(0, 1fr); gap: 0.625rem; align-items: start; }
+.lm-task-mark { display: grid; place-items: center; box-sizing: border-box; width: 1.125rem; height: 1.125rem; margin-top: 0.1875rem; border: 1.5px solid var(--id-color-border-strong); border-radius: 50%; }
+.lm-tasks > li[data-done] > .lm-task-mark { border-color: var(--id-color-success); background: var(--id-color-success); color: var(--id-color-surface); }
+.lm-task-mark > .lm-icon { width: 0.75rem; height: 0.75rem; stroke-width: 3; }
+.lm-aside .lm-task-code { margin-right: 0.375rem; padding: 0.1875rem 0.5rem; font-size: 0.9375rem; }
+.lm-aside-body .lm-aside-after,
+.lm-aside-body .lm-aside-hint { padding: 0.5rem 0.75rem; border-radius: 6px; background: var(--id-color-surface-subtle); color: var(--id-color-text); }
+.lm-aside .lm-aside-after code,
+.lm-aside .lm-aside-hint code { background: var(--id-color-surface); }
+.lm-aside-foot { display: flex; flex: none; align-items: center; gap: 0.25rem; padding: 0.625rem 0.75rem; border-top: 1px solid var(--id-color-border-subtle); }
+.lm-aside-foot > :last-child { margin-left: auto; }
+
+.lm-root .lm-aside .lm-guide-title { margin: 1.25rem 0 0.375rem; font-size: var(--font-size-sm, 0.875rem); font-weight: 650; }
+.lm-guide { margin: 0; }
+.lm-guide > div { padding: 0.5rem 0; border-top: 1px solid var(--id-color-border-subtle); }
+.lm-guide dt { font-weight: 400; }
+.lm-guide dd { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.125rem 0.75rem; margin: 0.25rem 0 0; }
+.lm-guide dd > .lm-tex { max-width: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding-block: 0.1875rem; font-size: 0.9375rem; }
+.lm-guide dd > span:last-child { color: var(--id-color-text-muted); font-size: var(--font-size-xs, 0.75rem); }
+
+/* 본문에 함께 보이는, 실제로 친 글자 */
+.lm-source { display: flex; flex-wrap: wrap; gap: 0.25rem 0.375rem; grid-column: 1 / -1; font-size: 0.8125rem; line-height: 1.6; }
+.lm-source > code { color: var(--id-color-text-muted); }
+.lm-row-calc > .lm-source { padding: 0 0.75rem 0.5rem var(--lm-indent); }
+.lm-table > .lm-source { padding-top: 0.625rem; }
+
+/* 튜토리얼이 가리키는 곳 */
+.lm-row[data-point="value"] .lm-value,
+.lm-row[data-point="literal"] .lm-literal,
+.lm-row[data-point="head"] .lm-grid-head:nth-child(3):not([data-editing]) {
+  outline: 2px solid var(--id-color-accent);
+  outline-offset: 2px;
+  animation: lm-point 1.4s ease-in-out infinite alternate;
+}
+.lm-row[data-point="head"] .lm-grid-head:nth-child(3):not([data-editing]) { outline-offset: -3px; }
+@keyframes lm-point { to { outline-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .lm-row[data-point] * { animation: none !important; } }
+
+.lm-head-toggle { justify-self: start; margin: 0.125rem 0 0; text-align: start; font-size: var(--font-size-xs, 0.75rem); }
 
 /* ── 좁은 폭 */
 @container (max-width: 44rem) {
@@ -979,7 +1101,9 @@ ol.lm-fixed-list { list-style: decimal; }
   .lm-title { font-size: 1.625rem; }
   .lm-start { padding: 1.5rem 0 2rem; }
   .lm-root .lm-start .lm-start-title { font-size: 1.75rem; }
-  .lm-root .lm-start .lm-start-section { margin-top: 2.5rem; }
+  .lm-root .lm-start .lm-start-section { margin-top: 2rem; }
+  .lm-start-lesson { grid-template-columns: minmax(0, 1fr); }
+  .lm-start-lesson > .lm-start-formula { height: 5rem; }
   .lm-start-formula { height: 5rem; }
   .lm-start-hero { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
   .lm-start-cards { grid-template-columns: minmax(0, 1fr); }
