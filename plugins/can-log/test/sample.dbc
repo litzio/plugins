@@ -1,0 +1,35 @@
+VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: Test
+
+BO_ 100 Alpha: 8 Test
+ SG_ Wave : 3|12@1- (0.5,-4) [-2000|2000] "V" Test
+ SG_ Level : 20|13@0- (0.25,2) [-2000|2000] "A" Test
+ SG_ Ratio : 32|32@1- (2,1) [-100|100] "%" Test
+
+BO_ 101 Beta: 8 Test
+ SG_ Wave : 7|64@0- (1,0) [-100|100] "s" Test
+
+BO_ 102 Gamma: 8 Test
+ SG_ Key M : 0|8@1+ (1,0) [0|255] "" Test
+ SG_ Item m1 : 8|8@1+ (1,0) [0|255] "" Test
+
+BO_ 2147483748 Extended: 8 Test
+ SG_ Value : 0|8@1+ (1,0) [0|255] "" Test
+
+BO_ 104 Fast: 16 Test
+ SG_ Current : 69|13@1- (0.25,-1) [-500|500] "A" Test
+ SG_ Voltage : 103|32@0- (1,0) [-500|500] "V" Test
+
+BO_ 2684354559 Wide: 64 Test
+ SG_ Torque : 391|16@0- (0.5,2) [-500|500] "Nm" Test
+ SG_ Speed : 448|64@1- (1,0) [-500|500] "Hz" Test
+
+SIG_VALTYPE_ 104 Voltage : 1;
+SIG_VALTYPE_ 2684354559 Speed : 2;
+SIG_VALTYPE_ 100 Ratio : 1;
+SIG_VALTYPE_ 101 Wave : 2;
