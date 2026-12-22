@@ -2,7 +2,7 @@
 
 [이슈 양식](../../.github/ISSUE_TEMPLATE)에서 유형을 고르고 제목은 `영역: 구체적인 증상 또는 원하는 결과`로 쓴다. 예를 들어 `document-import: PDF 표에서 마지막 행이 누락됨`처럼 적는다.
 
-영역은 `document-import`, `catalog`, `docs` 중 하나를 고른다. CLI로 등록할 때도 `gh issue create --repo litzio/plugins`를 사용하고 본문에 `### 영역`과 아래 유형별 필수 절을 같은 제목으로 쓴다.
+영역은 `document-import`, `jira-dashboard`, `can-log`, `catalog`, `docs` 중 하나를 고른다. CLI로 등록할 때도 `gh issue create --repo litzio/plugins`를 사용하고 본문에 `### 영역`과 아래 유형별 필수 절을 같은 제목으로 쓴다.
 
 | 유형 | 필수 절 | 선택 절 |
 | --- | --- | --- |
