@@ -35,7 +35,7 @@
 - `plugins/jira-dashboard/` — Jira Data Center 이슈의 기한과 추이를 보는 플러그인.
 - `plugins/can-log/` — BLF 로그를 DBC 정의로 풀어 내장 시계열 뷰어에 보내는 플러그인.
 - `plugins/document-import/` — PDF와 워드 문서(.docx)를 리치오 문서로 옮기는 문서 가져오기 플러그인.
-- `plugins/litzmath/` — 리치오 문서를 계산서로 여는 리츠매스 플러그인. 공식 배포처에는 올리지 않았다.
+- `plugins/litzmath/` — 리치오 문서를 계산서로 여는 리츠매스 플러그인.
 - `plugins/document-import/pdf/cases.md` — PDF 변환이 틀리는 모양을 유형별로 모은 사례집. 소유자가 써 보다 찾은 것과 작업자가 검증하다 찾은 것을 그 PR에서 더한다. 틀린 곳 하나하나가 아니라 유형을 적고, 고쳐진 뒤에도 줄을 지우지 않는다. 사례를 고치는 PR의 단위 검사는 이름에 사례 번호를 넣는다.
 
 ## 만드는 방식

@@ -8,7 +8,7 @@
 
 [CAN 로그](plugins/can-log/README.md)는 BLF 로그를 DBC 정의로 풀어 내장 시계열 뷰어에 표시한다.
 
-[리츠매스](plugins/litzmath/README.md)는 단위가 있는 계산식과 계산 표를 기술 문서처럼 읽고 그 자리에서 고친다. 아직 공식 배포처에는 올리지 않았다.
+[리츠매스](plugins/litzmath/README.md)는 단위가 있는 계산식과 계산 표를 기술 문서처럼 읽고 그 자리에서 고친다.
 
 2026-12-22에 보관한 플러그인 여섯 개는 [보관 태그 `archive/2026-12-22-six-plugins`](https://github.com/litzio/plugins/tree/archive/2026-12-22-six-plugins)에 있다. 이 중 Jira Dashboard, CAN 로그, 리츠매스를 복구했다.
 
@@ -18,7 +18,7 @@
 
 ## 공식 배포처
 
-문서 가져오기와 Jira Dashboard는 플러그인 SDK 0.35.0 이상을, CAN 로그는 0.55.0 이상을 포함한 리치오가 필요하다. 새 알림과 대상 상태는 [공용 화면 계약](https://github.com/litzio/litzio/blob/main/docs/design/plugin-screens-v1.md#피드백의-세-자리-2206)을 따른다.
+문서 가져오기와 Jira Dashboard는 플러그인 SDK 0.35.0 이상을, CAN 로그는 0.55.0 이상을, 리츠매스는 0.58.0 이상을 포함한 리치오가 필요하다. 새 알림과 대상 상태는 [공용 화면 계약](https://github.com/litzio/litzio/blob/main/docs/design/plugin-screens-v1.md#피드백의-세-자리-2206)을 따른다.
 
 배포처 주소는 [GitHub Release의 최신 첨부 파일](https://github.com/litzio/plugins/releases/latest/download/)이다. 최신 Release 하나에 `plugins.json`과 두 목록의 꾸러미를 모두 둔다. 각 목록에는 공백으로 구분해 한 줄에 하나씩 적는다.
 
