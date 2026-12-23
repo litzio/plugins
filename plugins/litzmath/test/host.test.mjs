@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import fs from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -358,5 +360,69 @@ test('SDK: 고치지 않는 블록은 문서에서 보이는 모습을 함께 �
     assert.ok(saveBlocks(createDraft({ title: '', blocks })).every((block) => !block.view));
   } finally {
     await rm(folder, { recursive: true, force: true });
+  }
+});
+
+// 파일 함수를 가로채 부른 경로를 적는다. 시험 폴더 밖의 경로는 실제로 부르지 않고 없는 파일로 답한다(원격 접속이 나가지 않는다).
+function watchFiles(folder) {
+  const names = ['statSync', 'lstatSync', 'readFileSync', 'readlinkSync', 'realpathSync', 'existsSync', 'openSync', 'accessSync'];
+  const saved = Object.fromEntries(names.map((name) => [name, fs[name]]));
+  const outside = [];
+  for (const name of names) {
+    fs[name] = Object.assign((path, ...rest) => {
+      const text = String(path);
+      if (text.startsWith(folder)) return saved[name](path, ...rest);
+      outside.push(`${name} ${text}`);
+      if (name === 'existsSync') return false;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    }, saved[name]);
+  }
+  syncBuiltinESMExports();
+  return { outside, restore: () => { Object.assign(fs, saved); syncBuiltinESMExports(); } };
+}
+
+test('SDK: 문서 폴더 밖과 네트워크를 가리키는 그림 주소는 파일을 찾아보지도 않고, 문서 내용은 그대로 둔다', { skip }, async () => {
+  const base = await mkdtemp(join(tmpdir(), 'litzmath-image-'));
+  const folder = join(base, '문서');
+  const path = join(folder, '메모.md');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  const encode = (text) => encodeURIComponent(text);
+  try {
+    await mkdir(join(folder, '그림'), { recursive: true });
+    await mkdir(join(base, '바깥'));
+    await writeFile(join(folder, '그림', 'a b.png'), png);
+    await writeFile(join(base, '바깥', 'secret.png'), png);
+    await symlink(join(base, '바깥'), join(folder, '연결'), 'junction');
+    await symlink(join(folder, '그림'), join(folder, '안쪽'), 'junction');
+    const secret = join(base, '바깥', 'secret.png');
+    const refused = [
+      '%5C%5Cfiles.example.invalid%5Cshare%5Ca.png', '%2F%2Ffiles.example.invalid%2Fshare%2Fa.png', '%5C%2Ffiles.example.invalid%5Cshare%5Ca.png',
+      '%255C%255Cfiles.example.invalid%255Cshare%255Ca.png', `%5C%5C%3F%5C${encode(secret)}`, `%2F%2F%3F%2F${encode(secret)}`, encode(secret),
+      '../바깥/secret.png', '%2E%2E/바깥/secret.png', '..%5C바깥%5Csecret.png', '그림/../../바깥/secret.png', '연결/secret.png',
+    ];
+    const accepted = ['그림/a%20b.png', './그림/a%20b.png', '안쪽/a%20b.png'];
+    const source = `---\nlitzio: 1\ntitle: 메모\n---\n\n${[...refused, ...accepted].map((url) => `![x](${url.replace(/[^\x00-\x7f]+/gu, encode)})`).join('\n\n')}\n\n\`\`\`calc\na := 1 m\n\`\`\`\n`;
+    await writeFile(path, source);
+    // 읽기 전에 한 번 열어 SDK가 늦게 읽는 자료를 채운다. 그림이 없는 문서라 그림 경로는 부르지 않는다.
+    const plain = join(folder, '빈 문서.md');
+    await writeFile(plain, '---\nlitzio: 1\ntitle: 빈 문서\n---\n\n글\n');
+    open(plain);
+    const files = watchFiles(folder);
+    let opened;
+    try {
+      opened = open(path);
+    } finally {
+      files.restore();
+    }
+    assert.deepEqual(files.outside, [], '문서 폴더 밖은 존재 확인도 하지 않는다');
+    const figures = opened.blocks.filter((block) => block.kind === 'fixed' && block.label === '그림');
+    assert.equal(figures.length, refused.length + accepted.length);
+    assert.deepEqual(figures.map((block) => Boolean(block.view?.src)), [...refused.map(() => false), ...accepted.map(() => true)]);
+    // 그림을 보이지 않아도 저장하면 고친 줄만 바뀐다.
+    const draft = createDraft(opened);
+    save(opened, setText(draft, keyOf(draft, 'a := 1 m'), 'a := 2 m'));
+    assert.equal(await readFile(path, 'utf8'), source.replace('a := 1 m', 'a := 2 m'));
+  } finally {
+    await rm(base, { recursive: true, force: true });
   }
 });

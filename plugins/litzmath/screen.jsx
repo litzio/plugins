@@ -356,7 +356,9 @@ export default function Screen(props) {
     setDraftState(next);
   }, []);
 
+  const sitting = useRef(0); // 지금 연 계산서의 번호. 늦게 온 저장 응답이 다른 계산서에 묶이지 않게 견준다
   const resetDraft = useCallback((next) => {
+    sitting.current += 1;
     history.current = { past: [], future: [], last: null };
     setHistoryVersion((value) => value + 1);
     draftRef.current = next;
@@ -507,8 +509,9 @@ export default function Screen(props) {
     }
   }, [confirm, notify]);
 
+  // 저장하거나 여는 동안에는 다른 계산서로 넘어가지 않는다.
   const startNew = useCallback(async (template) => {
-    if (!(await askDiscard('지금 계산서의 저장하지 않은 변경이 사라집니다.'))) return;
+    if (busyRef.current || !(await askDiscard('지금 계산서의 저장하지 않은 변경이 사라집니다.')) || busyRef.current) return;
     setLesson(template === LESSON_SHEET ? { at: 0, base: null } : null);
     const next = createDraft(template);
     known.current = new Set();
@@ -526,7 +529,7 @@ export default function Screen(props) {
 
   // 진입 화면으로 돌아간다.
   const goHome = useCallback(async () => {
-    if (!(await askDiscard('지금 계산서의 저장하지 않은 변경이 사라집니다.'))) return;
+    if (busyRef.current || !(await askDiscard('지금 계산서의 저장하지 않은 변경이 사라집니다.')) || busyRef.current) return;
     known.current = new Set();
     handled.current = null;
     sourceBlocks.current = new Map();
@@ -660,6 +663,7 @@ export default function Screen(props) {
     }
     if (!folder) return false;
     const sent = draftRef.current;
+    const opened = sitting.current;
     // 보낸 초안 뒤의 입력은 되돌리기 한 번에 저장 전 입력과 묶지 않는다(저장한 값을 건너뛰어 되돌리지 않게).
     history.current.last = null;
     setBusy('saving');
@@ -668,6 +672,7 @@ export default function Screen(props) {
       const blocks = saveBlocks(sent);
       const receipt = await saveDocument({ name, authoring: authoringFor({ title: sent.title, blocks }), images: authoringImages(blocks), folder: folder.path, open: false });
       const saved = await invoke('open', { path: receipt.path });
+      if (sitting.current !== opened) return true; // 저장은 되었고, 그사이 다른 계산서를 열었다
       known.current = new Set([saved.revision]);
       handled.current = null;
       adoptSaved(sent, saved);
@@ -683,9 +688,12 @@ export default function Screen(props) {
   }, [pickPath, invoke, saveDocument, adoptSaved, setCurrentFile, notify]);
 
   // 줄의 ‘이름 = 식’을 계산식의 정의(:=)로 바꿔 적는다. 앞선 입력과 한 번에 되돌린다.
+  // 누르기만 하고 글자를 바꾸지 않은 줄은 문서에 쓰인 그대로 둔다.
+  const entered = useRef(null); // { key, text } 들어간 줄과 그때의 글자
   const settle = useCallback((key) => {
     const row = key && draftRef.current ? rows(draftRef.current).find((item) => item.key === key && item.kind === 'calc') : null;
-    const text = row ? asDefinition(row.text) : null;
+    const kept = row && entered.current?.key === key && entered.current.text === row.text;
+    const text = row && !kept ? asDefinition(row.text) : row?.text;
     if (row && text !== row.text) commit(setText(draftRef.current, key, text), `text:${key}`);
   }, [commit]);
   const activeRef = useRef(null);
@@ -706,10 +714,12 @@ export default function Screen(props) {
     if (current.path === null) return createNew();
     if (!dirtyRef.current) return true;
     const sent = draftRef.current;
+    const opened = sitting.current;
     history.current.last = null; // 저장 경계 밖 입력을 저장 전 입력과 한 번에 되돌리지 않는다.
     setBusy('saving');
     try {
       const saved = await invoke('save', { path: current.path, revision: current.revision, title: sent.title, blocks: saveBlocks(sent) });
+      if (sitting.current !== opened) return true; // 저장은 되었고, 그사이 다른 계산서를 열었다
       adoptSaved(sent, saved);
       return true;
     } catch (error) {
@@ -924,7 +934,9 @@ export default function Screen(props) {
   const remember = (key, rowKey, table = null) => (event) => {
     const element = event.currentTarget;
     lastFocus.current = { key, start: element.selectionStart, end: element.selectionEnd, table };
-    if (event.type === 'focus' && active !== rowKey) setActive(rowKey);
+    if (event.type !== 'focus') return;
+    if (entered.current?.key !== rowKey) entered.current = { key: rowKey, text: rows(draftRef.current).find((item) => item.key === rowKey)?.text };
+    if (active !== rowKey) setActive(rowKey);
   };
 
   // 줄을 떠나면 그 줄은 완성된 수식으로 돌아간다. 창이 뒤로 가기만 했으면 그대로 둔다.
@@ -932,6 +944,7 @@ export default function Screen(props) {
   const leaveRow = (row) => (event) => {
     if (event.currentTarget.contains(event.relatedTarget) || document.activeElement === event.target) return;
     settle(row.key);
+    entered.current = null;
     const current = draftRef.current;
     const list = rows(current);
     let next = current;
@@ -971,22 +984,34 @@ export default function Screen(props) {
       event.preventDefault();
       event.stopPropagation();
       event.currentTarget.setPointerCapture(event.pointerId);
-      drag.current = { x: event.clientX, text: row.text, span, moved: false };
+      drag.current = { x: event.clientX, text: row.text, span, moved: false, depth: history.current.past.length };
     },
     onPointerMove: (event) => {
       const from = drag.current;
       if (!from) return;
       const distance = event.clientX - from.x;
-      if (!from.moved && Math.abs(distance) < 5) return;
+      if (!from.moved && Math.abs(distance) < 8) return; // 누르다 조금 움직인 것은 끌기가 아니다
       from.moved = true;
       const steps = Math.trunc(distance / 6) * (event.shiftKey ? 10 : 1);
-      commit(setText(draftRef.current, row.key, from.text.slice(0, from.span.start) + scrubbed(from.span.raw, steps) + from.text.slice(from.span.end)), `scrub:${row.key}`);
+      // 제자리에서는 쓴 글자를 그대로 되돌린다.
+      const text = steps ? from.text.slice(0, from.span.start) + scrubbed(from.span.raw, steps) + from.text.slice(from.span.end) : from.text;
+      commit(setText(draftRef.current, row.key, text), `scrub:${row.key}`);
+      from.last = text;
     },
     onPointerUp: () => {
       const from = drag.current;
       drag.current = null;
       if (from && !from.moved) startEdit(row.key, [from.span.start, from.span.end]);
-      else if (from) rest();
+      else if (from) {
+        const log = history.current;
+        if (from.last === from.text && log.past.length === from.depth + 1) {
+          // 바뀐 것이 없으니 되돌리기 기록도 남기지 않는다.
+          log.past.pop();
+          log.last = null;
+          setHistoryVersion((value) => value + 1);
+        }
+        rest();
+      }
     },
     onPointerCancel: () => { drag.current = null; },
   });
@@ -1484,8 +1509,8 @@ export default function Screen(props) {
         <h3 className="lm-aside-title">끝까지 해 봤습니다</h3>
         <p>{rich('값과 식, 최악 조건, 판정, 표까지 써 봤습니다. 함수, 그리스 글자, 공차 묶기, 표의 값 꺼내 쓰기는 위의 **쓰는 법**에 있습니다. 예제를 열고 **쓰는 법**을 켜면 예제의 식을 어떻게 쳤는지도 볼 수 있습니다. 갖고 있는 Mathcad Prime 파일은 **파일**의 **MCDX 가져오기**로 엽니다.')}</p>
         <div className="lm-aside-next">
-          <ui.Button variant="default" size="sm" onClick={() => startNew(BLANK)}>새 계산서 쓰기</ui.Button>
-          <ui.Button size="sm" onClick={goHome}>예제 보러 가기</ui.Button>
+          <ui.Button variant="default" size="sm" disabled={Boolean(busy)} onClick={() => startNew(BLANK)}>새 계산서 쓰기</ui.Button>
+          <ui.Button size="sm" disabled={Boolean(busy)} onClick={goHome}>예제 보러 가기</ui.Button>
           <ui.Button variant="ghost" size="sm" onClick={() => setLesson(null)}>이 계산서 계속 쓰기</ui.Button>
         </div>
       </div>
@@ -1558,7 +1583,7 @@ export default function Screen(props) {
           </section>
         ))}
       </div>
-      {lesson ? null : <div className="lm-aside-foot"><ui.Button size="sm" onClick={() => { setGuide(false); return startNew(LESSON_SHEET); }}>튜토리얼로 배우기</ui.Button></div>}
+      {lesson ? null : <div className="lm-aside-foot"><ui.Button size="sm" disabled={Boolean(busy)} onClick={() => { setGuide(false); return startNew(LESSON_SHEET); }}>튜토리얼로 배우기</ui.Button></div>}
     </aside>
   );
   const aside = !draft ? null : guide ? renderGuide() : !lesson ? null : lessonStep ? renderLesson() : renderLessonEnd();
@@ -2292,17 +2317,21 @@ export default function Screen(props) {
   for (const row of rowList) {
     const section = layout.sectionOf.get(row.key);
     if (!section) continue;
-    const mark = marks.get(section.key) ?? { errors: 0, bad: 0, ok: 0 };
+    const mark = marks.get(section.key) ?? { errors: 0, bad: 0, ok: 0, unsure: 0 };
     const result = results.get(row.key);
     mark.errors += row.key === unfinished ? 0 : errorOf(result);
-    const shownList = result?.status === 'table' ? result.columns.flatMap((column) => column.cells.map((cell) => cell?.shown)) : [shownOf(result)];
-    for (const shown of shownList) {
+    // 계산으로 나온 글자만 판정으로 본다. 적어 넣은 글자(재질, 품번)는 판정이 아니다.
+    const shownList = result?.status === 'table'
+      ? result.columns.flatMap((column, at) => column.cells.map((cell) => ({ shown: cell?.shown, computed: row.block.columns[at]?.formula != null })))
+      : [{ shown: shownOf(result), computed: result?.parsed?.expr?.t !== 'str' }];
+    for (const { shown, computed } of shownList) {
       const tone = verdictTone(shown);
       if (tone) mark[tone] += 1;
+      else if (computed && typeof shown?.text === 'string') mark.unsure += 1;
     }
     marks.set(section.key, mark);
   }
-  const markLabel = ({ errors, bad, ok } = {}) => (errors ? { tone: 'error', text: `오류 ${errors}` } : bad ? { tone: 'bad', text: `벗어남 ${bad}` } : ok ? { tone: 'ok', text: '모두 통과' } : null);
+  const markLabel = ({ errors, bad, ok, unsure } = {}) => (errors ? { tone: 'error', text: `오류 ${errors}` } : bad ? { tone: 'bad', text: `벗어남 ${bad}` } : ok && !unsure ? { tone: 'ok', text: '모두 통과' } : null);
 
   const lastKey = rowList.at(-1)?.key ?? null;
   return (

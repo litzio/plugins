@@ -777,3 +777,123 @@ test('튜토리얼: 진입 화면에서 시작해 단계마다 대신 입력하�
   await button(render(), '처음 화면').props.onClick();
   assert.ok([...walk(render())].some((node) => node.props?.className === 'lm-start'));
 });
+
+// 아래 검사들이 함께 쓰는 화면: 받은 문서를 열어 놓고 줄을 누르고, 끌고, 저장한다.
+async function openScreen(sheet, { invoke = async () => { throw new Error('호출하지 않아야 합니다.'); }, ...rest } = {}) {
+  const Screen = await loadScreen();
+  const { React, reset } = fakeReact();
+  const ui = new Proxy({}, { get: (_target, name) => name });
+  const props = {
+    React, ui,
+    invoke: async (op, input) => (op === 'open' && input.path === sheet.path ? sheet : invoke(op, input)),
+    pickPath: async () => ({ path: sheet.path }), saveDocument: async () => {}, openDocument: async () => ({}),
+    confirm: async () => true, setCurrentFile: () => {}, setUnsaved: () => {}, language: 'ko', ...rest,
+  };
+  const render = () => { reset(); return expand(Screen(props)); };
+  const all = () => [...walk(render())];
+  const status = () => [...walk(all().find((node) => node.type === 'ScreenLayout').props.status)].filter((node) => node.type === 'Status').map((node) => node.props.label);
+  const inputs = () => all().filter((node) => node.type === 'input' && node.props['aria-label'] === '계산식');
+  const values = () => inputs().map((node) => node.props.value);
+  const undoButton = () => all().find((node) => node.type === 'Button' && node.props['aria-label'] === '되돌리기 (Ctrl+Z)');
+  await button(render(), '문서 열기').props.onClick();
+  return { render, all, status, inputs, values, undoButton };
+}
+const calcSheet = (code, path = '메모.md') => ({ path, name: path, revision: 'v1', title: '메모', blocks: [{ origin: 1, kind: 'heading', level: 1, text: '검토' }, { origin: 2, kind: 'calc', code, meta: null }] });
+
+test('목차: 벗어난 판정이나 처음 보는 판정이 섞인 절은 모두 통과라고 하지 않는다', async () => {
+  const mark = async (code) => {
+    const { all } = await openScreen({ ...calcSheet(code), blocks: [...calcSheet(code).blocks, { origin: 3, kind: 'heading', level: 1, text: '끝' }] });
+    return all().find((node) => node.props?.className === 'lm-toc-mark')?.props.title ?? null;
+  };
+  const verdict = (good, bad, limit) => `하중 := 12 kN\n결과 := if(하중 <= ${limit} kN, "${good}", "${bad}")`;
+  assert.equal(await mark(verdict('충족', '미충족', 20)), '모두 통과');
+  assert.equal(await mark(verdict('충족', '미충족', 10)), '벗어남 1');
+  assert.equal(await mark(`${verdict('충족', '미충족', 20)}\n둘째 := if(하중 <= 10 kN, "충족", "다시 볼 것")`), null);
+  assert.equal(await mark(`재질 := "구리"\n${verdict('충족', '미충족', 20)}`), '모두 통과', '적어 넣은 글자는 판정이 아니다');
+});
+
+test('끌기: 조금 움직인 것은 누르기이고, 제자리로 돌아오면 쓴 글자와 되돌리기 기록이 그대로다', async () => {
+  const { all, values, status, undoButton } = await openScreen(calcSheet('E := 205 GPa'));
+  const literal = () => all().find((node) => node.props?.className === 'lm-literal').props;
+  const event = (clientX) => ({ button: 0, clientX, pointerId: 1, shiftKey: false, preventDefault() {}, stopPropagation() {}, currentTarget: { setPointerCapture() {} } });
+  const drag = (...xs) => { literal().onPointerDown(event(100)); for (const x of xs) literal().onPointerMove(event(x)); literal().onPointerUp(event(xs.at(-1))); };
+  drag(105, 100);
+  assert.deepEqual([values(), status(), undoButton().props.disabled], [['E := 205 GPa'], ['저장됨'], true]);
+  drag(105);
+  assert.deepEqual(values(), ['E := 205 GPa']);
+  drag(130, 100);
+  assert.deepEqual([values(), status(), undoButton().props.disabled], [['E := 205 GPa'], ['저장됨'], true]);
+  drag(112);
+  assert.deepEqual([values(), status()], [['E := 225 GPa'], ['저장 안 됨']]);
+  undoButton().props.onClick();
+  assert.deepEqual([values(), status()], [['E := 205 GPa'], ['저장됨']]);
+});
+
+test('저장 중: 새 계산서, 예제, 튜토리얼로 넘어가지 않아 저장한 파일에 다른 내용이 묶이지 않는다', async () => {
+  let finish;
+  const saves = [];
+  const screen = await openScreen(calcSheet('a := 1 m'), {
+    invoke: async (op, input) => {
+      assert.equal(op, 'save');
+      saves.push(input);
+      await new Promise((done) => { finish = done; });
+      return { path: input.path, name: input.path, revision: 'v2', title: input.title, blocks: input.blocks.map((block, index) => ({ ...block, origin: index + 1 })) };
+    },
+  });
+  const { render, all, inputs, values, status } = screen;
+  button(render(), '쓰는 법').props.onClick();
+  inputs()[0].props.onChange({ target: { value: 'a := 2 m', selectionStart: 8, selectionEnd: 8 } });
+  const pending = all().find((node) => node.type === 'Button' && textOf(node).trim() === '저장').props.onClick();
+  const jump = button(render(), '튜토리얼로 배우기');
+  assert.equal(jump.props.disabled, true);
+  await jump.props.onClick();
+  finish();
+  await pending;
+  assert.deepEqual([values(), status()], [['a := 2 m'], ['저장됨']]);
+  assert.equal(saves.length, 1);
+});
+
+test('저장 중에 다른 문서로 바뀌면 늦게 온 저장 응답을 새 내용에 묶지 않는다', async () => {
+  let finish;
+  const other = { ...calcSheet('b := 9 m', '다른.md') };
+  let pick = '메모.md';
+  const { render, all, inputs, values } = await openScreen(calcSheet('a := 1 m'), {
+    pickPath: async () => ({ path: pick }),
+    invoke: async (op, input) => {
+      if (op === 'open') return other;
+      await new Promise((done) => { finish = done; });
+      return { path: input.path, name: input.path, revision: 'v2', title: input.title, blocks: input.blocks.map((block, index) => ({ ...block, origin: index + 1 })) };
+    },
+  });
+  const open = button(render(), '문서 열기'); // 저장을 누르기 전에 연 목록
+  inputs()[0].props.onChange({ target: { value: 'a := 2 m', selectionStart: 8, selectionEnd: 8 } });
+  const pending = all().find((node) => node.type === 'Button' && textOf(node).trim() === '저장').props.onClick();
+  pick = '다른.md';
+  render();
+  await open.props.onClick();
+  finish();
+  await pending;
+  assert.deepEqual(values(), ['b := 9 m']);
+  assert.equal(all().find((node) => node.type === 'ScreenLayout').props.details, '다른.md');
+});
+
+test('누르고 떠나기: 글자를 바꾸지 않은 줄은 문서도 저장 상태도 바꾸지 않고, 고친 줄만 정의로 읽는다', async () => {
+  const { inputs, all, values, status } = await openScreen(calcSheet('a := 1 m\nb = 3 m'));
+  const event = (element) => ({ type: 'focus', currentTarget: element, target: element });
+  const element = { selectionStart: 0, selectionEnd: 0, contains: () => false };
+  const visit = (at, value = null) => {
+    inputs()[at].props.onFocus(event(element));
+    if (value !== null) inputs()[at].props.onChange({ target: { value, selectionStart: value.length, selectionEnd: value.length } });
+    all().filter((node) => /\blm-row-calc\b/u.test(node.props?.className ?? ''))[at].props.onBlur({ currentTarget: element, target: element, relatedTarget: null });
+  };
+  const { document } = globalThis;
+  globalThis.document = { activeElement: null };
+  try {
+    visit(1);
+    assert.deepEqual([values(), status()], [['a := 1 m', 'b = 3 m'], ['계산 오류 1곳', '저장됨']]);
+    visit(1, 'b = 4 m');
+    assert.deepEqual([values(), status()], [['a := 1 m', 'b := 4 m'], ['저장 안 됨']]);
+  } finally {
+    globalThis.document = document;
+  }
+});

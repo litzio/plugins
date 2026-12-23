@@ -1,11 +1,12 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
+import { basename, extname, isAbsolute, join } from 'node:path';
 import {
   PluginPublicError, bodyEndIndex, getEditableDocument, insertCodeBlock, insertHeading, insertParagraph, machineNodes, parse,
   removeBlock, serialize, updateCodeBlock, updateDocumentTitle, updateHeadingInlineContent, updateParagraphInlineContent,
 } from '@litzio/plugin-sdk';
 import { FileChangedError, readDocument, writeDocument } from '@litzio/plugin-sdk/node';
 import { CALC_LANGUAGE, PlanError, checkSaved, fixedSignature, paragraphContent, planSave, readBlocks } from './document-model.mjs';
+import { imageFile } from './image-path.mjs';
 import { ImportError, importMcdx } from './mcdx/import.mjs';
 
 function checkPath(path) {
@@ -33,13 +34,14 @@ function view(document) {
 const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
 const IMAGE_LIMIT = 4 * 1024 * 1024;
 
-// 문서 옆의 그림 파일만 읽는다. 웹 주소, 큰 파일, 읽지 못한 그림은 이름만 보인다.
+// 문서 폴더 안의 그림 파일만 읽는다. 웹 주소, 폴더 밖, 큰 파일, 읽지 못한 그림은 이름만 보인다.
 function imageData(path, url) {
-  if (typeof url !== 'string' || !url || /^[a-z][a-z\d+.-]*:|^[\\/]/iu.test(url)) return null;
+  const file = imageFile(path, url);
+  const type = file && IMAGE_TYPES[extname(file).toLowerCase()];
+  if (!type) return null;
   try {
-    const file = resolve(dirname(path), decodeURIComponent(url.split(/[?#]/u)[0]));
-    const type = IMAGE_TYPES[extname(file).toLowerCase()];
-    if (!type || statSync(file).size > IMAGE_LIMIT) return null;
+    const stat = statSync(file);
+    if (!stat.isFile() || stat.size > IMAGE_LIMIT) return null;
     return `data:${type};base64,${readFileSync(file).toString('base64')}`;
   } catch {
     return null;

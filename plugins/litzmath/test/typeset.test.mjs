@@ -79,6 +79,17 @@ test('입력: 끌어서 바꾸는 수의 자리와 크기', () => {
   assert.ok(Number(scrubbed('3', -500)) > 0, '양수는 0 아래로 내려가지 않는다');
 });
 
+test('입력: 끌면 원래 값에서 움직인 만큼만 바뀌고, 제자리에서는 쓴 글자 그대로다', () => {
+  for (const raw of ['205', '125', '1234', '999', '8', '0', '0.75', '12.50', '0.0072', '-12.5', '100000', '1.5e3', '2E-6', '0.12345678901234567890']) {
+    assert.equal(scrubbed(raw, 0), raw);
+    for (const steps of [1, 7]) assert.equal(Number(scrubbed(scrubbed(raw, steps), 0)), Number(scrubbed(raw, steps)));
+  }
+  const table = { 205: ['215', '195'], 125: ['135', '115'], 1234: ['1334', '1134'], 999: ['1009', '989'], 8: ['8.1', '7.9'], 0.75: ['0.76', '0.74'], '12.50': ['12.51', '12.49'], 0.0072: ['0.0073', '0.0071'], '-12.5': ['-12.4', '-12.6'], '1.5e3': ['1.6e3', '1.4e3'], '2E-6': ['2.1E-6', '1.9E-6'], '0.12345678901234567890': ['0.12345678901234567891', '0.12345678901234567889'] };
+  for (const [raw, [up, down]] of Object.entries(table)) assert.deepEqual([scrubbed(raw, 1), scrubbed(raw, -1)], [up, down], raw);
+  assert.equal(scrubbed('205', -100), '5', '한 칸씩 내려 0보다 큰 마지막 값에서 멈춘다');
+  assert.equal(scrubbed('200', -100), '10');
+});
+
 test('입력: 자동 완성은 위에서 정의한 이름·함수·단위를 자리에 맞게 권한다', () => {
   const names = [{ name: 'V_전원', hint: '24 V' }, { name: '길이', hint: '8 m' }];
   const at = (text) => suggestions(text, text.length, names)?.items.map((item) => item.label) ?? null;
@@ -88,6 +99,17 @@ test('입력: 자동 완성은 위에서 정의한 이름·함수·단위를 자
   assert.equal(at('판정 = if(a, "길'), null, '따옴표 안에는 권하지 않는다');
   assert.deepEqual(blockChoices('/표')?.map((item) => item.id) ?? blockChoices('/계산 표')?.map((item) => item.id), ['table']);
   assert.equal(blockChoices('a/b'), null);
+});
+
+test('판정: 분명히 통과로 아는 글자와 똑같을 때만 통과로 보인다', () => {
+  const tone = (text) => verdictTone({ text });
+  const negative = ['미충족', '불충분', '불안전', '미통과', '불통과', '비적합', '적합하지 않음', '만족하지 않음', '만족 못함', '기준 이내 아님', '정상 아님', 'NOT OK', 'NG', 'FAIL', 'not satisfied', 'NOK', '부적합', '불합격', '초과', '기준 초과', '미달'];
+  assert.deepEqual(negative.filter((text) => tone(text) !== 'bad'), []);
+  // 처음 보는 말은 낱말이 섞여 있어도 색을 두지 않는다.
+  const unknown = ['적합 여부 미정', '적합성 검토', '충족한다고 보기 어려움', '통과 보류', '안전율', '정상 범위 밖', '초과 없음', '위험 없음', 'OK?', 'not passed yet', 'okay-ish', '첫째', ''];
+  assert.deepEqual(unknown.filter((text) => tone(text) !== null), []);
+  assert.deepEqual(['적합', '합격', '통과', '만족', '충족', '정상', '양호', '기준 이내', ' OK ', 'ok', 'Pass', 'PASSED'].filter((text) => tone(text) !== 'ok'), []);
+  assert.deepEqual([verdictTone({ bool: true }), verdictTone({ bool: false })], ['ok', 'bad']);
 });
 
 test('판정: 부정하는 말이 먼저고, 판정이 아닌 글자에는 색을 두지 않는다', () => {

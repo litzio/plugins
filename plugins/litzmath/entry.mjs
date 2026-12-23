@@ -118,20 +118,27 @@ export function literalSpan(text, parsed) {
   return { start: sign ? start - sign[0].length : start, end: start + raw.length, raw: `${sign ? '-' : ''}${raw}` };
 }
 
-// 끌어서 고칠 때 한 칸의 크기: 쓰여 있는 자릿수를 따르되 값의 1/100보다 잘게 나누지 않는다.
-export function scrubStep(raw) {
-  const decimals = /\.(\d+)$/u.exec(raw)?.[1].length ?? 0;
-  const magnitude = Math.abs(Number(raw));
-  const natural = magnitude > 0 ? 10 ** (Math.floor(Math.log10(magnitude)) - 1) : 1;
-  return Math.max(10 ** -Math.max(decimals, natural < 1 ? Math.ceil(-Math.log10(natural)) : 0), decimals ? 0 : Math.min(natural, 10 ** Math.max(0, Math.floor(Math.log10(magnitude || 1)) - 1)));
+// 끌어서 고칠 때 한 칸의 자리(10의 거듭제곱): 쓰여 있는 자릿수를 따르되 값의 1/100보다 잘게 나누지 않는다.
+function scrubPlace(whole, fraction) {
+  const digits = whole.replace(/^0+/u, '');
+  const lead = fraction.search(/[1-9]/u);
+  const top = digits ? digits.length - 1 : lead >= 0 ? -lead - 1 : 1; // 가장 큰 자리. 0이면 1씩 바꾼다
+  return fraction ? Math.min(-fraction.length, top - 1) : top - 1;
 }
 
+// 쓴 수에서 칸 수만큼 더하고 뺀 글자. 원래 값을 반올림하지 않고, 0칸이면 쓴 글자 그대로다.
 export function scrubbed(raw, steps) {
-  const step = scrubStep(raw);
-  const decimals = Math.max(/\.(\d+)$/u.exec(raw)?.[1].length ?? 0, step < 1 ? Math.ceil(-Math.log10(step) - 1e-9) : 0);
-  const next = Math.round(Number(raw) / step + steps) * step;
-  const positive = Number(raw) > 0 ? Math.max(next, step) : next;
-  return positive.toFixed(decimals);
+  const [, sign, whole, fraction = '', exponent = ''] = /^(-?)(\d*)(?:\.(\d*))?([eE][-+]?\d+)?$/u.exec(raw) ?? [];
+  if (!steps || whole === undefined || !(whole || fraction)) return raw;
+  const place = scrubPlace(whole, fraction);
+  const decimals = Math.max(fraction.length, -place, 0);
+  const from = BigInt(`${sign}${whole || '0'}${fraction.padEnd(decimals, '0')}`);
+  const step = 10n ** BigInt(place + decimals);
+  let next = from + BigInt(steps) * step;
+  if (from > 0n && next <= 0n) next = from % step || step; // 양수는 0 아래로 내려가지 않는다
+  const text = String(next < 0n ? -next : next).padStart(decimals + 1, '0');
+  const at = text.length - decimals;
+  return `${next < 0n ? '-' : ''}${text.slice(0, at)}${decimals ? `.${text.slice(at)}` : ''}${exponent}`;
 }
 
 const FUNCTIONS = [
@@ -206,15 +213,22 @@ export function blockChoices(text) {
   return items.length ? items : null;
 }
 
-const BAD = /부적합|불합격|초과|미달|부족|위반|불만족|이탈|위험|불가|비정상|실패|^(?:nok|not ok|ng|fail|failed|no)$/iu;
-const GOOD = /적합|합격|통과|만족|이내|정상|양호|안전|가능|충족|충분|^(?:ok|pass|passed|yes)$/iu;
+// 판정으로 아는 글자. 띄어쓰기와 대소문자만 빼고 똑같아야 한다. 낱말이 섞여 있다고 짐작하지 않는다(‘미충족’, ‘통과 보류’).
+const words = (text) => new Set(text.split(/\s+/u).filter(Boolean));
+const GOOD = words(`
+  적합 합격 통과 만족 충족 충분 정상 양호 안전 가능 이내 기준이내 허용이내 기준만족 기준충족 조건만족 조건충족
+  ok okay pass passed yes good satisfied`);
+const BAD = words(`
+  부적합 비적합 불합격 미통과 불통과 불만족 미충족 불충족 불충분 불안전 비정상 불량 불가 불가능 위험 위반 이탈 실패 부족
+  초과 기준초과 허용초과 한계초과 미달 기준미달 기준이탈 기준위반
+  적합하지않음 만족하지않음 충족하지않음 충분하지않음 안전하지않음 만족못함 충족못함 통과못함 기준이내아님 이내아님 정상아님 적합아님
+  nok notok ng nogood fail failed no notgood notpassed notsatisfied unsatisfied exceeded`);
 
-// 판정으로 읽히는 결과의 빛깔: 'ok' | 'bad' | null
+// 판정으로 읽히는 결과의 빛깔: 'ok' | 'bad' | null(처음 보는 글자)
 export function verdictTone(shown) {
   if (!shown) return null;
   if ('bool' in shown) return shown.bool ? 'ok' : 'bad';
   if (typeof shown.text !== 'string') return null;
-  const text = shown.text.trim();
-  if (BAD.test(text)) return 'bad';
-  return GOOD.test(text) ? 'ok' : null;
+  const text = shown.text.normalize('NFC').replace(/\s+/gu, '').toLowerCase();
+  return BAD.has(text) ? 'bad' : GOOD.has(text) ? 'ok' : null;
 }
