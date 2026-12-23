@@ -37,12 +37,14 @@ function decoder({ start, width, intel, signed, factor, bias, type }, length) {
   };
 }
 
-// Named values mark a state signal only when they cover every raw value or the
-// field is narrow; wide measurements often name just an invalid or error code.
-function signalKind({ width, signed, type }, named) {
+// Named values mark a state signal when the field is narrow, they cover every raw
+// value, or an unscaled, unitless field names both 0 and 1. Wide measurements
+// often name just an invalid or error code at the end of the range.
+function signalKind({ width, signed, type, factor, bias, unit }, named) {
   if (type) return 'analog';
   if (width === 1) return 'digital';
   if (!named?.size) return 'analog';
+  if (!unit.trim() && factor === 1 && bias === 0 && named.has(0) && named.has(1)) return 'step';
   const min = signed ? -(2 ** (width - 1)) : 0;
   const covered = [...named].filter(raw => raw >= min && raw < min + 2 ** width).length;
   return width <= 4 || covered === 2 ** width ? 'step' : 'analog';

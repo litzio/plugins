@@ -146,10 +146,10 @@ test('1비트 정수는 digital, 값 이름이 충분한 신호는 step, 나머�
  SG_ Narrow : 0|4@1+ (1,0) [0|15] "" Test
  SG_ NarrowPlain : 0|4@1+ (1,0) [0|15] "" Test
  SG_ Five : 0|5@1+ (1,0) [0|31] "" Test
- SG_ Full : 0|8@1+ (1,0) [0|255] "" Test
- SG_ FullSigned : 0|8@1- (1,0) [-128|127] "" Test
- SG_ OutOfRange : 0|8@1- (1,0) [-128|127] "" Test
- SG_ Repeated : 0|5@1+ (1,0) [0|31] "" Test
+ SG_ Full : 0|8@1+ (1,0) [0|255] "V" Test
+ SG_ FullSigned : 0|8@1- (1,0) [-128|127] "V" Test
+ SG_ OutOfRange : 0|8@1- (1,0) [-128|127] "V" Test
+ SG_ Repeated : 0|5@1+ (1,0) [0|31] "V" Test
  SG_ Partial : 0|8@1+ (0.5,0) [0|100] "A" Test
  SG_ Empty : 0|3@1+ (1,0) [0|7] "" Test
  SG_ TableOnly : 0|3@1+ (1,0) [0|7] "" Test
@@ -157,6 +157,14 @@ test('1비트 정수는 digital, 값 이름이 충분한 신호는 step, 나머�
  SG_ OpenQuote : 0|3@1+ (1,0) [0|7] "" Test
  SG_ NoEnd : 0|3@1+ (1,0) [0|7] "" Test
  SG_ MultiLine : 0|3@1+ (1,0) [0|7] "" Test
+ SG_ State : 0|8@1+ (1,0) [0|255] "" Test
+ SG_ StateBlank : 0|8@1+ (1.0,0.0) [0|255] "  " Test
+ SG_ WithUnit : 0|8@1+ (1,0) [0|255] "A" Test
+ SG_ Scaled : 0|8@1+ (0.5,0) [0|127] "" Test
+ SG_ Shifted : 0|8@1+ (1,-40) [-40|215] "" Test
+ SG_ NoZero : 0|8@1+ (1,0) [0|255] "" Test
+ SG_ NoOne : 0|8@1+ (1,0) [0|255] "" Test
+ SG_ Special : 0|8@1+ (1,0) [0|255] "" Test
 BO_ 2147483748 B: 8 Test
  SG_ Narrow : 0|4@1+ (1,0) [0|15] "" Test
 `;
@@ -169,6 +177,11 @@ VAL_ 100 FullSigned ${names(-128, 256)} ;
 VAL_ 100 OutOfRange ${names(0, 256)} ;
 VAL_ 100 Repeated ${names(0, 31)} 0 "Again" ;
 VAL_ 100 Partial 254 "Error" 255 "Invalid" ;
+${['State', 'StateBlank', 'WithUnit', 'Scaled', 'Shifted'].map(name =>
+    `VAL_ 100 ${name} 0 "Off" 1 "On" 2 "Standby" 255 "Invalid" ;`).join('\n')}
+VAL_ 100 NoZero 1 "On" 2 "Standby" ;
+VAL_ 100 NoOne 0 "Off" 255 "Invalid" ;
+VAL_ 100 Special 254 "Error" 255 "Invalid" ;
 VAL_ 100 Empty ;
 VAL_ 100 Real 0 "Off" 1 "On" ;
 VAL_ Environment 0 "Off" ;
@@ -207,9 +220,11 @@ SIG_VALTYPE_ 100 Real : 1;
     const batches = await read(text);
     assert.deepEqual(kinds(batches[0].groups), {
       'A.Bit': 'digital', 'A.NamedBit': 'digital', 'A.Narrow': 'step', 'A.NarrowPlain': 'analog',
-      'A.Five': 'analog', 'A.Full': 'step', 'A.FullSigned': 'step', 'A.OutOfRange': 'analog',
+      'A.Five': 'step', 'A.Full': 'step', 'A.FullSigned': 'step', 'A.OutOfRange': 'analog',
       'A.Repeated': 'analog', 'A.Partial': 'analog', 'A.Empty': 'analog', 'A.TableOnly': 'analog',
       'A.Real': 'analog', 'A.OpenQuote': 'analog', 'A.NoEnd': 'analog', 'A.MultiLine': 'step',
+      'A.State': 'step', 'A.StateBlank': 'step', 'A.WithUnit': 'analog', 'A.Scaled': 'analog',
+      'A.Shifted': 'analog', 'A.NoZero': 'analog', 'A.NoOne': 'analog', 'A.Special': 'analog',
       'B.Narrow': 'analog',
     });
     assert.deepEqual(strip(batches), strip(plain));
