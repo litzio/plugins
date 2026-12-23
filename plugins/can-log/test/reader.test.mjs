@@ -136,6 +136,102 @@ test('읽을 신호가 없으면 실패하고 중복 묶음은 처음 것만 쓴
   assert.equal(result.skippedSignals, 1);
 });
 
+test('1비트 정수는 digital, 값 이름이 충분한 신호는 step, 나머지는 analog로 보낸다', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'can-log-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const names = (from, count) => Array.from({ length: count }, (_, i) => `${from + i} "N${i}"`).join(' ');
+  const signals = `BO_ 100 A: 64 Test
+ SG_ Bit : 2|1@1+ (1,0) [0|1] "" Test
+ SG_ NamedBit : 5|1@1+ (2,-1) [-1|1] "V" Test
+ SG_ Narrow : 0|4@1+ (1,0) [0|15] "" Test
+ SG_ NarrowPlain : 0|4@1+ (1,0) [0|15] "" Test
+ SG_ Five : 0|5@1+ (1,0) [0|31] "" Test
+ SG_ Full : 0|8@1+ (1,0) [0|255] "V" Test
+ SG_ FullSigned : 0|8@1- (1,0) [-128|127] "V" Test
+ SG_ OutOfRange : 0|8@1- (1,0) [-128|127] "V" Test
+ SG_ Repeated : 0|5@1+ (1,0) [0|31] "V" Test
+ SG_ Partial : 0|8@1+ (0.5,0) [0|100] "A" Test
+ SG_ Empty : 0|3@1+ (1,0) [0|7] "" Test
+ SG_ TableOnly : 0|3@1+ (1,0) [0|7] "" Test
+ SG_ Real : 32|32@1+ (1,0) [0|1] "" Test
+ SG_ OpenQuote : 0|3@1+ (1,0) [0|7] "" Test
+ SG_ NoEnd : 0|3@1+ (1,0) [0|7] "" Test
+ SG_ MultiLine : 0|3@1+ (1,0) [0|7] "" Test
+ SG_ State : 0|8@1+ (1,0) [0|255] "" Test
+ SG_ StateBlank : 0|8@1+ (1.0,0.0) [0|255] "  " Test
+ SG_ WithUnit : 0|8@1+ (1,0) [0|255] "A" Test
+ SG_ Scaled : 0|8@1+ (0.5,0) [0|127] "" Test
+ SG_ Shifted : 0|8@1+ (1,-40) [-40|215] "" Test
+ SG_ NoZero : 0|8@1+ (1,0) [0|255] "" Test
+ SG_ NoOne : 0|8@1+ (1,0) [0|255] "" Test
+ SG_ Special : 0|8@1+ (1,0) [0|255] "" Test
+BO_ 2147483748 B: 8 Test
+ SG_ Narrow : 0|4@1+ (1,0) [0|15] "" Test
+`;
+  const values = `VAL_TABLE_ TableOnly 0 "Off" 1 "On" ;
+VAL_ 100 NamedBit 0 "Off" 1 "On" ;
+VAL_ 100 Narrow 15 "Invalid";
+VAL_ 100 Five ${names(0, 31)} ;
+VAL_ 100 Full ${names(0, 256)} ;
+VAL_ 100 FullSigned ${names(-128, 256)} ;
+VAL_ 100 OutOfRange ${names(0, 256)} ;
+VAL_ 100 Repeated ${names(0, 31)} 0 "Again" ;
+VAL_ 100 Partial 254 "Error" 255 "Invalid" ;
+${['State', 'StateBlank', 'WithUnit', 'Scaled', 'Shifted'].map(name =>
+    `VAL_ 100 ${name} 0 "Off" 1 "On" 2 "Standby" 255 "Invalid" ;`).join('\n')}
+VAL_ 100 NoZero 1 "On" 2 "Standby" ;
+VAL_ 100 NoOne 0 "Off" 255 "Invalid" ;
+VAL_ 100 Special 254 "Error" 255 "Invalid" ;
+VAL_ 100 Empty ;
+VAL_ 100 Real 0 "Off" 1 "On" ;
+VAL_ Environment 0 "Off" ;
+VAL_ 100 OpenQuote 0 "Off 1 "On" ;
+VAL_ 100 NoEnd 0 "Off" 1 "On"
+VAL_ 100 MultiLine
+ 0 "Off; still
+ off"
+ 1 "On"
+;
+SIG_VALTYPE_ 100 Real : 1;
+`;
+  const path = join(dir, 'kinds.blf');
+  await writeFile(path, uncompressedLog(1, (data, p) => {
+    data.writeUInt32LE(101, p + 12);
+    data[p + 33] = 15;
+    data[p + 34] = 64;
+    data[p + 35] = 0;
+    data[p + 72] = 0xa5;
+  }, 136));
+  async function read(text) {
+    const definition = join(dir, 'kinds.dbc');
+    await writeFile(definition, text);
+    const batches = [];
+    await convert({
+      appendTimeseries(_, batch) { batches.push(batch); },
+      notify({ message }) { assert.fail(message); },
+    }, { ...input, path, definition });
+    return batches;
+  }
+  const kinds = groups => Object.fromEntries(groups.flatMap(g => g.signals.map(s => [s.name, s.kind])));
+  const strip = batches => batches.map(({ groups, ...rest }) => ({ ...rest,
+    groups: groups.map(g => ({ ...g, signals: g.signals.map(({ kind, ...signal }) => signal) })) }));
+  const plain = await read(signals + 'SIG_VALTYPE_ 100 Real : 1;');
+  for (const text of [signals + values, (signals + values).replaceAll('\n', '\r\n')]) {
+    const batches = await read(text);
+    assert.deepEqual(kinds(batches[0].groups), {
+      'A.Bit': 'digital', 'A.NamedBit': 'digital', 'A.Narrow': 'step', 'A.NarrowPlain': 'analog',
+      'A.Five': 'step', 'A.Full': 'step', 'A.FullSigned': 'step', 'A.OutOfRange': 'analog',
+      'A.Repeated': 'analog', 'A.Partial': 'analog', 'A.Empty': 'analog', 'A.TableOnly': 'analog',
+      'A.Real': 'analog', 'A.OpenQuote': 'analog', 'A.NoEnd': 'analog', 'A.MultiLine': 'step',
+      'A.State': 'step', 'A.StateBlank': 'step', 'A.WithUnit': 'analog', 'A.Scaled': 'analog',
+      'A.Shifted': 'analog', 'A.NoZero': 'analog', 'A.NoOne': 'analog', 'A.Special': 'analog',
+      'B.Narrow': 'analog',
+    });
+    assert.deepEqual(strip(batches), strip(plain));
+    assert.deepEqual(batches[0].rows[0].slice(0, 5), [0, 1, 1, 5, 5]);
+  }
+});
+
 test('단위 손상은 값에 영향이 없고 잘못된 정의는 한 알림에 집계한다', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'can-log-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

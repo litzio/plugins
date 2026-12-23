@@ -37,6 +37,19 @@ function decoder({ start, width, intel, signed, factor, bias, type }, length) {
   };
 }
 
+// Named values mark a state signal when the field is narrow, they cover every raw
+// value, or an unscaled, unitless field names both 0 and 1. Wide measurements
+// often name just an invalid or error code at the end of the range.
+function signalKind({ width, signed, type, factor, bias, unit }, named) {
+  if (type) return 'analog';
+  if (width === 1) return 'digital';
+  if (!named?.size) return 'analog';
+  if (!unit.trim() && factor === 1 && bias === 0 && named.has(0) && named.has(1)) return 'step';
+  const min = signed ? -(2 ** (width - 1)) : 0;
+  const covered = [...named].filter(raw => raw >= min && raw < min + 2 ** width).length;
+  return width <= 4 || covered === 2 ** width ? 'step' : 'analog';
+}
+
 export function parseDbc(text) {
   const messages = new Map();
   const types = new Map();
@@ -78,6 +91,11 @@ export function parseDbc(text) {
       if (match) types.set(+match[1] + '.' + match[2], +match[3]);
     }
   }
+  // VAL_ may span lines. An incomplete one is ignored without affecting the next.
+  const named = new Map();
+  for (const [, id, name, values] of text.matchAll(/^[ \t]*VAL_\s+(\d+)\s+(\w+)((?:\s+-?\d+\s+"[^"]*")*)\s*;/gm)) {
+    named.set(+id + '.' + name, new Set(Array.from(values.matchAll(/(-?\d+)\s+"[^"]*"/g), match => +match[1])));
+  }
   const groups = [];
   for (const m of messages.values()) {
     if (m.mux) continue;
@@ -92,7 +110,7 @@ export function parseDbc(text) {
     });
     if (!m.fields.length) { skippedMessages++; continue; }
     const signals = m.fields.map(field => ({
-      name: m.name + '.' + field.name, kind: 'analog', unit: field.unit,
+      name: m.name + '.' + field.name, kind: signalKind(field, named.get(m.id + '.' + field.name)), unit: field.unit,
     }));
     m.group = groups.length;
     groups.push({ name: m.name, axis: { kind: 'explicit', name: 't' }, signals });
