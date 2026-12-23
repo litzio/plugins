@@ -1,0 +1,14 @@
+{
+  "name": "litzio-litzmath",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "esbuild-wasm": "0.28.2"
+  },
+  "dependencies": {
+    "katex": "0.18.7"
+  }
+}

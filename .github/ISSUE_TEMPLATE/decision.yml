@@ -15,6 +15,7 @@ body:
         - "document-import"
         - "jira-dashboard"
         - "can-log"
+        - "litzmath"
         - "catalog"
         - "docs"
     validations:
