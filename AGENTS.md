@@ -27,11 +27,13 @@
 ## 저장소 구성
 
 현재 PDF와 워드 문서는 문서 가져오기 플러그인에서 처리한다. 첫 시도는 2026-11-16에 지웠고 태그 `archive/2026-11-16-first-attempt`에 있다.
-유지 관리를 중단한 플러그인 다섯 개는 [보관 태그 `archive/2026-12-22-six-plugins`](https://github.com/litzio/plugins/tree/archive/2026-12-22-six-plugins)에 있다.
+2026-12-22에 보관한 플러그인 여섯 개는 [보관 태그 `archive/2026-12-22-six-plugins`](https://github.com/litzio/plugins/tree/archive/2026-12-22-six-plugins)에 있다. 이 중 Jira Dashboard, CAN 로그, 리츠매스를 복구했다.
 
 - `docs/lessons.md` — 첫 시도의 교훈. 다시 만들기 전에 먼저 읽는다.
 - `docs/platform-gaps.md` — 리치오에 모자란 것의 장부. 플러그인 작업 중 리치오의 한계 때문에 돌아가거나 포기한 것이 생기면 그 PR에서 한 줄을 더한다. 리치오에 올릴지는 소유자가 정한다.
 - `catalog-external.txt` — 외부 묶음 리츠심(`local.litzsim`)의 배포 정보.
+- `plugins/jira-dashboard/` — Jira Data Center 이슈의 기한과 추이를 보는 플러그인.
+- `plugins/can-log/` — BLF 로그를 DBC 정의로 풀어 내장 시계열 뷰어에 보내는 플러그인.
 - `plugins/document-import/` — PDF와 워드 문서(.docx)를 리치오 문서로 옮기는 문서 가져오기 플러그인.
 - `plugins/litzmath/` — 리치오 문서를 계산서로 여는 리츠매스 플러그인. 공식 배포처에는 올리지 않았다.
 - `plugins/document-import/pdf/cases.md` — PDF 변환이 틀리는 모양을 유형별로 모은 사례집. 소유자가 써 보다 찾은 것과 작업자가 검증하다 찾은 것을 그 PR에서 더한다. 틀린 곳 하나하나가 아니라 유형을 적고, 고쳐진 뒤에도 줄을 지우지 않는다. 사례를 고치는 PR의 단위 검사는 이름에 사례 번호를 넣는다.

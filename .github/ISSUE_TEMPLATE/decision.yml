@@ -13,6 +13,8 @@ body:
       label: "영역"
       options:
         - "document-import"
+        - "jira-dashboard"
+        - "can-log"
         - "litzmath"
         - "catalog"
         - "docs"
