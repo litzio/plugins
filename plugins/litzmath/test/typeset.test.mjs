@@ -3,7 +3,7 @@ import test from 'node:test';
 import { evaluateSheet, resultText } from '../calc/evaluate.mjs';
 import { expressionTree, nameTree, valueTree } from '../calc/mathml.mjs';
 import { parseExpression, parseLine } from '../calc/parse.mjs';
-import { asDefinition, blockChoices, literalSpan, scrubbed, suggestions, unitChoices, verdictTone, withResultUnit } from '../entry.mjs';
+import { asDefinition, blockChoices, computedJudgements, literalSpan, overallVerdict, scrubbed, suggestions, unitChoices, verdictTone, withResultUnit } from '../entry.mjs';
 import { treeTex, typeset } from '../typeset.mjs';
 
 const tex = (text, mode) => treeTex(expressionTree(parseExpression(text)), mode);
@@ -103,10 +103,11 @@ test('입력: 자동 완성은 위에서 정의한 이름·함수·단위를 자
 
 test('판정: 분명히 통과로 아는 글자와 똑같을 때만 통과로 보인다', () => {
   const tone = (text) => verdictTone({ text });
-  const negative = ['미충족', '불충분', '불안전', '미통과', '불통과', '비적합', '적합하지 않음', '만족하지 않음', '만족 못함', '기준 이내 아님', '정상 아님', 'NOT OK', 'NG', 'FAIL', 'not satisfied', 'NOK', '부적합', '불합격', '초과', '기준 초과', '미달'];
+  const negative = ['미충족', '불충분', '불안전', '미통과', '불통과', '비적합', '적합하지 않음', '만족하지 않음', '만족 못함', '기준 이내 아님', '정상 아님', 'NOT OK', 'NG', 'FAIL', 'not satisfied', 'NOK', '부적합', '불합격', '초과', '기준 초과', '미달',
+    '안전율 부족', '강도 부족', '용량 초과', '사용 불가', '하한 미달', '탈락', 'N.G.', 'n.g'];
   assert.deepEqual(negative.filter((text) => tone(text) !== 'bad'), []);
   // 처음 보는 말은 낱말이 섞여 있어도 색을 두지 않는다.
-  const unknown = ['적합 여부 미정', '적합성 검토', '충족한다고 보기 어려움', '통과 보류', '안전율', '정상 범위 밖', '초과 없음', '위험 없음', 'OK?', 'not passed yet', 'okay-ish', '첫째', ''];
+  const unknown = ['적합 여부 미정', '적합성 검토', '충족한다고 보기 어려움', '통과 보류', '안전율', '정상 범위 밖', '초과 없음', '부족하지 않음', '불가피', '위험 없음', '안전율 충분', '모두 적합', 'OK.', 'OK?', 'not passed yet', 'okay-ish', '첫째', ''];
   assert.deepEqual(unknown.filter((text) => tone(text) !== null), []);
   assert.deepEqual(['적합', '합격', '통과', '만족', '충족', '정상', '양호', '기준 이내', ' OK ', 'ok', 'Pass', 'PASSED'].filter((text) => tone(text) !== 'ok'), []);
   assert.deepEqual([verdictTone({ bool: true }), verdictTone({ bool: false })], ['ok', 'bad']);
@@ -115,6 +116,32 @@ test('판정: 분명히 통과로 아는 글자와 똑같을 때만 통과로 �
 test('판정: 부정하는 말이 먼저고, 판정이 아닌 글자에는 색을 두지 않는다', () => {
   const tones = Object.fromEntries(['적합', '부적합', '합격', '불합격', '초과', 'OK', 'NG', '첫째'].map((text) => [text, verdictTone({ text })]));
   assert.deepEqual(tones, { 적합: 'ok', 부적합: 'bad', 합격: 'ok', 불합격: 'bad', 초과: 'bad', OK: 'ok', NG: 'bad', 첫째: null });
+});
+
+test('판정 모으기: 계산기가 내는 모든 꼴에서 계산으로 나온 글자와 참·거짓을 빠짐없이 모은다', () => {
+  const list = (...lines) => computedJudgements(one('a := 3 m', 'v := [1, 3, 5] m', ...lines)).map((item) => item.text ?? item.bool);
+  const table = (columns, rows) => ({ kind: 'table', columns: columns.map(([name, formula = null]) => ({ name, unit: '', formula })), rows });
+  assert.deepEqual(list('if(a > 2 m, "OK", "NG")'), ['OK']);
+  assert.deepEqual(list('p := if(a > 2 m, "OK", "NG") = ?'), ['OK']);
+  assert.deepEqual(list('a > 5 m'), [false]);
+  assert.deepEqual(list('p := vec(if(v > 2 m, "OK", "NOK"))'), ['NOK', 'OK', 'OK']);
+  assert.deepEqual(list('p := vec(v > 2 m)'), [false, true, true]);
+  assert.deepEqual(list('p := [if(a > 2 m, "OK", "NG"), "보류", a]'), ['OK', '보류'], '수가 섞인 벡터');
+  assert.deepEqual(list(table([['x'], ['판정', 'if(x > 1, "OK", "보류")']], [['1', ''], ['2', '']])), ['보류', 'OK'], '수식 열');
+  assert.deepEqual(list(table([['판정', 'if(v > 2 m, "OK", "NOK")']], [])), ['NOK', 'OK', 'OK'], '값 열이 없는 판정 표');
+  assert.deepEqual(list(table([['품번'], ['판정']], [['"A"', '= if(a > 2 m, "OK", "NG")'], ['"B"', '= if(a > 5 m, "OK", "보류")']])), ['OK', '보류'], '칸 수식');
+  // 앞의 판정을 이름으로 다시 보거나 꺼내 써도 계산한 글자다.
+  assert.deepEqual(list('p := vec(if(v > 2 m, "OK", "NOK"))', 'p[1]'), ['NOK']);
+  // 적어 넣은 글자는 빼되, 벗어남으로 아는 글자는 둔다.
+  assert.deepEqual(list('재질 := "구리" = ?'), []);
+  assert.deepEqual(list('목록 := ["OK", "보류"] = ?'), []);
+  assert.deepEqual(list(table([['판정']], [['"OK"'], ['"NG"'], ['"보류"']])), ['NG']);
+  // 글자가 없는 결과: 수, 빈 줄, 오류, 함수 정의, 읽지 못한 표
+  assert.deepEqual([list('a * 2'), list(''), list('a + 1 s'), list('f(x) := if(x > 1, "OK", "NG")'), list({ kind: 'table', broken: '읽지 못함', names: [] })], [[], [], [], [], []]);
+  assert.deepEqual(computedJudgements(undefined), []);
+
+  const overall = (...texts) => overallVerdict(texts.map((text) => ({ text })))?.text ?? null;
+  assert.deepEqual([overall(), overall('OK', '적합'), overall('OK', '보류'), overall('OK', '보류', 'NG', '탈락')], [null, '모두 통과', null, '벗어남 2']);
 });
 
 test('결과: 이름이 든 벡터는 계산한 값을 보이고 수만 적은 벡터는 되풀이하지 않는다', () => {

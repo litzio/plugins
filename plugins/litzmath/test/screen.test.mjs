@@ -812,6 +812,26 @@ test('목차: 벗어난 판정이나 처음 보는 판정이 섞인 절은 모�
   assert.equal(await mark(`재질 := "구리"\n${verdict('충족', '미충족', 20)}`), '모두 통과', '적어 넣은 글자는 판정이 아니다');
 });
 
+test('목차: 벡터 판정과 표의 칸 수식도 세어, 하나라도 통과가 아니면 모두 통과라고 하지 않는다', async () => {
+  const mark = async (code, table) => {
+    const sheet = calcSheet(code);
+    if (table) sheet.blocks.push({ origin: 3, kind: 'table', code: table, meta: null });
+    sheet.blocks.push({ origin: 4, kind: 'heading', level: 1, text: '끝' });
+    const { all } = await openScreen(sheet);
+    return all().find((node) => node.props?.className === 'lm-toc-mark')?.props.title ?? null;
+  };
+  // 튜토리얼의 최악 조건 식에 세 경우를 한 줄로 판정한 줄과 통과인 줄을 더한 것
+  const worst = (limit, bad = 'NOK') => ['R_1 := 10 kΩ', 'C_1 := 1 μF', 't_d := R_1 * C_1 * ln(2)', 'k_R := [1 - 5 %, 1, 1 + 5 %]', 'k_C := [0.9, 1, 1.1]',
+    't_wc := vec(t_d * k_R * k_C) = ? ms', `t_req := ${limit} ms`, `세경우 := vec(if(t_wc >= t_req, "OK", "${bad}"))`, '상한 := if(t_wc[3] <= 9 ms, "OK", "NOK")'].join('\n');
+  assert.equal(await mark(worst(6)), '벗어남 1');
+  assert.equal(await mark(worst(5)), '모두 통과');
+  assert.equal(await mark(worst(6, '다시 볼 것')), null);
+  const cells = (word) => `| 항목 | 판정 |\n| --- | --- |\n| "가" | = if(하중 <= 20 kN, "OK", "NG") |\n| "나" | = if(하중 <= 10 kN, "OK", "${word}") |`;
+  assert.equal(await mark('하중 := 12 kN', cells('다시 볼 것')), null);
+  assert.equal(await mark('하중 := 12 kN', cells('탈락')), '벗어남 1');
+  assert.equal(await mark('하중 := 8 kN', cells('탈락')), '모두 통과');
+});
+
 test('끌기: 조금 움직인 것은 누르기이고, 제자리로 돌아오면 쓴 글자와 되돌리기 기록이 그대로다', async () => {
   const { all, values, status, undoButton } = await openScreen(calcSheet('E := 205 GPa'));
   const literal = () => all().find((node) => node.props?.className === 'lm-literal').props;

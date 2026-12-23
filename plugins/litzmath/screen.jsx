@@ -2,7 +2,7 @@ import styleText from './screen-style.mjs';
 import typesetStyle from './typeset-style.mjs';
 import { evaluateSheet, resultText } from './calc/evaluate.mjs';
 import { expressionTree, nameTree, valueTree } from './calc/mathml.mjs';
-import { asDefinition, asTyped, blockChoices, literalSpan, repair, scrubbed, suggestions, unitChoices, verdictTone, withResultUnit } from './entry.mjs';
+import { asDefinition, asTyped, blockChoices, computedJudgements, literalSpan, overallVerdict, repair, scrubbed, suggestions, unitChoices, verdictTone, withResultUnit } from './entry.mjs';
 import { treeTex, typeset, typesetSource } from './typeset.mjs';
 import { parseExpression } from './calc/parse.mjs';
 import { authoringFor, authoringImages, keptOnSave, savedContent } from './document-model.mjs';
@@ -2317,21 +2317,13 @@ export default function Screen(props) {
   for (const row of rowList) {
     const section = layout.sectionOf.get(row.key);
     if (!section) continue;
-    const mark = marks.get(section.key) ?? { errors: 0, bad: 0, ok: 0, unsure: 0 };
+    const mark = marks.get(section.key) ?? { errors: 0, judged: [] };
     const result = results.get(row.key);
     mark.errors += row.key === unfinished ? 0 : errorOf(result);
-    // 계산으로 나온 글자만 판정으로 본다. 적어 넣은 글자(재질, 품번)는 판정이 아니다.
-    const shownList = result?.status === 'table'
-      ? result.columns.flatMap((column, at) => column.cells.map((cell) => ({ shown: cell?.shown, computed: row.block.columns[at]?.formula != null })))
-      : [{ shown: shownOf(result), computed: result?.parsed?.expr?.t !== 'str' }];
-    for (const { shown, computed } of shownList) {
-      const tone = verdictTone(shown);
-      if (tone) mark[tone] += 1;
-      else if (computed && typeof shown?.text === 'string') mark.unsure += 1;
-    }
+    mark.judged.push(...computedJudgements(result));
     marks.set(section.key, mark);
   }
-  const markLabel = ({ errors, bad, ok, unsure } = {}) => (errors ? { tone: 'error', text: `오류 ${errors}` } : bad ? { tone: 'bad', text: `벗어남 ${bad}` } : ok && !unsure ? { tone: 'ok', text: '모두 통과' } : null);
+  const markLabel = (mark) => (!mark ? null : mark.errors ? { tone: 'error', text: `오류 ${mark.errors}` } : overallVerdict(mark.judged));
 
   const lastKey = rowList.at(-1)?.key ?? null;
   return (

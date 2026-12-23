@@ -643,7 +643,7 @@ function redefineWarning(env, name, index) {
 
 // 결과를 묻지 않은 정의의 값. 식으로 정한 값은 implied(화면이 결과로 보인다), 적은 값 그대로면 own이다.
 const WRITTEN = new Set(['num', 'qty', 'str']);
-const isWritten = (expr) => {
+export const isWritten = (expr) => {
   if (expr.t === 'neg') return isWritten(expr.x);
   if (expr.t === 'vecqty') return isWritten(expr.vec);
   return expr.t === 'vec' ? expr.items.every(isWritten) : WRITTEN.has(expr.t);

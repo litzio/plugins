@@ -1,6 +1,6 @@
 // 계산식 줄의 입력을 돕는 글자 처리. 화면과 검사가 함께 쓰며 React에 기대지 않는다.
 
-import { present, resultText } from './calc/evaluate.mjs';
+import { isWritten, present, resultText } from './calc/evaluate.mjs';
 import { NAME_PATTERN, parseLine, parseUnitText } from './calc/parse.mjs';
 import { lookupUnit, sameDims, KELVIN, normalizeSymbols } from './calc/units.mjs';
 
@@ -213,16 +213,18 @@ export function blockChoices(text) {
   return items.length ? items : null;
 }
 
-// 판정으로 아는 글자. 띄어쓰기와 대소문자만 빼고 똑같아야 한다. 낱말이 섞여 있다고 짐작하지 않는다(‘미충족’, ‘통과 보류’).
+// 판정으로 아는 글자. 띄어쓰기와 대소문자만 빼고 똑같아야 한다. 낱말이 섞여 있다고 통과로 짐작하지 않는다(‘미충족’, ‘통과 보류’).
 const words = (text) => new Set(text.split(/\s+/u).filter(Boolean));
 const GOOD = words(`
   적합 합격 통과 만족 충족 충분 정상 양호 안전 가능 이내 기준이내 허용이내 기준만족 기준충족 조건만족 조건충족
   ok okay pass passed yes good satisfied`);
 const BAD = words(`
-  부적합 비적합 불합격 미통과 불통과 불만족 미충족 불충족 불충분 불안전 비정상 불량 불가 불가능 위험 위반 이탈 실패 부족
+  부적합 비적합 불합격 탈락 미통과 불통과 불만족 미충족 불충족 불충분 불안전 비정상 불량 불가 불가능 위험 위반 이탈 실패 부족
   초과 기준초과 허용초과 한계초과 미달 기준미달 기준이탈 기준위반
   적합하지않음 만족하지않음 충족하지않음 충분하지않음 안전하지않음 만족못함 충족못함 통과못함 기준이내아님 이내아님 정상아님 적합아님
-  nok notok ng nogood fail failed no notgood notpassed notsatisfied unsatisfied exceeded`);
+  nok notok ng n.g n.g. nogood fail failed no notgood notpassed notsatisfied unsatisfied exceeded`);
+// ‘안전율 부족’, ‘용량 초과’처럼 벗어남으로 끝나는 말. 잘못 읽어도 통과로 보이지는 않는 쪽이라 끝만 본다.
+const BAD_END = /(?:부족|불가|초과|미달)$/u;
 
 // 판정으로 읽히는 결과의 빛깔: 'ok' | 'bad' | null(처음 보는 글자)
 export function verdictTone(shown) {
@@ -230,5 +232,25 @@ export function verdictTone(shown) {
   if ('bool' in shown) return shown.bool ? 'ok' : 'bad';
   if (typeof shown.text !== 'string') return null;
   const text = shown.text.normalize('NFC').replace(/\s+/gu, '').toLowerCase();
-  return BAD.has(text) ? 'bad' : GOOD.has(text) ? 'ok' : null;
+  return BAD.has(text) || BAD_END.test(text) ? 'bad' : GOOD.has(text) ? 'ok' : null;
+}
+
+// 보이는 값 하나에 든 글자와 참·거짓. 벡터는 원소마다 지난다.
+const judgements = (shown) => (!shown ? [] : shown.items ? shown.items.flatMap(judgements) : 'text' in shown || 'bool' in shown ? [shown] : []);
+
+// 결과 하나(계산식 줄 또는 계산 표)가 계산으로 낸 글자와 참·거짓을 빠짐없이 모은다: 단일 값, 벡터의 원소, 표의 수식 열, 값 열의 칸 수식.
+// 적어 넣은 글자(재질, 품번)는 판정이 아니라 빼되, 벗어남으로 아는 글자는 적은 것이라도 둔다. 옆의 통과만 보고 모두 통과라고 하지 않게 한다.
+export function computedJudgements(result) {
+  const parts = result?.status === 'table'
+    ? result.columns.flatMap((column) => column.cells.map((cell) => ({ shown: cell?.shown, written: column.formula === null && !cell?.formula })))
+    : result?.status === 'ok' ? [{ shown: result.shown ?? result.implied, written: isWritten(result.parsed.expr) }] : [];
+  return parts.flatMap(({ shown, written }) => judgements(shown).filter((item) => !written || verdictTone(item) === 'bad'));
+}
+
+// 모은 판정을 한 마디로: 벗어남이 하나라도 있으면 그 수, 전부 통과로 아는 글자면 모두 통과. 없거나 모르는 글자가 섞이면 null이다.
+export function overallVerdict(list) {
+  const tones = list.map(verdictTone);
+  const bad = tones.filter((tone) => tone === 'bad').length;
+  if (bad) return { tone: 'bad', text: `벗어남 ${bad}` };
+  return tones.length && tones.every((tone) => tone === 'ok') ? { tone: 'ok', text: '모두 통과' } : null;
 }
