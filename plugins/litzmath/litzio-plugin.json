@@ -1,10 +1,10 @@
 {
   "id": "local.litzmath",
   "name": "리츠매스",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "repository": "https://github.com/litzio/plugins",
-  "description": "단위가 있는 계산식과 계산 표를 기술 문서처럼 읽고 그 자리에서 고칩니다. 값을 바꾸면 결과와 판정이 바로 따라옵니다. Mathcad Prime 파일(.mcdx)도 고칠 수 있는 계산서로 가져옵니다. 플러그인 SDK 0.58.0 이상이 필요합니다.",
-  "icon": "FileText",
+  "description": "단위가 있는 계산식과 계산 표를 기술 문서처럼 읽고 그 자리에서 고칩니다. 값을 바꾸면 결과와 판정이 바로 따라옵니다. Mathcad Prime 파일(.mcdx)도 고칠 수 있는 계산서로 가져옵니다. 플러그인 SDK 0.63.0 이상이 필요합니다.",
+  "icon": "Calculator",
   "entry": "host.mjs",
   "screen": "screen.jsx",
   "fileActions": [
