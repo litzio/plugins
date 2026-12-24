@@ -18,7 +18,7 @@
 
 ## 공식 배포처
 
-문서 가져오기와 Jira Dashboard는 플러그인 SDK 0.35.0 이상을, CAN 로그는 0.55.0 이상을, 리츠매스는 0.58.0 이상을 포함한 리치오가 필요하다. 새 알림과 대상 상태는 [공용 화면 계약](https://github.com/litzio/litzio/blob/main/docs/design/plugin-screens-v1.md#피드백의-세-자리-2206)을 따른다.
+문서 가져오기, Jira Dashboard, CAN 로그, 리츠매스는 플러그인 SDK 0.63.0 이상을 포함한 리치오가 필요하다. 새 알림과 대상 상태는 [공용 화면 계약](https://github.com/litzio/litzio/blob/main/docs/design/plugin-screens-v1.md#피드백의-세-자리-2206)을 따른다.
 
 배포처 주소는 [GitHub Release의 최신 첨부 파일](https://github.com/litzio/plugins/releases/latest/download/)이다. 최신 Release 하나에 `plugins.json`과 두 목록의 꾸러미를 모두 둔다. 각 목록에는 공백으로 구분해 한 줄에 하나씩 적는다.
 
