@@ -660,11 +660,12 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
     r.group=group===roles.task && group ? JSON.stringify([r.groupName,cell(raw,roles.kpi),cell(raw,roles.group)]) : r.groupName;
     return r;
   }),[snap.items,roles,today,g,group]);
-  const ready = prefs && user!==undefined;
+  const verifying = user===undefined;
   const assignment = React.useMemo(() => assignments(rows,roles.owner,user,prefs?.picked),[rows,user,prefs?.picked]);
   const work = React.useMemo(() => groupWork(assignment.mine,roles,today),[assignment,roles,today]);
   const canSchedule = !!(roles.planStart && roles.planEnd);
-  const {tab,sub} = restoreTabs(location || prefs || {},roles,work.pending.length);
+  const {tab,sub} = restoreTabs(location || prefs || {},roles,verifying ? undefined : work.pending.length);
+  const ready = !!prefs && tab!==null;
   const overview=tab==="overview", myWork=tab==="work";
   const timeline=overview && sub==="timeline", weekly=overview && sub==="weekly";
   const [f,setF] = overview ? overviewFilters : listFilters;
@@ -675,7 +676,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
       if (prefs.tab!==tab || prefs.sub!==sub) savePrefs({tab,sub}).catch(report);
     }
   },[ready]);
-  const checks = useCommentCheck(React,storage,writes,invoke,listKey,ready && snap.diagnostics?.fetchedAt,work.pending,report);
+  const checks = useCommentCheck(React,storage,writes,invoke,listKey,ready && !verifying && snap.diagnostics?.fetchedAt,work.pending,report);
   const activeBucket = work.groups.get(bucket)?.length ? bucket : null;
   const workOrder = activeBucket ? work.groups.get(activeBucket) : work.pending;
   const workRows = expanded ? [...workOrder,...work.completed] : workOrder;
@@ -871,7 +872,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   const move=offset => {setShift(offset);update({selected:null});};
   const sortOptions=Object.entries(g.sorts).filter(([k]) => k==="original" || k==="owner" && roles.owner || k==="status" && roles.hasStatus ||
     k==="late" && roles.canDelay || ["end","desc"].includes(k) && roles.planEnd).map(([value,label]) => ({value,label}));
-  if (!ready) return <div className="spg-root" ref={dock.root}><ui.Progress label={t.loading}/></div>;
+  if (!ready) return <div className="spg-root" ref={dock.root}><ui.Progress label={verifying ? w.verifying : t.loading}/></div>;
   return <div className="spg-root" ref={dock.root} data-motion={dock.motion} data-overlay={dock.overlay}
     style={{"--panel":dock.width+"px"}} onKeyDown={e => {
       if (current && e.key==="Escape" && !e.defaultPrevented && !e.nativeEvent.isComposing && !period && !column && !review && !mapping) {
@@ -885,7 +886,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
           disabled={!roles.planEnd || locked} aria-description={roles.planEnd ? undefined:w.needs}
           onClick={()=>switchTab("overview")}>{w.overview}</ui.Button></span>
         <ui.Button variant="ghost" aria-pressed={myWork} disabled={locked} onClick={()=>switchTab("work")}>
-          {w.work}{roles.hasStatus && !assignment.reason && (work.pending.length>0 || !assignment.uncertain) && <b>{work.pending.length}</b>}</ui.Button>
+          {w.work}{verifying ? <small>{w.verifying}</small> : roles.hasStatus && !assignment.reason && (work.pending.length>0 || !assignment.uncertain) && <b>{work.pending.length}</b>}</ui.Button>
         <ui.Button variant="ghost" aria-pressed={tab==="list"} disabled={locked} onClick={()=>switchTab("list")}>{g.list}</ui.Button>
         {overview && canSchedule && <div className="spg-subviews">
           {["timeline","weekly"].map(k => <ui.Button variant="ghost" key={k} size="sm" disabled={locked}
@@ -902,7 +903,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
       </div>}
       {problem && !current && <div role="alert" className="spi-error">{problem}</div>}
       {myWork ? <MyWork {...common} w={w} roles={roles} fields={fields} today={today} work={work} assignment={assignment}
-        picked={prefs.picked} pick={pick} filter={activeBucket} choose={k=>{setBucket(k);jump(0);}} expanded={expanded}
+        verifying={verifying} pick={pick} filter={activeBucket} choose={k=>{setBucket(k);jump(0);}} expanded={expanded}
         expand={setExpanded} showList={()=>switchTab("list")} schedule={()=>switchTab("overview","timeline",true)}
         scroll={scroll} rowProps={rowProps} stageFor={stageFor} changeStage={changeStage} blocked={blocked}
         error={rowError} saving={savingRow} checks={checks.state} Badge={Badge}/> : <>
@@ -913,8 +914,8 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
           <span className="spg-clip" title={text}>{text}</span><b>{num}</b></ui.Button>)}
       </div>
       <div className="spg-line spg-tools">
-        {overview && <span title={w[assignment.reason]}><ui.Button size="sm" variant="ghost" aria-pressed={f.mine}
-          disabled={!!assignment.reason && !f.mine} className={f.mine?"spg-active":""} onClick={()=>update({mine:!f.mine})}>
+        {overview && <span title={verifying ? w.verifying : w[assignment.reason]}><ui.Button size="sm" variant="ghost" aria-pressed={f.mine}
+          disabled={verifying || (!!assignment.reason && !f.mine)} className={f.mine?"spg-active":""} onClick={()=>update({mine:!f.mine})}>
           {assignment.manual ? w.named(assignment.manual) : w.mine}</ui.Button></span>}
         <label className="spg-search"><Glyph name="search"/><ui.Input compact aria-label={g.hint} placeholder={g.hint}
           value={f.query} onChange={e => update({query:e.target.value})}/></label>

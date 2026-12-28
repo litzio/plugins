@@ -28,9 +28,29 @@ test("동명이인과 여러 사람은 ID로만 판정하고 그룹·사람 아�
   assert.equal(assignments(rows,null,1).reason,"noOwner");
   assert.equal(assignments(rows,{...owner,type:"Text"},1).reason,"notPerson");
   const group = row(3,null,[{...person(2),group:true}]);
-  assert.equal(assignments([group],owner,2).reason,"groups");
-  assert.deepEqual([...assignments([group,...rows],owner,2,"group:2").mine],[group]);
+  assert.equal(assignments([group],owner,1).reason,"groups");
+  assert.deepEqual([...assignments([group,...rows],owner,2).mine],[group,rows[1]]);
   assert.deepEqual([...assignments(rows,owner,null,"id:2").mine],[rows[1]]);
+});
+
+test("종류 판정이 바뀌어도 같은 ID의 저장된 담당자를 복원한다", () => {
+  for (const group of [true,false,null]) {
+    const entry=row(1,null,[{id:7,name:"행사 운영",group}]);
+    for (const picked of ["group:7","id:7"]) {
+      const result=assignments([entry],owner,8,picked);
+      assert.deepEqual([...result.mine],[entry]);
+      assert.equal(result.manual,"행사 운영");
+      assert.equal(result.selected,result.options[0].value);
+    }
+    assert.equal(assignments([entry],owner,7).uncertain,false);
+  }
+});
+
+test("사용자 확인 중에는 저장된 보기만 복원하고 첫 탭 선택은 보류한다", () => {
+  const full={...roles,planStart:{}};
+  for (const tab of ["list","overview","work"]) assert.equal(restoreTabs({tab},full,undefined).tab,tab);
+  assert.deepEqual(restoreTabs({view:"weekly"},full,undefined),{tab:"overview",sub:"weekly"});
+  assert.equal(restoreTabs({},full,undefined).tab,null);
 });
 
 test("이전 보기와 마지막 하위 탭, 날짜·상태와 미완료 유무에 따른 첫 보기", () => {

@@ -5,7 +5,8 @@ export function restoreTabs(prefs, roles, pending) {
   const saved = prefs.tab ?? prefs.view;
   const sub = (prefs.sub ?? prefs.view) === "weekly" || !schedule ? "weekly" : "timeline";
   const tab = ["timeline","weekly","overview"].includes(saved) ? (roles.planEnd ? "overview" : "list")
-    : ["list","work"].includes(saved) ? saved : roles.hasStatus && pending ? "work" : "list";
+    : ["list","work"].includes(saved) ? saved
+    : pending===undefined ? null : roles.hasStatus && pending ? "work" : "list";
   return { tab, sub };
 }
 
@@ -14,21 +15,23 @@ export function assignments(rows, owner, userId, picked) {
   const text = owner.type === "Text";
   const choices = new Map(), members = new Map();
   let uncertain = false;
+  // MS-WSSFO3 2.2.1.1.13: users and site groups share one ID space per site collection.
+  const selected = typeof picked==="string" ? picked.replace(/^group:/,"id:") : null;
   for (const r of rows) {
     const value = cell(r.raw,owner);
     const people = text ? (value ? [{name:value}] : []) : r.raw._members?.[owner.key] || [];
     const keys = [];
     for (const p of people) {
-      if (!text && (p.group || !p.id)) uncertain = true;
+      if (!text && (!p.id || (p.id!==userId && (p.group || p.group===null)))) uncertain = true;
       if (!text && !p.id) continue;
-      const key = text ? "text:"+p.name : (p.group ? "group:" : "id:")+p.id;
+      const key = text ? "text:"+p.name : "id:"+p.id;
       keys.push(key);
       if (p.name) choices.set(key,p.name);
     }
     members.set(r,keys);
   }
-  const manual = choices.get(picked);
-  const key = manual ? picked : userId && !text ? "id:"+userId : null;
+  const manual = choices.get(selected);
+  const key = manual ? selected : userId && !text ? "id:"+userId : null;
   const mine = new Set(rows.filter(r => members.get(r).includes(key)));
   const reason = manual ? null : text ? "notPerson" : !userId ? "noUser"
     : uncertain && !mine.size ? "groups" : null;
@@ -36,7 +39,7 @@ export function assignments(rows, owner, userId, picked) {
   const options = [...choices].map(([value,label]) => ({
     value, label:names.get(label).length===1 ? label : label+" · #"+value.split(":")[1],
   }));
-  return { mine, reason, uncertain:uncertain && !manual, options, manual:manual && options.find(o => o.value===picked).label };
+  return { mine, reason, uncertain:uncertain && !manual, options, selected, manual:manual && options.find(o => o.value===selected).label };
 }
 
 export function groupWork(mine, roles, today) {

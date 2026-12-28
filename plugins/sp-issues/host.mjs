@@ -610,7 +610,7 @@ export function activate(context) {
     return out;
   }
 
-  function itemQuery(fields, expand, single = false, contacts = false) {
+  function itemQuery(fields, expand, single = false, { contacts, loginNames } = {}) {
     const select = ["Id"];
     const expansions = [];
     for (const f of fields) {
@@ -619,7 +619,7 @@ export function activate(context) {
         select.push(`${f.key}/Title`);
         expansions.push(f.key);
         if (f.type.startsWith("User")) select.push(`${f.key}Id`);
-        if (contacts && f.type.startsWith("User")) select.push(f.key + "/Name");
+        if (loginNames && f.type.startsWith("User")) select.push(f.key + "/Name");
         if (contacts && f.type === "User" && f.editable) select.push(`${f.key}/EMail`, `${f.key}/Department`);
       } else if (PEOPLE.test(f.type)) {
         select.push(`${f.key}Id`);
@@ -647,10 +647,14 @@ export function activate(context) {
         const members = Array.from({length:Math.max(ids.length, people.length)}, (_, i) => {
           const person = people[i];
           const id = person?.Id ?? ids[i];
-          const login = person?.Name;
-          const group = person?.IsGroup || (person?.PrincipalType != null && ![1,"User"].includes(person.PrincipalType))
-            || /^c:/i.test(login) || (f.allowGroups && !login && !person?.EMail && person?.PrincipalType == null);
-          return { id:Number.isSafeInteger(id) && id > 0 ? id : null, name:person?.Title || "", group:!!group };
+          const type = person?.PrincipalType;
+          // A column allowing groups says nothing about the kind of a particular ID.
+          let group = null;
+          if (person?.IsGroup === true || [2,4,8,"DistributionList","SecurityGroup","SharePointGroup"].includes(type)
+              || /^c:/i.test(person?.Name)) group = true;
+          else if (person?.IsGroup === false || type === 1 || type === "User" || /^i:/i.test(person?.Name)
+              || !f.allowGroups) group = false;
+          return { id:Number.isSafeInteger(id) && id > 0 ? id : null, name:person?.Title || "", group };
         });
         row._members ??= {};
         row._members[f.key] = members;
@@ -689,8 +693,10 @@ export function activate(context) {
 
   async function readItems(endpoint, headers, fields, max, stats, warnings) {
     let expanded = true;
-    let contacts = fields.some(f => f.type.startsWith("User"));
-    let next = `${endpoint.itemsApi}?${itemQuery(fields, true, false, contacts)}`;
+    let loginNames = fields.some(f => f.type.startsWith("User"));
+    let contacts = fields.some(f => f.type === "User" && f.editable);
+    const firstPage = () => `${endpoint.itemsApi}?${itemQuery(fields, expanded, false, { contacts, loginNames })}`;
+    let next = firstPage();
     const rows = [];
     let pages = 0;
     const withEtag = { ...headers, Accept: "application/json;odata=minimalmetadata" };
@@ -700,14 +706,13 @@ export function activate(context) {
         data = await sp(next, withEtag, stats);
       } catch (error) {
         if (pages === 0 && expanded && error.httpStatus === 400) {
-          if (contacts) {
-            contacts = false;
-            next = `${endpoint.itemsApi}?${itemQuery(fields, true)}`;
-            continue;
+          if (loginNames) loginNames = false;
+          else if (contacts) contacts = false;
+          else {
+            expanded = false;
+            warnings.push("사람·조회 필드를 펼칠 수 없어 ID 값으로 표시합니다.");
           }
-          expanded = false;
-          warnings.push("사람·조회 필드를 펼칠 수 없어 ID 값으로 표시합니다.");
-          next = `${endpoint.itemsApi}?${itemQuery(fields, false)}`;
+          next = firstPage();
           continue;
         }
         throw error;
@@ -719,7 +724,7 @@ export function activate(context) {
       }
       next = nextPage(data, endpoint);
     }
-    return { rows, pages, truncated: Boolean(next), expanded, contacts };
+    return { rows, pages, truncated: Boolean(next), expanded, contacts, loginNames };
   }
 
   async function probe() {
@@ -834,7 +839,7 @@ export function activate(context) {
       items: read.rows,
       diagnostics: { authMode: cfg.authMode, requests: stats.requests, pages: read.pages, httpStatus: stats.lastStatus,
         serverMs: stats.ms, elapsedMs: Date.now() - started, truncated: read.truncated, max, warnings,
-        expanded: read.expanded, contacts: read.contacts, fetchedAt: new Date().toISOString() },
+        expanded: read.expanded, contacts: read.contacts, loginNames: read.loginNames, fetchedAt: new Date().toISOString() },
     };
   }
 
@@ -1043,7 +1048,7 @@ export function activate(context) {
       { method: "POST", body: JSON.stringify(payload) });
     job.saved = true;
     const expanded = source?.diagnostics?.expanded !== false;
-    const item = await sp(`${endpoint.listApi}/items(${input.id})?${itemQuery(fields, expanded, true, source?.diagnostics?.contacts)}`,
+    const item = await sp(`${endpoint.listApi}/items(${input.id})?${itemQuery(fields, expanded, true, source?.diagnostics)}`,
       { ...headers, Accept: "application/json;odata=minimalmetadata" }, stats);
     const row = toRow(item, fields, expanded);
     if (snapshot?.list.endpoint === endpoint.display) snapshot = { ...snapshot, items: snapshot.items.map(r => (r._id === row._id ? row : r)) };
