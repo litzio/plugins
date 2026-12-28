@@ -61,7 +61,7 @@ export async function convert(context, { id, path, definition }) {
     if (m.rows.length >= m.limit || (first && m.rows.length >= 128)) await flush(m);
   }
   for (const m of messages.values()) if (m.rows?.length) await flush(m);
-  if (last && last.time !== start) log.group.rows.push(log.row(last));
+  if (last && last.time > start) log.group.rows.push(log.row(last));
   if (!first && log?.group?.rows.length) await flush(log.group);
   const parts = Object.entries(skipped).map(([key, n]) => key + ' ' + n + '건');
   if (log?.empty) parts.push(log.empty);
@@ -70,9 +70,11 @@ export async function convert(context, { id, path, definition }) {
     if (skippedMessages) parts.push('메시지 ' + skippedMessages + '개');
   }
   const summary = parts.join(', ');
+  const aliases = log?.aliases;
   if (log || summary) await context.notify({
-    id, severity: summary ? 'warning' : 'info',
-    message: basename(path) + (log ? ' ' + log.summary(total, matched) : '') + (summary ? ' 건너뜀 — ' + summary : ''),
+    id, severity: summary || aliases ? 'warning' : 'info',
+    message: basename(path) + (log ? ' ' + log.summary(total, matched) : '') +
+      (aliases ? ', ' + aliases : '') + (summary ? ' 건너뜀 — ' + summary : ''),
   });
   if (!decoded) throw Object.assign(new Error('empty'), { summary });
 }
@@ -108,7 +110,14 @@ export function activate(context) {
         jobs.set(id, { id, state: 'running', message: 'CAN 로그를 읽고 있습니다.' });
         setImmediate(() => convert(context, input).then(
           () => finish(id, 'succeeded', 'CAN 로그를 읽었습니다.'),
-          error => finish(id, 'failed', failureMessage(error))));
+          async error => {
+            const message = failureMessage(error);
+            if (error instanceof TextLogError) {
+              try { await context.notify({ id, severity: 'error', message: basename(input.path) + ' — ' + message }); }
+              catch { /* Keep the original reason in the job status. */ }
+            }
+            finish(id, 'failed', message);
+          }));
         return { id };
       },
       poll({ id }) {

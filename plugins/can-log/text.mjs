@@ -63,7 +63,11 @@ function payload(cells, at, suffix) {
   else if (separated.test(cell)) return { hex: cell.replace(/[- ]/g, ''), end: at + 1 };
 }
 
-function candidates(cells, messages, scores, delimiter) {
+function nameConflict(cells, m, names) {
+  return m && cells.some(s => s !== m.name && names.has(s));
+}
+
+function candidates(cells, messages, scores, delimiter, names) {
   let hit = false;
   for (let i = 0; i < cells.length; i++) {
     for (const base of [16, 10]) {
@@ -78,9 +82,10 @@ function candidates(cells, messages, scores, delimiter) {
         const key = [delimiter, id, base, data, suffix].join(':');
         let pair = scores.get(key);
         if (!pair) {
-          pair = { delimiter, id, base, data, suffix, hits: 0 };
+          pair = { delimiter, id, base, data, suffix, hits: 0, conflicts: 0 };
           scores.set(key, pair);
         }
+        if (nameConflict(cells, m, names)) { pair.conflicts++; continue; }
         pair.hits++;
         hit = true;
       }
@@ -106,28 +111,61 @@ function counter(values) {
   return values.length > 1 && values.every((v, i) => Number.isInteger(v) && (!i || v === values[i - 1] + 1));
 }
 
+const timeLabel = /elapsed|relative|경과|초|(?:^|[^a-z])s(?:$|[^a-z])|seconds?/i;
+const wallClock = /^\d{1,2}[0-5]\d[0-5]\d(?:\.\d+)?$/;
+
+function resolution(cell) {
+  const [mantissa, exponent = 0] = cell.toLowerCase().split('e');
+  return 10 ** (Number(exponent) - (mantissa.split('.')[1]?.length ?? 0));
+}
+
+// A common offset must fit every pair, allowing half a displayed tick
+// of rounding on each side. Compare the same rows, in seconds.
+function intervalCheck(a, b) {
+  let low = -Infinity, high = Infinity;
+  return row => {
+    const x = row[a.time], y = row[b.time];
+    if (!number.test(x) || !number.test(y)) throw new TextLogError('동점인 시각 열의 간격을 비교할 수 없습니다.');
+    const diff = x / a.divisor - y / b.divisor;
+    const error = (resolution(x) / a.divisor + resolution(y) / b.divisor) / 2;
+    low = Math.max(low, diff - error);
+    high = Math.min(high, diff + error);
+    if (low > high) throw new TextLogError('동점인 시각 열의 간격이 달라 하나로 정할 수 없습니다.');
+  };
+}
+
 function chooseTime(rows, pair, header) {
   const choices = [];
+  let wall = false;
   for (let col = 0; col < rows[0].length; col++) {
     if (col === pair.data || col === pair.id) continue;
-    const values = rows.map(row => row[col]).filter(s => number.test(s)).map(Number);
-    if (values.length < 2 || rows.length - values.length > Math.max(1, rows.length / 10)) continue;
-    if (!values.every(Number.isFinite)) continue;
-    if (values.some((v, i) => i && v < values[i - 1])) continue;
+    const cells = rows.map(row => row[col]).filter(s => number.test(s));
+    if (cells.length < 2 || rows.length - cells.length > Math.max(1, rows.length / 10)) continue;
     const label = header?.[col] ?? '';
     const [unit, divisor] = unitOf(label);
-    if (counter(values.slice(0, 1024)) && divisor === 1 && !/time|시각|초/i.test(label)) continue;
-    choices.push({ time: col, unit, divisor, count: new Set(values).size });
+    const explicit = divisor !== 1 || timeLabel.test(label);
+    if (!explicit && cells.every(s => wallClock.test(s))) { wall = true; continue; }
+    const values = cells.map(Number);
+    if (!values.every(Number.isFinite)) continue;
+    if (!explicit && /counter|카운터|줄 번호|^row$/i.test(label)) continue;
+    if (!explicit && counter(values.slice(0, 1024)) && !/time|시각/i.test(label)) continue;
+    const back = values.filter((v, i) => i && v < values[i - 1]).length;
+    if (back > Math.max(1, values.length / 100)) continue;
+    const count = new Set(values).size;
+    if (count > 1) choices.push({ time: col, unit, divisor, count, start: values[0] / divisor });
   }
-  choices.sort((a, b) => b.count - a.count);
-  if (!choices.length || choices[0].count === choices[1]?.count)
-    throw new TextLogError('줄어들지 않는 시각 열을 하나로 정할 수 없습니다.');
-  return choices[0];
+  if (!choices.length && wall) throw new TextLogError('벽시계로 보이는 열뿐이라 경과 시각을 정할 수 없습니다.');
+  choices.sort((a, b) => b.count - a.count || a.start - b.start);
+  const [top, ...rest] = choices;
+  if (!top) throw new TextLogError('시각 열을 하나로 정할 수 없습니다.');
+  const checks = rest.filter(c => c.count === top.count).map(c => intervalCheck(top, c));
+  return { ...top, checks };
 }
 
 function isHeader(cells) {
-  return cells.some(s => /^(?:(?:(?:can[ _-]?)?id|data|payload|time(?:stamp)?|elapsed)(?:\b|_)|시각|시간|데이터|바이트)/i.test(s)) &&
-    !cells.some(s => /^0x[\da-f]+$/i.test(s) || number.test(s));
+  if (cells.some(s => /^0x[\da-f]+$/i.test(s) || number.test(s))) return false;
+  return cells.some(s => /^(?:(?:(?:can[ _-]?)?id|data|payload|time(?:stamp)?)(?:\b|_)|시각|시간|데이터|바이트)/i.test(s) ||
+    timeLabel.test(s) || unitOf(s)[1] !== 1);
 }
 
 // Check syntax on unknown traffic too. A few integer timestamps or line
@@ -139,7 +177,6 @@ function evidence(pair, sample, messages, names) {
   let invalid = 0;
   let explicit = false;
   let strongData = false;
-  let conflict = false;
   let extra;
   for (const line of sample) {
     const cells = split(line, pair.delimiter);
@@ -149,14 +186,10 @@ function evidence(pair, sample, messages, names) {
     const id = canId(cells[pair.id], pair.base);
     if (id === undefined) { invalid++; continue; }
     const m = messages.get(id);
-    if (m && hex.length !== m.length * 2) continue;
+    if (m && (hex.length !== m.length * 2 || nameConflict(cells, m, names))) continue;
     extra ??= width - cells.length;
-    cells.forEach((s, i) => {
-      if (!names.has(s)) return;
-      if (s !== m?.name) conflict = true;
-      else nameCols.add(i);
-    });
     if (m) {
+      cells.forEach((s, i) => { if (s === m.name) nameCols.add(i); });
       explicit ||= /^0x/i.test(cells[pair.id]);
       strongData ||= hex.length >= 8 || /[a-f -]/i.test(cells[pair.data]) || width > cells.length;
     }
@@ -166,10 +199,11 @@ function evidence(pair, sample, messages, names) {
   if (invalid > Math.max(1, (invalid + rows.length) / 10)) return;
   if (!explicit && !nameCols.size && ids.length >= 3 && counter(ids.slice(0, 1024))) return;
   if (!rows.length) return;
-  return { ...pair, rows, ids, nameCols, explicit, strongData, conflict, extra };
+  return { ...pair, rows, ids, nameCols, explicit, strongData, extra };
 }
 
 async function detect(path, messages) {
+  const names = new Set([...messages.values()].map(m => m.name));
   const scores = new Map();
   const sample = [];
   const headers = new Map();
@@ -179,23 +213,27 @@ async function detect(path, messages) {
     const delimiter = line.includes(',') ? ',' : line.includes(';') ? ';' : line.includes('\t') ? '\t' : / +/;
     const cells = split(line, delimiter);
     if (cells.length < 3 || cells.length > 256) continue;
-    if (isHeader(cells)) { headers.set(String(delimiter), cells); continue; }
-    const hit = candidates(cells, messages, scores, delimiter);
+    if (isHeader(cells)) {
+      const header = delimiter instanceof RegExp ? split(line.replace(/ +(?=[[(](?:[muµμ]?s|초)[\])])/gi, ''), delimiter) : cells;
+      headers.set(String(delimiter), header);
+      continue;
+    }
+    const hit = candidates(cells, messages, scores, delimiter, names);
     if (sample.length < 1024 || hit) sample.push(Buffer.from(line).toString());
     if (hit) hits++;
     if (hits >= 1024) break;
   }
   const ranked = [...scores.values()].sort((a, b) => b.hits - a.hits);
   if (!ranked.length) throw new TextLogError('DBC와 ID·데이터 길이가 맞는 프레임이 없습니다.');
-  const names = new Set([...messages.values()].map(m => m.name));
-  const best = [];
+  const options = [];
   for (const pair of ranked) {
-    if (best.length && pair.hits < best[0].hits) break;
+    if (options.length && pair.hits < options[0].hits) break;
+    if (pair.conflicts >= pair.hits) continue;
     const candidate = evidence(pair, sample, messages, names);
-    if (candidate) best.push(candidate);
+    if (candidate) options.push(candidate);
   }
-  const options = best.filter(p => !p.conflict);
-  if (best.length && !options.length) throw new TextLogError('ID와 DBC 메시지 이름이 일치하지 않습니다.');
+  if (!options.length && ranked.some(p => p.conflicts))
+    throw new TextLogError('ID와 DBC 메시지 이름이 일치하지 않습니다.');
   const top = options[0];
   if (!top || top.hits < (top.explicit || top.nameCols.size ? 2 : 3) ||
       (!top.explicit && !top.nameCols.size && !top.strongData))
@@ -214,16 +252,14 @@ async function detect(path, messages) {
 async function* frames(path, messages, format, skip, sections) {
   const { delimiter, time, divisor, base, nameCols, names } = format;
   let index = 0;
-  let name;
-  let pending = false;
-  let last = -Infinity;
+  let active = { index: 0 };
+  let pending;
+  let start = -Infinity;
   for await (const line of lines(path)) {
     const title = section(line);
     if (title) {
-      if (pending) sections?.empty(name);
-      name = title;
-      pending = true;
-      index++;
+      if (pending) sections?.empty(pending.name);
+      pending = { index: ++index, name: title };
       continue;
     }
     const cells = split(line, delimiter);
@@ -236,36 +272,57 @@ async function* frames(path, messages, format, skip, sections) {
     if (format.tied && canId(key, 10) !== id)
       throw new TextLogError('ID 진법을 하나로 정할 수 없습니다.');
     const m = messages.get(id);
-    if (cells.some((s, i) => (names.has(s) || (m && s && nameCols.has(i))) && s !== m?.name))
-      throw new TextLogError('ID와 DBC 메시지 이름이 일치하지 않습니다.');
+    if (nameConflict(cells, m, names)) {
+      if (sections) sections.conflicts++;
+      skip('이름 불일치');
+      continue;
+    }
     const length = hex.length / 2;
-    if (m && length !== m.length) { skip('데이터 길이'); continue; }
+    if (m && length < m.length) { skip('데이터 길이'); continue; }
     const seconds = Number(cells[time]) / divisor;
     if (!number.test(cells[time]) || !Number.isFinite(seconds)) { skip('시각 형식'); continue; }
-    if (seconds < last) { skip('역행 시각'); continue; }
-    if (pending && seconds === last) throw new TextLogError('시험 구간의 시작 시각을 구분할 수 없습니다.');
-    last = seconds;
-    // During discovery only the first frame of each section is needed.
-    if (sections && !pending) continue;
-    pending = false;
-    yield { id, channel: 1, length, time: seconds, data: Buffer.from(hex, 'hex'), offset: 0, index, name };
+    if (sections) {
+      for (const check of format.checks) check(cells);
+      if (m) {
+        sections.known++;
+        cells.forEach((s, i) => { if (s === m.name) nameCols.add(i); });
+      }
+    }
+    // A delayed boundary must not suppress the CAN frame itself.
+    if (seconds > start && (pending || start === -Infinity)) {
+      start = seconds;
+      if (pending) active = pending;
+      pending = undefined;
+      if (sections && active.name) yield active.name;
+    }
+    if (sections) continue;
+    if (m && !format.aliases.has(id)) {
+      for (const col of nameCols) {
+        const s = cells[col];
+        if (s && s !== m.name) format.aliases.set(id, s + ' → ' + m.name);
+      }
+    }
+    yield { id, channel: 1, length, time: seconds, data: Buffer.from(hex, 'hex'), offset: 0, ...active };
   }
-  if (pending) sections?.empty(name);
+  if (pending) sections?.empty(pending.name);
   if (sections) sections.count = index;
 }
 
 export async function readText(path, messages, groups, skip) {
   const format = await detect(path, messages);
+  format.aliases = new Map();
   const emptyNames = [];
   let emptyCount = 0;
   const sections = {
-    names: new Set(),
+    names: new Set(), known: 0, conflicts: 0,
     empty(name) {
       if (++emptyCount <= 3) emptyNames.push(name);
     },
   };
   // Check the entire log before publishing the schema, without retaining frames.
-  for await (const { name } of frames(path, messages, format, () => {}, sections)) sections.names.add(name);
+  for await (const name of frames(path, messages, format, () => {}, sections)) sections.names.add(name);
+  if (sections.conflicts && sections.conflicts >= sections.known)
+    throw new TextLogError('ID와 DBC 메시지 이름이 일치하지 않습니다.');
   let group;
   if (sections.count) {
     const used = new Set(groups.flatMap(g => g.signals.map(s => s.name)));
@@ -286,8 +343,13 @@ export async function readText(path, messages, groups, skip) {
     row({ time, index, name }) {
       return [time, index, ...Array.from(sections.names, label => Number(label === name))];
     },
-    empty: emptyCount ? '프레임 없는 시험 ' + emptyNames.join(', ') +
+    empty: emptyCount ? '시작 시각이 없거나 프레임 없는 시험 ' + emptyNames.join(', ') +
       (emptyCount > 3 ? ' 외 ' + (emptyCount - 3) + '개' : '') : '',
+    get aliases() {
+      const { aliases } = format;
+      return aliases.size ? '이름이 다른 메시지 ' + aliases.size + '개(' +
+        [...aliases.values()].slice(0, 3).join(', ') + ')' : '';
+    },
     summary(total, matched) {
       const { id, data, time, unit, base } = format;
       const column = i => i + 1 + (i > data ? format.extra : 0);
