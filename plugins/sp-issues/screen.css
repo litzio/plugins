@@ -80,6 +80,7 @@
 .spg-footer {color:var(--id-color-text-muted);padding-bottom:var(--space-2);gap:var(--space-4)}
 .spg-detail { flex:1;container-type:inline-size;min-width:0;display:flex;flex-direction:column;gap:var(--space-3);overflow:auto;outline:none;border-left:var(--border-width) solid var(--id-color-border);padding:0 var(--space-1) var(--space-4) var(--space-4); overflow-wrap:anywhere; }
 .spg-detail>* {flex:none}
+.spg-root .spg-detail .spg-open-list {padding-inline-start:0}
 .spg-detail:has(>.spi-edit) {padding-bottom:0}
 .spg-detail>.spi-edit {flex-grow:1}
 .spg-dhead {position:sticky;top:0;z-index:2;background:var(--id-color-surface);padding-bottom:var(--space-2);border-bottom:var(--border-width) solid var(--id-color-border-subtle)}
@@ -310,3 +311,14 @@
 .spg-root .spg-work [data-selected] button {background:var(--id-color-surface-muted)}
 .spg-root .spg-work [data-selected] button:hover {background:var(--id-color-surface-selected)}
 .spg-root .spg-work-title {display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2)}
+
+.spg-root .spg-work[data-all=true] {min-width:54rem}
+.spg-root .spg-sources {height:var(--size-control);flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin}
+.spg-root .spg-sources:empty {display:none}
+.spg-root .spg-sources>button {flex:none}
+.spg-root .spg-sources>span {color:var(--id-color-text-muted)}
+.spg-root .spg-dhead>.spg-clip {max-width:60%}
+.spg-root .spg-buckets {gap:var(--space-1)}
+@container (max-width:62rem) {
+ .spg-root .spg-buckets button {padding-inline:var(--space-2)}
+}

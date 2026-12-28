@@ -1,6 +1,6 @@
 {
   "id": "local.sp-issues",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "name": "SharePoint 이슈",
   "description": "SharePoint 목록을 REST API로 읽어 현황·내 할 일·목록으로 보여 주고 이슈 수정과 댓글 읽기·쓰기를 지원합니다. 기본값은 Windows 회사 계정으로 Edge 전용 프로필에서 자동 로그인하며, 쿠키·Bearer 토큰·Entra 앱 로그인도 고를 수 있습니다. Litzio SDK 0.63.0+",
   "icon": "ListTodo",
@@ -246,6 +246,192 @@
       }
     },
     {
+      "id": "screen-list",
+      "version": 1,
+      "title": "화면에서 연 목록 조회",
+      "effect": "read",
+      "scope": "host",
+      "assistant": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session": { "type": "string", "minLength": 1 },
+          "refresh": { "type": "boolean" }
+        },
+        "required": ["session"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "enum": [
+              "idle",
+              "running",
+              "succeeded",
+              "failed"
+            ]
+          },
+          "message": { "type": "string" },
+          "startedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "list": { "type": "object" },
+          "fields": {
+            "items": { "type": "object" },
+            "type": "array"
+          },
+          "items": {
+            "items": { "type": "object" },
+            "type": "array"
+          },
+          "diagnostics": { "type": "object" },
+          "code": { "type": "string" }
+        },
+        "required": [
+          "state",
+          "message"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "work-list",
+      "version": 1,
+      "title": "등록한 목록의 내 할 일 조회",
+      "effect": "read",
+      "scope": "host",
+      "assistant": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "listId": { "type": "string", "minLength": 1 },
+          "endpoint": { "type": "string", "minLength": 1 },
+          "home": { "type": "string", "minLength": 1 },
+          "request": { "type": "string", "minLength": 1 },
+          "session": { "type": "string", "minLength": 1 },
+          "roles": { "type": "object" },
+          "poll": { "type": "boolean" }
+        },
+        "required": [
+          "listId",
+          "endpoint",
+          "home",
+          "request",
+          "session"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "enum": [
+              "running",
+              "succeeded",
+              "failed"
+            ]
+          },
+          "code": { "type": "string", "minLength": 1 },
+          "result": { "type": "object" }
+        },
+        "required": [
+          "state"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "work-people",
+      "version": 1,
+      "title": "등록한 목록에서 사람 검색",
+      "effect": "read",
+      "scope": "host",
+      "assistant": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "listId": { "type": "string", "minLength": 1 },
+          "endpoint": { "type": "string", "minLength": 1 },
+          "query": { "type": "string", "minLength": 1 }
+        },
+        "required": [
+          "listId",
+          "endpoint",
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "people": {
+            "type": "array",
+            "items": { "type": "object" }
+          }
+        },
+        "required": [
+          "people"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "work-update",
+      "version": 1,
+      "title": "등록한 목록의 이슈 수정",
+      "effect": "write",
+      "scope": "host",
+      "assistant": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "endpoint": { "type": "string", "minLength": 1 },
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "etag": { "type": "string", "minLength": 1 },
+          "values": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": true
+          },
+          "listId": { "type": "string", "minLength": 1 }
+        },
+        "required": [
+          "id",
+          "etag",
+          "values",
+          "endpoint",
+          "listId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "state": {
+            "enum": [
+              "queued"
+            ]
+          },
+          "message": { "type": "string" }
+        },
+        "required": [
+          "id",
+          "state",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "status": {"operation":"update-status","input":{"id":"id"}}
+    },
+    {
       "id": "current-user",
       "version": 1,
       "title": "현재 사용자 확인",
@@ -254,7 +440,7 @@
       "assistant": false,
       "inputSchema": {
         "type": "object",
-        "properties": { "endpoint": { "type": "string", "minLength": 1 } },
+        "properties": { "session": { "type": "string", "minLength": 1 }, "endpoint": { "type": "string", "minLength": 1 } },
         "required": ["endpoint"],
         "additionalProperties": false
       },
@@ -273,7 +459,7 @@
       "assistant": false,
       "inputSchema": {
         "type": "object",
-        "properties": { "endpoint": { "type": "string", "minLength": 1 } },
+        "properties": { "listId": { "type": "string", "minLength": 1 }, "endpoint": { "type": "string", "minLength": 1 } },
         "required": ["endpoint"],
         "additionalProperties": false
       },
@@ -293,7 +479,7 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "endpoint": { "type": "string", "minLength": 1 },
+          "listId": { "type": "string", "minLength": 1 }, "endpoint": { "type": "string", "minLength": 1 },
           "id": { "type": "integer", "minimum": 1 },
           "cursor": { "type": "string", "minLength": 1 }
         },
@@ -326,7 +512,7 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "endpoint": { "type": "string", "minLength": 1 },
+          "listId": { "type": "string", "minLength": 1 }, "endpoint": { "type": "string", "minLength": 1 },
           "id": { "type": "integer", "minimum": 1 },
           "text": { "type": "string", "minLength": 1 }
         },

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { listRow, listRoles } from "../list.mjs";
-import { assignments, checkComments, compareComments, groupWork, readCount, rememberComments, restoreTabs } from "../my-work.mjs";
+import { assignments, checkComments, mergeWork, stageFor, target, workRow, compareComments, groupWork, readCount, rememberComments, restoreTabs } from "../my-work.mjs";
 
 const today = "2026-12-28";
 const owner = {key:"AssignedTo",type:"UserMulti"};
@@ -102,4 +102,54 @@ test("처음 본 수, 읽기 전 재조회, 내 댓글 제외, 다른 단위의 
   assert.equal(compareComments(readCount(page,3,false,true),{source:"page",n:3}).unread,0);
   const saved=rememberComments({},"행사",new Map([[1,total(2)],[2,total(3)]]));
   assert.deepEqual(rememberComments(saved,"안내",new Map([[2,total(4)]]),2),{행사:[[2,total(3)]],안내:[[2,total(4)]]});
+});
+
+test("다른 목록에서 같은 번호를 가진 행도 자기 사이트의 ID와 열 연결로 분류한다",()=>{
+  const g={labels:{Delay_End:"마감 지남",OnTrack_Wait:"예정"},missing:"미지정",untitled:"제목 없음"};
+  const make=(endpoint,user,assigned,fields,values)=>workRow({
+    _id:1,_members:{AssignedTo:[{id:assigned,group:true}]},...values,
+  },{list:{endpoint},listId:endpoint,user},listRoles(fields),today,g,{none:"-"});
+  const dates=[owner,{key:"ActualStart",type:"DateTime",editable:true},{key:"ActualEnd",type:"DateTime",editable:true},
+    {key:"DueDate",type:"DateTime"}];
+  const choices=[owner,{key:"Status",type:"Choice",choices:["접수","완료"],editable:true}];
+  const home=make("행사",7,7,dates,{DueDate:"2026-12-27"});
+  const next=make("안내",8,8,choices,{Status:"접수"});
+  const another=make("접수",9,7,dates,{DueDate:"2026-12-25"});
+  const {work}=mergeWork([home],home.roles,7,{rows:[next,another]},today);
+  assert.deepEqual(work.pending,[home,next]);
+  assert.deepEqual(work.groups.get("undated"),[next]);
+  const held=mergeWork([home],home.roles,7,{rows:[next,another],held:["안내"]},today);
+  assert.deepEqual(held.work.pending,[home]);
+  assert.equal(held.waiting,1);
+  assert.deepEqual(held.pending,[home,next]);
+  assert.notEqual(home.identity,next.identity);
+  assert.equal(stageFor(home).key,"ActualStart");
+  assert.equal(stageFor(next).key,"Status");
+  assert.equal(stageFor({...next,done:true}),null);
+  assert.deepEqual(target(next),{endpoint:"안내",listId:"안내"});
+});
+
+test("그룹과 유형 미상은 따로 알리되 사용자 ID가 일치하면 어떤 유형도 빠지지 않는다",()=>{
+  for (const group of [true,null,false]) {
+    const item=row(1,today,[{id:7,group}]);
+    const other=assignments([item],owner,8);
+    assert.equal(other.groups,group===true);
+    assert.equal(other.untyped,group===null);
+    const mine=assignments([item],owner,7);
+    assert.equal(mine.uncertain,false);
+    assert.ok(mine.mine.has(item));
+  }
+});
+
+test("여러 목록의 댓글 첫 쪽은 같은 번호도 구분하고 합산 30건을 넘지 않는다",async()=>{
+  const ids=["행사","안내","접수"].flatMap(endpoint=>Array.from({length:15},(_,i)=>JSON.stringify([endpoint,i+1])));
+  const calls=[];
+  const {found,failed}=await checkComments(ids,async()=>({[ids[0]]:3}),async key=>{
+    calls.push(key);
+    return {comments:[]};
+  },()=>true);
+  assert.deepEqual(calls,ids.slice(1,31));
+  assert.equal(failed,14);
+  assert.deepEqual(found.get(ids[0]),{source:"total",n:3});
+  assert.deepEqual(found.get(ids[15]),{source:"page",n:0});
 });

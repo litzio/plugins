@@ -1,4 +1,28 @@
-import { cell, day, monday } from "./list.mjs";
+import { cell, day, listRow, monday, completionValue } from "./list.mjs";
+
+export function target(row) {
+  return {endpoint:row.endpoint,...(row.listId && {listId:row.listId})};
+}
+
+export function workRow(raw,source,roles,today,g,t) {
+  const r = listRow(raw,roles,today);
+  r.source = source;
+  r.roles = roles;
+  r.listId = source.listId;
+  r.endpoint = source.list.endpoint;
+  r.identity = JSON.stringify([r.endpoint,r.key]);
+  r.action ||= roles.title ? g.untitled : "#"+r.key;
+  r.owner ||= g.missing;
+  r.label = roles.dated ? g.labels[r.status] : r.status || t.none;
+  return r;
+}
+
+export function stageFor(r) {
+  if (!r || r.done) return null;
+  const {dated,actualStart,actualEnd,status} = r.roles;
+  if (dated) return r.actualStart ? actualEnd : actualStart;
+  return completionValue(status) && (r.raw[status.key]==null || status.fillIn || status.choices.includes(r.raw[status.key])) ? status : null;
+}
 
 export function restoreTabs(prefs, roles, pending) {
   const schedule = roles.planStart && roles.planEnd;
@@ -14,7 +38,7 @@ export function assignments(rows, owner, userId, picked) {
   if (!owner) return { reason:"noOwner", options:[], mine:new Set() };
   const text = owner.type === "Text";
   const choices = new Map(), members = new Map();
-  let uncertain = false;
+  let groups = false, untyped = false;
   // MS-WSSFO3 2.2.1.1.13: users and site groups share one ID space per site collection.
   const selected = typeof picked==="string" ? picked.replace(/^group:/,"id:") : null;
   for (const r of rows) {
@@ -22,7 +46,10 @@ export function assignments(rows, owner, userId, picked) {
     const people = text ? (value ? [{name:value}] : []) : r.raw._members?.[owner.key] || [];
     const keys = [];
     for (const p of people) {
-      if (!text && (!p.id || (p.id!==userId && (p.group || p.group===null)))) uncertain = true;
+      if (!text && (!p.id || p.id!==userId)) {
+        if (p.group===true) groups = true;
+        else if (!p.id || p.group===null) untyped = true;
+      }
       if (!text && !p.id) continue;
       const key = text ? "text:"+p.name : "id:"+p.id;
       keys.push(key);
@@ -33,13 +60,24 @@ export function assignments(rows, owner, userId, picked) {
   const manual = choices.get(selected);
   const key = manual ? selected : userId && !text ? "id:"+userId : null;
   const mine = new Set(rows.filter(r => members.get(r).includes(key)));
+  const uncertain = groups || untyped;
   const reason = manual ? null : text ? "notPerson" : !userId ? "noUser"
     : uncertain && !mine.size ? "groups" : null;
   const names = Map.groupBy(choices.values(),name => name);
   const options = [...choices].map(([value,label]) => ({
     value, label:names.get(label).length===1 ? label : label+" · #"+value.split(":")[1],
   }));
-  return { mine, reason, uncertain:uncertain && !manual, options, selected, manual:manual && options.find(o => o.value===selected).label };
+  return { mine, reason, groups, untyped, uncertain:uncertain && !manual, options, selected, manual:manual && options.find(o => o.value===selected).label };
+}
+
+export function mergeWork(rows, roles, user, others, today) {
+  const assignment = assignments(rows,roles.owner,user);
+  const mine = [...assignment.mine,...others.rows.filter(r =>
+    r.raw._members?.[r.roles.owner.key]?.some(p => p.id === r.source.user))];
+  const full = groupWork(mine,{planEnd:true},today);
+  const shown = others.held?.length ? mine.filter(r => !others.held.includes(r.listId)) : mine;
+  const work = shown===mine ? full : groupWork(shown,{planEnd:true},today);
+  return {assignment,work,waiting:mine.length-shown.length,pending:full.pending};
 }
 
 export function groupWork(mine, roles, today) {
@@ -72,7 +110,7 @@ export function pageCount(result) {
   return { source:"page", n:result.comments.length };
 }
 
-export async function checkComments(ids, batch, read, active) {
+export async function checkComments(ids, batch, read, active, concurrency=4) {
   const counts = await batch().catch(() => null);
   const found = new Map(), queue = [];
   for (const id of ids) {
@@ -87,7 +125,7 @@ export async function checkComments(ids, batch, read, active) {
       if (value) found.set(id,value);
     }
   }
-  await Promise.all(Array.from({length:4},worker));
+  await Promise.all(Array.from({length:concurrency},worker));
   return { found, failed:ids.length-found.size };
 }
 
