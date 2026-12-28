@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { completionValue, day, isClosed, isoDay, listRoles, listRow, localDate, monday, weeklyCounts } from "../list.mjs";
+
+const field = (key, type="DateTime", title=key) => ({ key, type, title });
+const title = field("Title","Text","행사");
+const status = { ...field("Status","Choice","상태"), editable:true, choices:["접수","완료"] };
+const due = field("DueDate");
+const today = "2026-12-28";
+const full = [title, status, due, field("시작일"), field("ActualStart"), field("실제 종료일")];
+
+test("표시 이름과 내부 이름, 형식에 맞는 열을 찾고 보통 선택 열은 상태로 간주하지 않는다", () => {
+  for (const name of ["할당 대상","Assigned To","AssignedTo","담당자","처리자"]) {
+    const person = field("Person","User",name);
+    const roles = listRoles([title, field("Author","User"), field("Other","User"), person, field("Priority","Choice"),field("DueDate","Text")]);
+    assert.equal(roles.title,title);
+    assert.equal(roles.owner,person);
+    assert.equal(roles.status,null);
+    assert.equal(roles.planEnd,null);
+    assert.equal(roles.hasStatus,false);
+  }
+  const roles = listRoles([field("A","DateTime","희망 완료일"),field("Created"),field("ActualStartDate")]);
+  assert.equal(roles.planEnd.key,"A");
+  assert.equal(roles.created.key,"Created");
+  assert.equal(roles.planStart,null);
+  assert.equal(roles.dated,false);
+});
+
+test("명시적 없음, 사라진 열, 형식 변경, 날짜 중복 배정", () => {
+  assert.equal(listRoles(full,{planEnd:null}).planEnd,null);
+  assert.equal(listRoles(full,{planEnd:"Deleted"}).planEnd,due);
+  assert.equal(listRoles(full,{planEnd:"Title"}).planEnd,due);
+  const roles = listRoles(full,{planStart:"DueDate",status:null});
+  assert.equal(roles.planStart,due);
+  assert.equal(roles.planEnd,null);
+  assert.equal(roles.hasStatus,true);
+});
+
+test("실제 날짜 쌍은 상태 열보다 우선하고 시작 지연과 마감 초과를 구분한다", () => {
+  const roles = listRoles(full);
+  const row = changes => listRow({시작일:"2026-12-25", DueDate:today, Status:"완료", ...changes},roles,today);
+  assert.equal(row({}).status,"Delay_Start");
+  assert.equal(row({}).delay,3);
+  assert.equal(row({}).overdue,false);
+  assert.equal(row({ActualStart:today}).status,"OnTrack_Start");
+  assert.equal(row({ActualStart:today,DueDate:"2026-12-27"}).status,"Delay_End");
+  assert.equal(row({DueDate:"2026-12-27"}).overdue,true);
+  assert.equal(row({"실제 종료일":today}).done,true);
+  assert.equal(row({시작일:null}).status,"No Plan");
+  assert.equal(row({DueDate:"2029-01-01"}).status,"Delay_Expect");
+});
+
+test("원래 상태 값을 유지하고 오늘 마감, 미완료, 완료, 미지정을 구분한다", () => {
+  const roles = listRoles([title,status,due]);
+  const row = Status => listRow({Status,DueDate:"2026-12-26"},roles,today);
+  assert.equal(row("확인 대기").status,"확인 대기");
+  assert.equal(row("미완료").delay,2);
+  assert.equal(row("완료").delay,0);
+  assert.equal(row(null).overdue,true);
+  assert.equal(listRow({DueDate:today},roles,today).overdue,false);
+  assert.equal(listRow({},roles,today).delay,0);
+  for (const name of ["미해결","Not completed","Incomplete","Unresolved","취소 요청"]) assert.equal(isClosed(name),false);
+  for (const name of ["Closed","Resolved","Done","반려","종료"]) assert.equal(isClosed(name),true);
+});
+
+test("수정할 수 있는 선택 열에서 완료 값이 분명히 하나일 때만 바로 저장한다", () => {
+  assert.equal(completionValue(status),"완료");
+  for (const patch of [{editable:false},{type:"Text"},{choices:["접수"]},{choices:["접수","완료 예정"]},
+    {choices:["완료","취소"]},{choices:["취소"]},{choices:["미완료"]},{choices:["미해결"]}]) {
+    assert.equal(completionValue({...status,...patch}),null);
+  }
+});
+
+test("일요일과 월요일, 연말과 연초, 누락 날짜 및 만든 날짜 기준", () => {
+  const first = monday(today);
+  assert.equal(isoDay(first),today);
+  assert.equal(isoDay(monday("2027-01-03")),today);
+  assert.equal(isoDay(monday("2027-01-04")),"2027-01-04");
+  assert.equal(monday("2026-12-27"),first-7);
+  const rows = [{end:"2027-01-03",done:true},{end:today,overdue:true},{end:"2027-01-04"},{end:null,created:today}];
+  const {bars,missing} = weeklyCounts(rows,"end",first,9);
+  assert.equal(missing,1);
+  assert.deepEqual(bars[0],{week:first,total:2,done:1,overdue:1,rest:0});
+  assert.equal(bars[1].rest,1);
+  assert.equal(weeklyCounts(rows,"created",first,13).bars[0].total,1);
+  assert.equal(weeklyCounts([],"end",first,13).bars.length,13);
+});
+
+test("날짜만 있는 값과 현지 자정, 일광 절약 시간 전환에서 주차가 밀리지 않는다", () => {
+  const previous=process.env.TZ;
+  try {
+    for (const zone of ["Asia/Seoul","America/Los_Angeles","Europe/Berlin"]) {
+      process.env.TZ=zone;
+      assert.equal(localDate(today),today);
+      assert.equal(localDate(today+"T00:00:00.000Z",true),today);
+      assert.equal(localDate(new Date(2026,11,28).toISOString(),true),today);
+      assert.equal(monday("2026-03-09")-monday("2026-03-08"),7);
+      assert.equal(day("2026-11-02")-day("2026-11-01"),1);
+    }
+    process.env.TZ="Asia/Seoul";
+    assert.equal(localDate("2026-12-27T15:00:00Z",true),today);
+  } finally {
+    if (previous===undefined) delete process.env.TZ;
+    else process.env.TZ=previous;
+  }
+});

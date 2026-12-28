@@ -149,3 +149,38 @@ test("서버가 오류에 쿠키를 포함해도 진단 결과로 전달하지 �
   assert.equal(result.httpStatus, 500);
   assert.ok(!JSON.stringify(result).includes(cookie));
 });
+
+test("사람 열에서 ID와 연락처를 구분하고 추가 속성을 지원하지 않으면 기존 표시 이름 조회로 돌아간다", async t => {
+  let fallback = false;
+  const queries = [];
+  const { op, calls } = setup(t, { failure: () => {
+    const url = calls.at(-1).url;
+    if (url.includes("/fields?")) return Response.json({ value: [
+      { InternalName:"AssignedTo", Title:"할당 대상", TypeAsString:"User" },
+      { InternalName:"Helpers", Title:"지원", TypeAsString:"UserMulti" },
+    ] });
+    if (url.includes("/items?")) {
+      queries.push(url);
+      if (fallback && url.includes("/EMail")) return new Response(null, { status:400 });
+      const AssignedTo = { Title:"행사 운영" };
+      if (!fallback) Object.assign(AssignedTo, { EMail:"team@contoso.sharepoint.com", Department:"접수" });
+      return Response.json({ value:[{ Id:1, AssignedTo, AssignedToId:11, Helpers:[{Title:"행사 안내"}] }] });
+    }
+    return Response.json({ Title:"행사", ItemCount:1 });
+  } });
+  await op["add-list"]({ url:page });
+  const result = await finish(() => op.items());
+  assert.equal(result.items[0]._users.AssignedTo,11);
+  assert.equal(result.items[0]._contacts.AssignedTo.department,"접수");
+  assert.equal(result.items[0].Helpers,"행사 안내");
+  assert.equal(result.fields.find(f => f.name==="Helpers").editable,false);
+  assert.match(queries[0],/AssignedTo\/EMail,AssignedTo\/Department/);
+  assert.doesNotMatch(queries[0],/Helpers\/EMail/);
+  fallback = true;
+  await op.refresh();
+  const restored = await finish(() => op.items());
+  assert.equal(queries.length,3);
+  assert.equal(restored.items[0].AssignedTo,"행사 운영");
+  assert.equal(restored.diagnostics.expanded,true);
+  assert.equal(restored.diagnostics.contacts,false);
+});

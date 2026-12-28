@@ -608,7 +608,7 @@ export function activate(context) {
     return out;
   }
 
-  function itemQuery(fields, expand, single = false) {
+  function itemQuery(fields, expand, single = false, contacts = false) {
     const select = ["Id"];
     const expansions = [];
     for (const f of fields) {
@@ -617,6 +617,7 @@ export function activate(context) {
         select.push(`${f.key}/Title`);
         expansions.push(f.key);
         if (f.type === "User") select.push(`${f.key}Id`);
+        if (contacts && f.type === "User" && f.editable) select.push(`${f.key}/EMail`, `${f.key}/Department`);
       } else if (PEOPLE.test(f.type)) {
         select.push(`${f.key}Id`);
       } else {
@@ -636,6 +637,10 @@ export function activate(context) {
         : PEOPLE.test(f.type) && !expanded ? item[`${f.key}Id`] : item[f.key];
       row[f.key] = display(f, raw, expanded);
       if (f.type === "User") row._users[f.key] = item[`${f.key}Id`] ?? null;
+      if (f.type === "User" && f.editable && expanded && raw?.Title) {
+        row._contacts ??= {};
+        row._contacts[f.key] = { email: raw.EMail || "", department: raw.Department || "" };
+      }
     }
     return row;
   }
@@ -665,7 +670,8 @@ export function activate(context) {
 
   async function readItems(endpoint, headers, fields, max, stats, warnings) {
     let expanded = true;
-    let next = `${endpoint.itemsApi}?${itemQuery(fields, true)}`;
+    let contacts = fields.some(f => f.type === "User" && f.editable);
+    let next = `${endpoint.itemsApi}?${itemQuery(fields, true, false, contacts)}`;
     const rows = [];
     let pages = 0;
     const withEtag = { ...headers, Accept: "application/json;odata=minimalmetadata" };
@@ -675,6 +681,11 @@ export function activate(context) {
         data = await sp(next, withEtag, stats);
       } catch (error) {
         if (pages === 0 && expanded && error.httpStatus === 400) {
+          if (contacts) {
+            contacts = false;
+            next = `${endpoint.itemsApi}?${itemQuery(fields, true)}`;
+            continue;
+          }
           expanded = false;
           warnings.push("사람·조회 필드를 펼칠 수 없어 ID 값으로 표시합니다.");
           next = `${endpoint.itemsApi}?${itemQuery(fields, false)}`;
@@ -689,7 +700,7 @@ export function activate(context) {
       }
       next = nextPage(data, endpoint);
     }
-    return { rows, pages, truncated: Boolean(next), expanded };
+    return { rows, pages, truncated: Boolean(next), expanded, contacts };
   }
 
   async function probe() {
@@ -803,7 +814,7 @@ export function activate(context) {
       items: read.rows,
       diagnostics: { authMode: cfg.authMode, requests: stats.requests, pages: read.pages, httpStatus: stats.lastStatus,
         serverMs: stats.ms, elapsedMs: Date.now() - started, truncated: read.truncated, max, warnings,
-        expanded: read.expanded, fetchedAt: new Date().toISOString() },
+        expanded: read.expanded, contacts: read.contacts, fetchedAt: new Date().toISOString() },
     };
   }
 
@@ -920,7 +931,7 @@ export function activate(context) {
       { method: "POST", body: JSON.stringify(payload) });
     job.saved = true;
     const expanded = snapshot?.diagnostics?.expanded !== false;
-    const item = await sp(`${endpoint.listApi}/items(${input.id})?${itemQuery(fields, expanded, true)}`,
+    const item = await sp(`${endpoint.listApi}/items(${input.id})?${itemQuery(fields, expanded, true, snapshot?.diagnostics?.contacts)}`,
       { ...headers, Accept: "application/json;odata=minimalmetadata" }, stats);
     const row = toRow(item, fields, expanded);
     if (snapshot) snapshot = { ...snapshot, items: snapshot.items.map(r => (r._id === row._id ? row : r)) };
