@@ -6,6 +6,8 @@ import { columnActions, ColumnPicker, COLUMN_TEXT, Ledger } from "./columns.jsx"
 import { useOtherLists } from "./all-work.jsx";
 import { assignments, groupWork, mergeWork, restoreTabs, stageFor, target, workRow } from "./my-work.mjs";
 import { MyWork, WORK_TEXT, useCommentCheck } from "./my-work.jsx";
+import { buildSummary, summaryBaseline, summaryPeriod, SUMMARY_TEXT } from "./summary.mjs";
+import { Summary, SummaryList } from "./summary.jsx";
 import STYLE from "./screen.css";
 
 const TEXT = {
@@ -263,6 +265,7 @@ function ActionFilter({ React, ui, title, values, selected, change, display, t, 
 
 function Glyph({ name }) {
   const paths = {
+    summary: "M3 4h7v7H3zM14 4h7v4h-7zM3 15h7v5H3zM14 12h7v8h-7z",
     weekly: "M4 20V10h3v10zM11 20V4h3v16zM18 20V8h3v12z",
     list: "M3 5h1m4 0h13M3 12h1m4 0h13M3 19h1m4 0h13",
     timeline: "M3 4h10v2H3zM8 11h10v2H8zM13 18h8v2h-8z",
@@ -564,10 +567,11 @@ function usePanel(React, storage, report) {
 
 const INITIAL = { mine:false, query:"", filters:{}, status:[], tab:"all", from:"", to:"", overdue:false, selected:null };
 function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk, review, setReview, storage,
-  lock, locked, reset, muted, mapping, setMapping, caches, writes, registry, switchList, session, workScope, setWorkScope }) {
+  lock, locked, reset, muted, mapping, setMapping, caches, writes, registry, switchList, session, workScope, setWorkScope, baselines }) {
   const {fields}=snap;
   const listKey = snap.list.endpoint;
   const [views,setViews] = React.useState({});
+  const [previous,setPrevious] = React.useState(null);
   const [prefs,setPrefs] = React.useState(null);
   const [draftColumns,setDraftColumns]=React.useState(undefined);
   const [columnError,setColumnError]=React.useState(false);
@@ -597,6 +601,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   const [shift,setShift] = React.useState(0);
   const [preferredBasis,setBasis] = React.useState("end");
   const [page,setPage] = React.useState(0);
+  const [origin,setOrigin] = React.useState(null);
   const [opened,setOpened] = React.useState(null);
   const openKey = opened?.identity ?? null;
   const commentSection = React.useRef(null);
@@ -611,16 +616,20 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   const dock=usePanel(React,storage,report);
   const {panel}=dock;
   React.useLayoutEffect(() => {
-    if (openKey===null && dock.overlay && opener.current) {
+    if (openKey===null && !origin && dock.overlay && opener.current) {
       const row=opener.current;
       (row.isConnected ? row : scroll.current)?.focus({preventScroll:true});
     }
-  },[openKey]);
+  },[openKey,origin]);
   React.useEffect(() => {
     alive.current=true;
     const timer=setInterval(() => setToday(localDate(new Date())),60000);
     writes.current.then(() => storage.get("listViews")).then(all => {
-      if (alive.current) { setViews(all || {}); setPrefs(all?.[listKey] || {}); }
+      if (!alive.current) return;
+      const saved = all?.[listKey] || {};
+      setPrevious(summaryBaseline(baselines,listKey,saved.summarySeen));
+      setViews(all || {});
+      setPrefs(saved);
     }).catch(err => {report(err);setPrefs({});});
 
     return () => {alive.current=false; clearInterval(timer);};
@@ -637,7 +646,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
     return save;
   }
   React.useEffect(() => {
-    setOpened(null); setEditing(false); setUndo({}); dock.stop();
+    setOrigin(null); setOpened(null); setEditing(false); setUndo({}); dock.stop();
     setNotice(null); setRowError(null);
   }, [reset]);
   React.useEffect(() => {
@@ -700,13 +709,27 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   const tab = restored.tab ?? "list", sub = restored.sub;
   const ready = !!prefs && workScope!==null;
   const overview=tab==="overview", myWork=tab==="work";
+  const summary=overview && (failedHome || sub==="summary");
+  const s = t===TEXT.en ? SUMMARY_TEXT.en : SUMMARY_TEXT.ko;
+  const visited = React.useRef(false);
+  const model = React.useMemo(() => summary && !failedHome && ready ?
+    buildSummary(rows,roles,fields,today,summaryPeriod(prefs,previous,today)) : null,
+    [summary,failedHome,ready,rows,roles,fields,today,prefs?.summaryPeriod,previous]);
+  React.useEffect(() => {
+    if (!model || snap.state!=="succeeded" || visited.current) return;
+    visited.current=true;
+    savePrefs({summarySeen:Date.now()}).catch(report);
+  },[model,snap.state]);
+  // The last row can leave a bucket after a save. Back still opens its empty list.
+  const section = model?.sections.get(origin?.key);
+  const sideList = model && origin?.list && (section || {...origin,rows:[]});
   const timeline=overview && sub==="timeline", weekly=overview && sub==="weekly";
   const [f,setF] = overview ? overviewFilters : listFilters;
   const [sort,setSort] = overview ? overviewSort : listSort;
   React.useEffect(() => {
     if (ready && !location && restored.tab) {
-      setLocation({tab,sub});
-      if (!failedHome && (prefs.tab!==tab || prefs.sub!==sub)) savePrefs({tab,sub}).catch(report);
+      setLocation({tab,overviewSub:sub});
+      if (!failedHome && (prefs.tab!==tab || prefs.overviewSub!==sub)) savePrefs({tab,overviewSub:sub}).catch(report);
     }
   },[ready,restored.tab]);
   const checks = useCommentCheck(React,storage,writes,invoke,fetched,
@@ -735,7 +758,8 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
       overviewFilters[1]({...INITIAL,mine:true});
       setShift(0);
     }
-    const dest = {tab:next,sub:child};
+    setOrigin(null);
+    const dest = {tab:next,overviewSub:child};
     setLocation(dest);
     jump(0);
     savePrefs(dest).catch(report);
@@ -791,7 +815,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   const sorted=myWork ? workRows : orderedRows;
   const size=30,pages=Math.ceil(sorted.length/size),at=Math.max(0,Math.min(page,pages-1));
   const chunk=sorted.slice(at*size,(at+1)*size);
-  const navigation=timeline ? sorted.filter(r => !folded.includes(r.group)) : sorted;
+  const navigation=summary ? section?.rows || [] : timeline ? sorted.filter(r => !folded.includes(r.group)) : sorted;
   const index=navigation.findIndex(r => r.identity===opened?.identity);
   const n=sorted.length;
   // A refresh may move the item beyond the list limit. Keep the open draft accessible.
@@ -856,17 +880,37 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
     }
   }
 
-  async function open(r,node) {
-    if (r && !editing && r.identity === openKey) return;
+  async function openList(source,node) {
     if (locked || !(await discardOk())) return;
     if (node) opener.current=node;
-    dock.slide(current,r);
+    setOpened(null); setEditing(false); setCommentCount(""); setProblem(""); dock.stop();
+    setOrigin({key:source.key,status:source.status,list:true});
+  }
+  async function open(r,node,source) {
+    if (r && !editing && r.identity === openKey) {
+      if (source) {
+        opener.current=node;
+        setOrigin({key:source.key,list:false});
+        panel.current?.focus({preventScroll:true});
+      }
+      return;
+    }
+    if (locked || !(await discardOk())) return;
+    if (node) opener.current=node;
+    if (source) setOrigin({key:source.key,list:false});
+    if (!r) setOrigin(null);
+    if (sideList) dock.stop();
+    else dock.slide(current,r);
     setProblem(""); setEditing(false); setCommentCount(""); setOpened(r);
     if (r) {
       const pos=sorted.indexOf(r);
-      if (!myWork && pos>=0 && Math.floor(pos/size)!==at) jump(Math.floor(pos/size));
+      if (!myWork && !summary && pos>=0 && Math.floor(pos/size)!==at) jump(Math.floor(pos/size));
       setFolded(old => old.filter(k => k!==r.group));
     } else {
+      if (summary) {
+        if (!dock.overlay) (opener.current?.isConnected ? opener.current : scroll.current)?.focus({preventScroll:true});
+        return;
+      }
       const target=scroll.current?.querySelector('[data-selected="true"]') || opener.current;
       if (dock.overlay) opener.current=target;
       else if (target?.isConnected && target.dataset.selected==="true") target.focus({preventScroll:true});
@@ -874,11 +918,16 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
     }
   }
   React.useLayoutEffect(() => {
-    if (!current) return;
+    if (!current && !sideList) return;
     panel.current?.focus({preventScroll:true});
     if (panel.current) panel.current.scrollTop=0;
-    scroll.current?.querySelector('[data-selected="true"]')?.scrollIntoView({block:"nearest"});
-  },[openKey,editing]);
+    if (!summary) scroll.current?.querySelector('[data-selected="true"]')?.scrollIntoView({block:"nearest"});
+  },[openKey,editing,sideList?.key]);
+  React.useLayoutEffect(() => {
+    if (summary && current && !locked && document.activeElement===document.body) {
+      panel.current?.focus({preventScroll:true});
+    }
+  },[locked]);
   const rowProps=r => ({
     tabIndex:0, "data-selected":r.identity===openKey, onClick:e => open(r,e.currentTarget),
     onKeyDown:e => {if (e.key==="Enter" || e.key===" ") {e.preventDefault();open(r,e.currentTarget);}},
@@ -904,6 +953,8 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
     else setColumn({anchor,key:filter.field.key});
   }
   const common={React,ui,g,t};
+  const summaryContext={...common,s,roles,today,model,Glyph,openList,selected:openKey,sourceKey:origin?.key,
+    openItem:(source,r,node)=>open(r,node,source)};
   const quick=[...new Set([roles.owner,roles.task,roles.kpi,roles.group,...fields.filter(x => /Choice/.test(x.type) && x!==roles.status && x!==roles.title)])].filter(Boolean).slice(0,4);
   const setFilter=(x,v) => update({filters:{...f.filters,[x.key]:v}});
   function filter(x) {
@@ -923,32 +974,31 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   if (!ready) return <div className="spg-root" ref={dock.root}><ui.Progress label={verifying ? w.verifying : t.loading}/></div>;
   return <div className="spg-root" ref={dock.root} data-motion={dock.motion} data-overlay={dock.overlay}
     style={{"--panel":dock.width+"px"}} onKeyDown={e => {
-      if (current && e.key==="Escape" && !e.defaultPrevented && !e.nativeEvent.isComposing && !period && !column && !review && !mapping) {
+      if ((current || sideList) && e.key==="Escape" && !e.defaultPrevented && !e.nativeEvent.isComposing && !period && !column && !review && !mapping) {
         if (statusPopup[0] || e.currentTarget.querySelector(':is(.spg-picker,.spg-options)[aria-expanded="true"]')) return;
         e.stopPropagation();open(null);
       }
     }}>
-    <div className="spg-main" inert={dock.overlay && current ? true:undefined}
+    <div className="spg-main" inert={dock.overlay && (current || sideList) ? true:undefined}
       onFocusCapture={() => {
         // Never redirect someone already using the provisional list.
         if (!restored.tab && !location) {
-          setLocation({tab,sub});
-          savePrefs({tab,sub}).catch(report);
+          setLocation({tab,overviewSub:sub});
+          savePrefs({tab,overviewSub:sub}).catch(report);
         }
       }}>
       <div className="spg-line spg-views">
-        <span title={roles.planEnd ? undefined:w.needs}><ui.Button variant="ghost" aria-pressed={overview}
-          disabled={!roles.planEnd || locked} aria-description={roles.planEnd ? undefined:w.needs}
-          onClick={()=>switchTab("overview")}>{w.overview}</ui.Button></span>
+        <ui.Button variant="ghost" aria-pressed={overview} disabled={locked}
+          onClick={()=>switchTab("overview")}>{w.overview}</ui.Button>
         <ui.Button variant="ghost" aria-pressed={myWork} disabled={locked} onClick={()=>switchTab("work")}>
           {w.work}{all ? <b>{verifying && !work.pending.length ? w.verifying : work.pending.length+(partial ? " · "+w.partial : "")}</b> : verifying ? <small>{w.verifying}</small> : roles.hasStatus && !assignment.reason && (work.pending.length>0 || !assignment.uncertain) && <b>{work.pending.length}</b>}</ui.Button>
         <ui.Button variant="ghost" aria-pressed={tab==="list"} disabled={locked} onClick={()=>switchTab("list")}>{g.list}</ui.Button>
-        {overview && canSchedule && <div className="spg-subviews">
-          {["timeline","weekly"].map(k => <ui.Button variant="ghost" key={k} size="sm" disabled={locked}
-            aria-pressed={sub===k} onClick={()=>switchTab("overview",k)}><Glyph name={k}/>{g[k]}</ui.Button>)}
+        {overview && roles.planEnd && !failedHome && <div className="spg-subviews">
+          {(canSchedule ? ["summary","timeline","weekly"] : ["summary","weekly"]).map(k => <ui.Button variant="ghost" key={k} size="sm" disabled={locked}
+            aria-pressed={sub===k} onClick={()=>switchTab("overview",k)}><Glyph name={k}/>{k==="summary" ? s.summary : g[k]}</ui.Button>)}
         </div>}
         <span className="spg-date"><Glyph name="cal"/>{today.replaceAll("-", ". ")}</span>
-        {!myWork && roles.hasStatus && <span className="spg-push spg-rate">{g.rate} <b>{scope.length ? Number(rate.toFixed(1))+"%" : "—"}</b>
+        {!myWork && !summary && roles.hasStatus && <span className="spg-push spg-rate">{g.rate} <b>{scope.length ? Number(rate.toFixed(1))+"%" : "—"}</b>
           <i><em style={{width:rate+"%"}}/></i></span>}
       </div>
       {undoRow && <div className="spg-line spg-notice" role="status" ref={noticeRef}>
@@ -957,7 +1007,10 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
         {nav("close",t.close,()=>setNotice(null))}
       </div>}
       {problem && !current && <div role="alert" className="spi-error">{problem}</div>}
-      {myWork ? <MyWork {...common} w={w} roles={roles} fields={fields} today={today} work={work} assignment={assignment}
+      {summary ? failedHome ? <ui.InPlaceStatus tone="error">{s.unavailable}</ui.InPlaceStatus> :
+        <Summary ctx={summaryContext} scroll={scroll} truncated={snap.diagnostics?.truncated}
+          choose={summaryPeriod=>savePrefs({summaryPeriod}).catch(report)}/> :
+      myWork ? <MyWork {...common} w={w} roles={roles} fields={fields} today={today} work={work} assignment={assignment}
         all={all} count={count} other={other} homeIssue={homeIssue} partial={partial} changeScope={changeScope}
         recheck={id=>id===registry.current ? onSaved(null,null,true) : other.retry(id)}
         verifying={verifying} pick={pick} filter={activeBucket} choose={k=>{setBucket(k);jump(0);}} expanded={expanded}
@@ -1050,11 +1103,13 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
         roles.planStart && !r.start && roles.planStart.title,roles.planEnd && !r.end && roles.planEnd.title,
         roles.group && !cell(r.raw,roles.group) && g.noGroup].filter(Boolean).join(" · ")}</p>) : g.noWarnings}
     </ui.Dialog>}
-    {selected && <div className="spg-dock" aria-hidden={!current} inert={!current ? true:undefined}
+    {(selected || sideList) && <div className="spg-dock" aria-hidden={!current && !sideList} inert={!current && !sideList ? true:undefined}
       onAnimationEnd={e => {if (e.target===e.currentTarget) dock.stop();}}>
       {!dock.overlay && <div className="spg-resize" aria-label={g.width} {...dock.handle}/>}
-      <aside className="spg-detail" tabIndex={-1} ref={panel} aria-label={g.detail}>
+      <aside className="spg-detail" tabIndex={-1} ref={panel} aria-label={selected ? g.detail : g.list}>
+        {!selected ? <SummaryList ctx={{...summaryContext,openItem:(_,r)=>open(r)}} section={sideList} close={()=>open(null)}/> : <>
         <div className="spg-line spg-dhead">
+          {sideList && <ui.Button size="sm" variant="ghost" disabled={locked} onClick={()=>openList(sideList)}><Glyph name="left"/>{s.back}</ui.Button>}
           <span className="spg-clip" title={detail.list.title}>{editing ? t.edit:g.detail} · {all && myWork && detail.list.title+" "}#{selected.key}</span>
           <div className="spg-push spg-line">
             <small>{index>=0 ? (index+1)+" / "+navigation.length:g.outside}</small>
@@ -1103,6 +1158,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
               setCommentCount(" "+n+(more ? "+":""));
               checks.markRead(current,n,more,posted);
             }}/>}
+        </>}
         </>}
       </aside>
     </div>}
@@ -1284,6 +1340,7 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
     storage.get("workScope").then(value => setWorkScope(value==="here" ? "here":"all"),()=>setWorkScope("all"));
   },[]);
   const cache = React.useRef(new Map());
+  const [baselines] = React.useState(() => new Map());
   const writes = React.useRef(Promise.resolve());
   const g = ACTION_TEXT[language] || ACTION_TEXT.en;
   const [anchor,setAnchor] = React.useState(null);
@@ -1494,7 +1551,7 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
       </div>
     </ui.Popover>
   </>;
-  const details = snap?.list?.title ? `${snap.list.title} · ${t.count(rows.length)}` : undefined;
+  const details = snap?.state==="failed" ? snap.list?.title : snap?.list?.title ? `${snap.list.title} · ${t.count(rows.length)}` : undefined;
   const keepDetail = rows.length || (snap?.fields && (dirty.current === "comment" || canCombine));
 
   function body() {
@@ -1511,7 +1568,7 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
     }
     if (!snap?.fields) return <ui.EmptyState title={t.noData} />;
     return <ListView key={snap.list.endpoint} React={React} ui={ui} t={t} snap={snap} invoke={invoke}
-        registry={registry} switchList={switchList} session={session} workScope={workScope} setWorkScope={setWorkScope}
+        registry={registry} switchList={switchList} session={session} workScope={workScope} setWorkScope={setWorkScope} baselines={baselines}
         mapping={mapping} setMapping={setMapping} caches={cache.current} writes={writes}
         storage={storage} g={g} review={review} setReview={setReview} lock={lock} locked={locked} reset={reset} muted={waiting}
         markDirty={markDirty} discardOk={discardOk}

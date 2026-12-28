@@ -27,8 +27,12 @@ export function stageFor(r) {
 export function restoreTabs(prefs, roles, pending) {
   const schedule = roles.planStart && roles.planEnd;
   const saved = prefs.tab ?? prefs.view;
-  const sub = (prefs.sub ?? prefs.view) === "weekly" || !schedule ? "weekly" : "timeline";
-  const tab = ["timeline","weekly","overview"].includes(saved) ? (roles.planEnd ? "overview" : "list")
+  // Before Summary, even a list that never opened Overview saved a default subtab.
+  const legacy = saved==="overview" ? prefs.sub : saved;
+  const child = prefs.overviewSub ?? legacy;
+  const sub = child==="timeline" && schedule ? "timeline" :
+    roles.planEnd && ["timeline","weekly"].includes(child) ? "weekly" : "summary";
+  const tab = ["timeline","weekly","overview"].includes(saved) ? "overview"
     : ["list","work"].includes(saved) ? saved
     : pending===undefined ? null : roles.hasStatus && pending ? "work" : "list";
   return { tab, sub };
