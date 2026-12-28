@@ -6,7 +6,7 @@ import { columnActions, ColumnPicker, COLUMN_TEXT, Ledger } from "./columns.jsx"
 import { useOtherLists } from "./all-work.jsx";
 import { assignments, groupWork, mergeWork, restoreTabs, stageFor, target, workRow } from "./my-work.mjs";
 import { MyWork, WORK_TEXT, useCommentCheck } from "./my-work.jsx";
-import { buildSummary, summaryPeriod, SUMMARY_TEXT } from "./summary.mjs";
+import { buildSummary, summaryBaseline, summaryPeriod, SUMMARY_TEXT } from "./summary.mjs";
 import { Summary, SummaryList } from "./summary.jsx";
 import STYLE from "./screen.css";
 
@@ -567,10 +567,11 @@ function usePanel(React, storage, report) {
 
 const INITIAL = { mine:false, query:"", filters:{}, status:[], tab:"all", from:"", to:"", overdue:false, selected:null };
 function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk, review, setReview, storage,
-  lock, locked, reset, muted, mapping, setMapping, caches, writes, registry, switchList, session, workScope, setWorkScope }) {
+  lock, locked, reset, muted, mapping, setMapping, caches, writes, registry, switchList, session, workScope, setWorkScope, baselines }) {
   const {fields}=snap;
   const listKey = snap.list.endpoint;
   const [views,setViews] = React.useState({});
+  const [previous,setPrevious] = React.useState(null);
   const [prefs,setPrefs] = React.useState(null);
   const [draftColumns,setDraftColumns]=React.useState(undefined);
   const [columnError,setColumnError]=React.useState(false);
@@ -624,7 +625,11 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
     alive.current=true;
     const timer=setInterval(() => setToday(localDate(new Date())),60000);
     writes.current.then(() => storage.get("listViews")).then(all => {
-      if (alive.current) { setViews(all || {}); setPrefs(all?.[listKey] || {}); }
+      if (!alive.current) return;
+      const saved = all?.[listKey] || {};
+      setPrevious(summaryBaseline(baselines,listKey,saved.summarySeen));
+      setViews(all || {});
+      setPrefs(saved);
     }).catch(err => {report(err);setPrefs({});});
 
     return () => {alive.current=false; clearInterval(timer);};
@@ -707,7 +712,6 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   const summary=overview && (failedHome || sub==="summary");
   const s = t===TEXT.en ? SUMMARY_TEXT.en : SUMMARY_TEXT.ko;
   const visited = React.useRef(false);
-  const previous = views[listKey]?.summarySeen;
   const model = React.useMemo(() => summary && !failedHome && ready ?
     buildSummary(rows,roles,fields,today,summaryPeriod(prefs,previous,today)) : null,
     [summary,failedHome,ready,rows,roles,fields,today,prefs?.summaryPeriod,previous]);
@@ -1336,6 +1340,7 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
     storage.get("workScope").then(value => setWorkScope(value==="here" ? "here":"all"),()=>setWorkScope("all"));
   },[]);
   const cache = React.useRef(new Map());
+  const [baselines] = React.useState(() => new Map());
   const writes = React.useRef(Promise.resolve());
   const g = ACTION_TEXT[language] || ACTION_TEXT.en;
   const [anchor,setAnchor] = React.useState(null);
@@ -1563,7 +1568,7 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
     }
     if (!snap?.fields) return <ui.EmptyState title={t.noData} />;
     return <ListView key={snap.list.endpoint} React={React} ui={ui} t={t} snap={snap} invoke={invoke}
-        registry={registry} switchList={switchList} session={session} workScope={workScope} setWorkScope={setWorkScope}
+        registry={registry} switchList={switchList} session={session} workScope={workScope} setWorkScope={setWorkScope} baselines={baselines}
         mapping={mapping} setMapping={setMapping} caches={cache.current} writes={writes}
         storage={storage} g={g} review={review} setReview={setReview} lock={lock} locked={locked} reset={reset} muted={waiting}
         markDirty={markDirty} discardOk={discardOk}

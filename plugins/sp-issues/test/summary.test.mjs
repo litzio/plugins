@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { day, isoDay, listRoles, listRow } from "../list.mjs";
-import { buildSummary, groupLabel, summaryPeriod, SUMMARY_TEXT } from "../summary.mjs";
+import { buildSummary, groupLabel, summaryBaseline, summaryPeriod, SUMMARY_TEXT } from "../summary.mjs";
 
 const monday = "2026-12-28";
 const date = n => isoDay(day(monday)+n);
 const full = ["Task","KPI","Group","Status","StartDate","DueDate","ActualStart","ActualEnd","Modified","Created"];
 function summary(items,keys=full,today=monday,period="7",previous) {
-  const fields = [{key:"Title",type:"Text"},...keys.map(key => ({key,type:["Group","Task","KPI","Status","Owner"].includes(key) ? "Text":"DateTime"}))];
+  const fields = [{key:"Title",type:"Text"},...keys.map(key => typeof key==="string" ?
+    {key,type:["Group","Task","KPI","Status","Owner"].includes(key) ? "Text":"DateTime"} : key)];
   const roles = listRoles(fields);
   const rows = items.map((raw,i) => listRow({_id:i+1,...raw},roles,today));
   return buildSummary(rows,roles,fields,today,summaryPeriod({summaryPeriod:period},previous,today));
@@ -95,6 +96,40 @@ test("마지막으로 본 뒤는 첫 방문에 숨기고 이후 같은 날에도
   assert.equal(model.range.since,seen);
   assert.deepEqual(ids(model,"changed"),[3]);
   assert.equal(summaryPeriod({...prefs,summarySeen:seen+1000},seen,monday).since,seen);
+});
+
+for (const today of [monday,date(1)]) test(today+" 조회 시 마지막 방문일의 날짜만 있는 완료·시작을 포함한다",()=>{
+  const seen=new Date(monday+"T09:00:00").getTime();
+  const fields=["DueDate","ActualEnd",{key:"ActualStart",type:"DateTime",dateOnly:true}];
+  const model=summary([
+    {ActualEnd:date(-1)},{ActualEnd:monday},{ActualStart:monday+"T00:00:00Z"},
+    {ActualEnd:monday+"T09:00:00"},{ActualEnd:monday+"T09:00:01"},
+    {DueDate:date(-1)},{DueDate:monday},
+  ],fields,today,"since",seen);
+  assert.deepEqual(ids(model,"newDone"),[5,2]);
+  assert.deepEqual(ids(model,"started"),[3]);
+  assert.deepEqual(ids(model,"newLate"),today===monday ? [] : [7]);
+});
+
+test("목록을 바꿨다가 돌아와도 화면을 닫기 전에는 최초 기준과 첫 방문 여부를 유지한다",()=>{
+  const baselines=new Map();
+  const seen=new Date(monday+"T09:00:00").getTime();
+  assert.equal(summaryBaseline(baselines,"행사",seen),seen);
+  assert.equal(summaryBaseline(baselines,"신청",undefined),undefined);
+  assert.equal(summaryBaseline(baselines,"행사",seen+1000),seen);
+  assert.equal(summaryBaseline(baselines,"신청",seen+2000),undefined);
+  assert.equal(summaryBaseline(new Map(),"행사",seen+1000),seen+1000);
+});
+
+test("마감일이 없으면 묶음마다 숫자 줄과 같은 선택지 순서로 정렬하고 그 밖의 값은 뒤에 둔다",()=>{
+  const status={key:"Status",type:"Choice",choices:["접수","진행","완료"]};
+  const items=["보류","진행","접수","확인","완료"].map(Status=>({Group:"안내",Status}));
+  const other=["확인","접수","진행","보류"].map(Status=>({Group:"예약",Status}));
+  const model=summary([...items,...other],["Group",status]);
+  const order=model.metrics.map(x=>x.status);
+  assert.deepEqual(order,["접수","진행","완료","보류","확인"]);
+  assert.deepEqual([...model.groups[0].statuses.keys()],order);
+  assert.deepEqual([...model.groups[1].statuses.keys()],["접수","진행","보류","확인"]);
 });
 
 test("묶음 열이 없으면 담당자로 묶지 않고 마감 넘김, 오늘, 시작 늦음만 순서대로 보인다",()=>{

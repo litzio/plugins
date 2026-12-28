@@ -1,6 +1,11 @@
 import { cell, day, isoDay, localDate, monday } from "./list.mjs";
 
-// Capture once per open list. Saving this visit must not move the comparison point.
+// A missing first visit is also a baseline. Keep it until the screen closes.
+export function summaryBaseline(baselines, listKey, saved) {
+  if (!baselines.has(listKey)) baselines.set(listKey,saved);
+  return baselines.get(listKey);
+}
+
 export function summaryPeriod(prefs, previous, today) {
   const since = Number.isFinite(previous) && previous > 0 ? previous : null;
   const period = since && prefs?.summaryPeriod === "since" ? "since" :
@@ -38,8 +43,6 @@ function groupFacts(key, name, rows, roles, today) {
 
 function changes(rows,roles,modified,today,{period,since,from}) {
   const result = [];
-  // Date-only fields and transitions have day precision. Modified/Created can
-  // distinguish an event later on the very same day from the previous visit.
   function add(key, field, select) {
     const stamps = new Map();
     for (const r of rows) {
@@ -48,7 +51,9 @@ function changes(rows,roles,modified,today,{period,since,from}) {
       if (!date || date < from || date > today) continue;
       const timed = field && !field.dateOnly && String(r.raw[field.key]).includes("T");
       const stamp = timed ? Date.parse(r.raw[field.key]) : new Date(date+"T00:00:00").getTime();
-      if (period !== "since" || stamp > since) stamps.set(r,stamp);
+      // A date-only value may be later on the visit day. Delays start exactly at midnight.
+      if (period === "since" && (!field || timed) && stamp <= since) continue;
+      stamps.set(r,stamp);
     }
     const items = [...stamps.keys()];
     if (field) items.sort((a,b) => stamps.get(b)-stamps.get(a));
@@ -100,6 +105,10 @@ export function buildSummary(rows,roles,fields,today,range) {
     const choices = roles.status.choices || [];
     for (const value of new Set([...choices,...statuses.keys()])) {
       metrics.push({key:"status:"+value,status:value,rows:statuses.get(value) || []});
+    }
+    const order = new Map(metrics.map(({status},i) => [status,i]));
+    for (const x of groups) {
+      x.statuses = new Map([...x.statuses].sort(([a],[b]) => order.get(a)-order.get(b)));
     }
   }
   const recent = changes(ordered,roles,modified,today,range);
