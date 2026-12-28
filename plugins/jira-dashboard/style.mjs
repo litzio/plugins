@@ -16,7 +16,7 @@ export default `
 .jd .metrics button{background:transparent;text-align:left;border:0;border-inline-end:1px solid var(--j-border);padding:var(--space-3,12px)}
 .jd .metrics button:last-child{border:0}
 .jd .metrics span{display:block;font-size:var(--font-size-xl,24px);font-weight:650;margin-top:var(--space-1,4px)}
-.jd .danger{color:var(--j-bad)}.jd .success{color:var(--j-success)}.jd .warn{color:var(--j-warn)}
+.jd .accent{color:var(--j-accent)}.jd .danger{color:var(--j-bad)}.jd .success{color:var(--j-success)}.jd .warn{color:var(--j-warn)}
 .jd .hero{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:var(--space-4,16px)}
 .jd .dist{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-4,16px)}
 .jd .bars{display:grid;gap:var(--space-1,4px);margin-top:var(--space-2,8px)}

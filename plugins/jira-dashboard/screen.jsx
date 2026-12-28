@@ -84,7 +84,7 @@ function Chart({ t, shortDate, React, sample, from, to, dateAnchor, onPeriod }) 
   const percentage = value => value / peak * 85 + 5;
   return <section className="panel pad">
     <div className="between"><div><h2>{t("Issue flow")}</h2><p>{t("{0} most recently updated issues in scope", sample.length)}</p></div>
-      <small>■ {t("Created")} <span className="success">■ {t("Resolved")}</span></small></div>
+      <small><span className="accent">■ {t("Created")}</span> <span className="success">■ {t("Resolved")}</span></small></div>
     <div className="chartbody" aria-label={t("Created and resolved issues by period")}>
       <svg className="chartlines" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
         {[0, 1].map(series => <polyline key={series} points={weeks.map((week, i) =>
