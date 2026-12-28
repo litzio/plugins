@@ -137,11 +137,24 @@ test('첫 구간 전, 빈 시험, 미등록 프레임, 이름 반복과 충돌, 
     ['시험 구간.구간 번호', 'step'], ['시험 구간.TEST_002_PowerOn', 'digital'],
     ['시험 구간.TEST_003_Load', 'digital'], ['시험 구간.구간 번호 (2)', 'digital'],
   ]);
+  const [index, ...flags] = result.groups.at(-1).signals;
+  assert.deepEqual(index.valueNames, [
+    { value: 2, name: 'TEST_002_PowerOn' }, { value: 3, name: 'TEST_003_Load' },
+    { value: 4, name: '구간 번호' }, { value: 5, name: 'TEST_002_PowerOn' },
+  ]);
+  assert.ok(flags.every(s => !('valueNames' in s)));
   assert.deepEqual(result.rows['시험 구간'], [
     [0, 0, 0, 0, 0], [0.1, 2, 1, 0, 0], [0.3, 3, 0, 1, 0], [0.4, 4, 0, 0, 1],
     [0.5, 5, 1, 0, 0], [0.6, 5, 1, 0, 0],
   ]);
   assert.match(result.message, /미등록 2건.*프레임 없는 시험 TEST_001_Idle, TEST_001_Idle/);
+});
+
+test('시험 이름의 줄 구분 문자는 구간 번호의 값 이름에서만 공백으로 바꾼다', async t => {
+  const result = await read(t, '===Alpha\u0085Beta\u2028Charging===\n' + csv, dbc);
+  const [index, flag] = result.groups.at(-1).signals;
+  assert.deepEqual(index.valueNames, [{ value: 1, name: 'Alpha Beta Charging' }]);
+  assert.equal(flag.name, '시험 구간.Alpha\u0085Beta\u2028Charging');
 });
 
 test('조각 경계와 UTF-8 오류, 줄바꿈 없는 끝, 잘린 데이터와 빈 줄', async t => {
@@ -176,6 +189,7 @@ test('정상 프레임과 손상된 줄을 구별하고 빈 시험 이름 수를
   const result = await read(t, text);
   assert.equal(result.rows.Alpha.length, 3);
   assert.deepEqual(result.rows['시험 구간'], [[0.1, 0], [0.3, 0]]);
+  assert.equal('valueNames' in result.groups.at(-1).signals[0], false);
   assert.match(result.message, /ID 형식 1건, 데이터 길이 1건, 시각 형식 1건.*외 2개/);
 });
 
@@ -250,6 +264,10 @@ test('구간 시작은 직전 구간 표본보다 늦어야 하며 기다리는 
   ].join('\n'));
   assert.deepEqual(result.rows.Beta.map(r => r[0]), [0.1, 0.2]);
   assert.deepEqual(result.rows['시험 구간'], [[0.1, 1, 1, 0], [0.2, 2, 0, 1], [0.3, 4, 1, 0], [0.4, 4, 1, 0]]);
+  assert.deepEqual(result.groups.at(-1).signals[0].valueNames, [
+    { value: 1, name: 'TEST_001_Idle' }, { value: 2, name: 'TEST_002_PowerOn' },
+    { value: 4, name: 'TEST_001_Idle' },
+  ]);
   assert.match(result.message, /TEST_003_Load/);
   assert.equal(result.severity, 'warning');
 });

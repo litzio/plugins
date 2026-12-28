@@ -16,7 +16,7 @@ function decoder({ start, width, intel, signed, factor, bias, type }, length) {
   }
   if (!intel) bits.reverse();
   const scratch = type ? Buffer.alloc(8) : null;
-  return (data, offset) => {
+  const read = (data, offset) => {
     if (intel && width === 16 && start % 8 === 0) {
       const p = offset + start / 8;
       return (signed ? data.readInt16LE(p) : data.readUInt16LE(p)) * factor + bias;
@@ -35,6 +35,31 @@ function decoder({ start, width, intel, signed, factor, bias, type }, length) {
     if (type) raw = type === 1 ? scratch.readFloatLE() : scratch.readDoubleLE();
     return raw * factor + bias;
   };
+  return { bits, read };
+}
+
+// Decode a named raw value through the same bits as a frame. For wide fields
+// the bit-by-bit accumulator can round differently from Number(raw).
+function valueNames({ width, signed, read }, bits, length, pairs) {
+  const data = Buffer.alloc(length);
+  const seen = new Set();
+  const result = [];
+  const fit = signed ? BigInt.asIntN : BigInt.asUintN;
+  for (const [key, label] of pairs) {
+    const name = label.replace(/[\s\p{Cc}]+/gu, ' ').trim();
+    if (!name) continue;
+    const raw = BigInt(key);
+    if (fit(width, raw) !== raw) continue;
+    data.fill(0);
+    for (const [i, pos] of bits.entries()) {
+      if (raw & (1n << BigInt(i))) data[pos >> 3] |= 1 << (pos & 7);
+    }
+    const value = read(data, 0);
+    if (!Number.isFinite(value) || seen.has(value)) continue;
+    seen.add(value);
+    result.push({ value, name });
+  }
+  return result;
 }
 
 // Named values mark a state signal when the field is narrow, they cover every raw
@@ -94,24 +119,41 @@ export function parseDbc(text) {
   // VAL_ may span lines. An incomplete one is ignored without affecting the next.
   const named = new Map();
   for (const [, id, name, values] of text.matchAll(/^[ \t]*VAL_\s+(\d+)\s+(\w+)((?:\s+-?\d+\s+"[^"]*")*)\s*;/gm)) {
-    named.set(+id + '.' + name, new Set(Array.from(values.matchAll(/(-?\d+)\s+"[^"]*"/g), match => +match[1])));
+    const key = +id + '.' + name;
+    // Keep the last declaration for signalKind, but prefer the first name for each value.
+    const pairs = named.get(key)?.pairs ?? [];
+    const raw = new Set();
+    for (const [, number, label] of values.matchAll(/(-?\d+)\s+"([^"]*)"/g)) {
+      raw.add(+number);
+      pairs.push([number, label]);
+    }
+    named.set(key, { raw, pairs });
   }
   const groups = [];
   for (const m of messages.values()) {
     if (m.mux) continue;
     const seen = new Set();
+    const signals = [];
     m.fields = m.fields.filter(field => {
       if (seen.has(field.name)) { skippedSignals++; return false; }
-      field.type = types.get(m.id + '.' + field.name);
-      try { field.read = decoder(field, m.length); }
+      const key = m.id + '.' + field.name;
+      field.type = types.get(key);
+      let decoded;
+      try { decoded = decoder(field, m.length); }
       catch { skippedSignals++; return false; }
+      field.read = decoded.read;
       seen.add(field.name);
+      const values = named.get(key);
+      const kind = signalKind(field, values?.raw);
+      const signal = { name: m.name + '.' + field.name, kind, unit: field.unit };
+      if (kind !== 'analog' && values) {
+        const labels = valueNames(field, decoded.bits, m.length, values.pairs);
+        if (labels.length) signal.valueNames = labels;
+      }
+      signals.push(signal);
       return true;
     });
     if (!m.fields.length) { skippedMessages++; continue; }
-    const signals = m.fields.map(field => ({
-      name: m.name + '.' + field.name, kind: signalKind(field, named.get(m.id + '.' + field.name)), unit: field.unit,
-    }));
     m.group = groups.length;
     groups.push({ name: m.name, axis: { kind: 'explicit', name: 't' }, signals });
   }

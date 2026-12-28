@@ -293,7 +293,7 @@ async function* frames(path, messages, format, skip, sections) {
       start = seconds;
       if (pending) active = pending;
       pending = undefined;
-      if (sections && active.name) yield active.name;
+      if (sections && active.name) yield active;
     }
     if (sections) continue;
     if (m && !format.aliases.has(id)) {
@@ -320,7 +320,11 @@ export async function readText(path, messages, groups, skip) {
     },
   };
   // Check the entire log before publishing the schema, without retaining frames.
-  for await (const name of frames(path, messages, format, () => {}, sections)) sections.names.add(name);
+  const valueNames = [];
+  for await (const { index, name } of frames(path, messages, format, () => {}, sections)) {
+    sections.names.add(name);
+    valueNames.push({ value: index, name: name.replace(/[\r\n\v\f\u0085\u2028\u2029]/g, ' ') });
+  }
   if (sections.conflicts && sections.conflicts >= sections.known)
     throw new TextLogError('ID와 DBC 메시지 이름이 일치하지 않습니다.');
   let group;
@@ -334,6 +338,7 @@ export async function readText(path, messages, groups, skip) {
       return { name, kind, unit: '' };
     }
     const signals = [signal('구간 번호', 'step'), ...Array.from(sections.names, name => signal(name, 'digital'))];
+    if (valueNames.length) signals[0].valueNames = valueNames;
     group = { group: groups.length, rows: [], limit: Math.max(1, Math.min(65536, Math.floor(1048576 / signals.length))) };
     groups.push({ name: '시험 구간', axis: { kind: 'explicit', name: 't' }, signals });
   }
