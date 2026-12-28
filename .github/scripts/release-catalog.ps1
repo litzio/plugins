@@ -7,6 +7,9 @@ $tag = 'catalog-{0}-{1}' -f [DateTime]::UtcNow.ToString('yyyyMMdd'), $env:GITHUB
 $catalog = Get-Content -LiteralPath (Join-Path $CatalogDirectory 'plugins.json') -Raw | ConvertFrom-Json
 $files = @(Get-ChildItem -LiteralPath $CatalogDirectory -Force -File)
 $fileNames = @('plugins.json') + $catalog.plugins.file
+foreach ($extra in (& "$PSScriptRoot/catalog-extra-files.ps1" $CatalogDirectory $catalog)) {
+    $fileNames += $extra.Name
+}
 if (Compare-Object $fileNames $files.Name -CaseSensitive) {
     throw 'The release assets differ from the verified catalog file list.'
 }

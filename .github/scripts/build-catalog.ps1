@@ -83,8 +83,21 @@ git archive --format=tar "--output=$snapshot" HEAD -- @pluginPaths
 tar -xf $snapshot -C $source
 Remove-Item -LiteralPath $snapshot
 
+foreach ($item in $local) {
+    $intro = Join-Path $source $item.path 'litzio-intro.json'
+    if (!(Test-Path -LiteralPath $intro -PathType Leaf)) {
+        throw "Missing litzio-intro.json for $($item.folder)."
+    }
+    $json = Get-Content -LiteralPath $intro -Raw -Encoding utf8
+    if (!$json -or $json -notmatch '^\s*\{' -or !(Test-Json -Json $json -ErrorAction SilentlyContinue)) {
+        throw "Invalid litzio-intro.json for $($item.folder)."
+    }
+}
 foreach ($item in $external) {
     Expand-ReleasePlugin $item (Join-Path $source $item.path)
+    if (!(Test-Path -LiteralPath (Join-Path $source $item.path 'litzio-intro.json') -PathType Leaf)) {
+        Write-Warning "No litzio-intro.json for $($item.id)."
+    }
 }
 
 # The CLI requires a concrete port. Match the listener PID before issuing any commands.
@@ -183,6 +196,11 @@ foreach ($item in $items) {
     }
     $expectedFiles += $entry.file
     $report += "| $($bundle.Name) | $($bundle.Length) | $($entry.targetPlatform) | $hash |"
+}
+foreach ($extra in (& "$PSScriptRoot/catalog-extra-files.ps1" $output $catalog)) {
+    $expectedFiles += $extra.Name
+    $hash = (Get-FileHash -LiteralPath $extra.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $report += "| $($extra.Name) | $($extra.Length) | | $hash |"
 }
 if (Compare-Object $expectedFiles (Get-ChildItem -LiteralPath $output -Force -Name) -CaseSensitive) {
     throw 'The output folder differs from the catalog file list.'
