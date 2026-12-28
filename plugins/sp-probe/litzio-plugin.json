@@ -1,0 +1,215 @@
+{
+  "id": "local.sp-probe",
+  "name": "SharePoint API 확인",
+  "version": "0.1.2",
+  "description": "SharePoint REST API로 OneDrive, 팀 사이트, 목록, 검색, 사람 정보에 어디까지 접근되는지 항목별로 확인합니다. 플러그인 SDK 0.58.0 이상이 필요합니다.",
+  "icon": "Table",
+  "entry": "host.mjs",
+  "screen": "screen.jsx",
+  "operations": [
+    {
+      "id": "results",
+      "version": 1,
+      "title": "SharePoint API 확인 결과",
+      "description": "항목별 결과를 돌려줍니다. state는 ok 가능, denied 권한 없음, missing 없음, login 로그인 필요, failed 실패, skipped 건너뜀입니다. unlisted=true는 공식 문서에서 주소를 확인하지 못한 항목입니다.",
+      "effect": "read",
+      "scope": "host",
+      "assistant": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "id": "configure",
+      "version": 1,
+      "title": "확인할 주소 정하기",
+      "description": "내 OneDrive 주소(…/personal/<계정>)와 팀 사이트 주소(선택)를 저장합니다.",
+      "effect": "write",
+      "scope": "host",
+      "assistant": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "myUrl": {
+            "type": "string",
+            "minLength": 1
+          },
+          "siteUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "myUrl"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "id": "run",
+      "version": 1,
+      "title": "읽기 항목 확인",
+      "description": "읽기 항목을 백그라운드로 확인합니다. run.running이 false가 될 때까지 results를 다시 호출합니다.",
+      "effect": "read",
+      "scope": "host",
+      "assistant": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "id": "run-write",
+      "version": 1,
+      "title": "쓰기 항목 확인",
+      "description": "내 OneDrive에 임시 폴더와 임시 목록을 만들어 쓰기를 확인하고 휴지통으로 보냅니다. 끝날 때까지 results를 다시 호출합니다.",
+      "effect": "write",
+      "scope": "host",
+      "assistant": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "id": "call",
+      "version": 1,
+      "title": "SharePoint GET 직접 호출",
+      "description": "같은 회사의 SharePoint REST 주소를 GET으로 호출합니다. url은 _api/로 시작하는 상대 주소나 전체 주소입니다. base는 상대 주소의 기준입니다.",
+      "effect": "read",
+      "scope": "host",
+      "assistant": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "minLength": 1
+          },
+          "base": {
+            "enum": [
+              "my",
+              "site"
+            ]
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "state": {
+            "enum": [
+              "queued"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "status": {
+        "operation": "call-status",
+        "input": {
+          "id": "id"
+        }
+      }
+    },
+    {
+      "id": "call-status",
+      "version": 1,
+      "title": "SharePoint GET 호출 결과",
+      "description": "call이 돌려준 id의 상태와 응답 본문을 돌려줍니다.",
+      "effect": "read",
+      "scope": "host",
+      "assistant": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "running",
+              "succeeded",
+              "failed",
+              "not_found"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "http": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ms": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "message"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

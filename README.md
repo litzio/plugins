@@ -10,6 +10,8 @@
 
 [리츠매스](plugins/litzmath/README.md)는 단위가 있는 계산식과 계산 표를 기술 문서처럼 읽고 그 자리에서 고친다.
 
+[SharePoint API 확인](plugins/sp-probe/README.md)은 SharePoint REST API로 어디까지 접근되는지 항목별로 확인하는 도구다. 공식 카탈로그에는 넣지 않고 GitHub 주소로 설치한다.
+
 2026-12-22에 보관한 플러그인 여섯 개는 [보관 태그 `archive/2026-12-22-six-plugins`](https://github.com/litzio/plugins/tree/archive/2026-12-22-six-plugins)에 있다. 이 중 Jira Dashboard, CAN 로그, 리츠매스를 복구했다.
 
 [리츠심](https://github.com/litzio/litzsim)은 회로를 편집하고 시뮬레이션해 파형을 보여 준다. Windows x64 전용이다. 필요한 최소 플러그인 SDK 버전은 [외부 묶음 목록](catalog-external.txt)의 `local.litzsim` 행에서 확인한다.
