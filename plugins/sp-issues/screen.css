@@ -322,3 +322,68 @@
 @container (max-width:62rem) {
  .spg-root .spg-buckets button {padding-inline:var(--space-2)}
 }
+
+.spg-root .sps-summary {scroll-padding-top:0;line-height:1.45}
+.spg-root .sps-strip,.spg-root .sps-columns header {
+ display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;
+ border-bottom:1px solid var(--id-color-border);padding-block:var(--space-2)
+}
+.spg-root .sps-strip {padding-top:0}
+.spg-root .sps-metric b {font-size:var(--font-size-lg);font-variant-numeric:tabular-nums}
+.spg-root .sps-metric:disabled {opacity:1;color:var(--id-color-text-muted)}
+.spg-root .sps-table {width:100%;table-layout:fixed;border-collapse:collapse;text-align:left}
+.spg-root .sps-table :is(th,td) {text-align:left;padding:var(--space-2);border-bottom:1px solid var(--id-color-border-subtle);overflow-wrap:anywhere}
+.spg-root .sps-table thead th {font-size:var(--font-size-xs);color:var(--id-color-text-muted);font-weight:500}
+.spg-root .sps-table th:first-child {width:34%}
+.spg-root .sps-table th:last-child {width:2rem}
+.spg-root .sps-table[data-dated=true] th:first-child {width:19%}
+.spg-root .sps-table[data-dated=true] th:nth-child(2) {width:12%}
+.spg-root .sps-table[data-dated=true] th:nth-child(3) {width:16%}
+.spg-root .sps-table[data-dated=true] th:nth-child(5) {width:17%}
+.spg-root .sps-row {cursor:pointer;height:3.5rem}
+.spg-root .sps-row small {display:block;font-weight:400}
+.spg-root .sps-row[aria-expanded=true] {background:var(--id-color-surface-muted)}
+.spg-root .sps-row[aria-expanded=true] svg {transform:rotate(180deg)}
+.spg-root .sps-status {display:inline-block;margin-right:var(--space-3)}
+.spg-root .sps-progress,.spg-root .sps-first {display:flex;align-items:center;gap:var(--space-2);white-space:nowrap}
+.spg-root .sps-progress {font-size:var(--font-size-xs)}
+.spg-root .sps-bar {height:var(--space-2);display:flex;gap:2px;flex:1;border-radius:var(--id-radius-sm);overflow:hidden}
+.spg-root .sps-bar i {min-width:2px}
+.spg-root .sps-first button,.spg-root .sps-item {
+ appearance:none;text-align:left;border:0;background:transparent;padding:0;font:inherit;color:inherit;cursor:pointer
+}
+.spg-root .sps-first button {font-weight:600}
+.spg-root .sps-first button:hover {text-decoration:underline}
+.spg-root .sps-first small {max-width:28%;flex:none}
+.spg-root .sps-first>span {font-size:var(--font-size-xs);font-weight:600}
+.spg-root .sps-table td.sps-expanded {padding:0 var(--space-4);background:var(--id-color-surface-muted)}
+.spg-root .sps-columns {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,27rem),1fr));gap:var(--space-6);margin-top:var(--space-3)}
+.spg-root .sps-columns section {min-width:0}
+.spg-root .sps-columns header {min-height:calc(var(--size-control-compact) + 2 * var(--space-2) + 1px)}
+.spg-root .sps-summary :is(h3,h4,p) {font-size:inherit;margin:0;padding:var(--space-2) 0}
+.spg-root .sps-summary h3 {font-size:var(--font-size-md);font-weight:650}
+.spg-root .sps-columns header h3 {padding:0}
+.spg-root .sps-summary h4 {font-weight:500}
+.spg-root .sps-summary h4 b {margin-left:var(--space-1);color:var(--id-color-accent)}
+.spg-root .sps-summary p {color:var(--id-color-text-muted)}
+.spg-root .sps-block+.sps-block {margin-top:var(--space-3)}
+.spg-root .sps-item {display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);width:100%;padding:var(--space-2);border-bottom:1px solid var(--id-color-border-subtle)}
+.spg-root .sps-item strong {font-weight:550}
+.spg-root .sps-meta {flex:none;max-width:42%;overflow-wrap:anywhere;text-align:right;font-size:var(--font-size-xs)}
+.spg-root .sps-meta small {display:block}
+.spg-root .sps-item[data-selected=true] {background:var(--id-color-surface-selected)}
+.spg-root :is(.sps-row,.sps-item):hover {background:var(--id-color-surface-hover)}
+.spg-root .sps-row:focus-visible {outline:2px solid var(--id-color-accent);outline-offset:-2px}
+@container (max-width:65rem) {
+ .spg-root .sps-table[data-dated=true] th:nth-child(2) {width:16%}
+ .spg-root .sps-first {white-space:normal;flex-wrap:wrap;gap:var(--space-1)}
+ .spg-root .sps-first button {flex-basis:100%}
+ .spg-root .sps-first small {max-width:50%}
+ .spg-root .sps-progress {display:grid;gap:var(--space-1)}
+}
+@container (max-width:46rem) {
+ .spg-root .sps-table[data-dated=true] :is(th,td) {padding-inline:var(--space-1)}
+ .spg-root .sps-table[data-dated=true] th:nth-child(2) {width:19%}
+ .spg-root .sps-table[data-dated=true] th:nth-child(3) {width:12%}
+ .spg-root .sps-row .spg-badge {padding-inline:var(--space-1)}
+}

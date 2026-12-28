@@ -60,7 +60,11 @@ test("이전 보기와 마지막 하위 탭, 날짜·상태와 미완료 유무�
     assert.equal(result.tab,view==="list"?"list":"overview");
     if(view!=="list") assert.equal(result.sub,view);
   }
-  assert.deepEqual(restoreTabs({tab:"work",sub:"weekly"},full,0),{tab:"work",sub:"weekly"});
+  assert.deepEqual(restoreTabs({tab:"work",sub:"weekly"},full,0),{tab:"work",sub:"summary"});
+  assert.equal(restoreTabs({tab:"list",sub:"timeline"},full,0).sub,"summary");
+  assert.equal(restoreTabs({tab:"overview",sub:"timeline"},full,0).sub,"timeline");
+  assert.equal(restoreTabs({tab:"work",overviewSub:"weekly"},full,0).sub,"weekly");
+  assert.deepEqual(restoreTabs({tab:"overview",overviewSub:"weekly"},{},0),{tab:"overview",sub:"summary"});
   assert.equal(restoreTabs({view:"timeline"},roles,4).sub,"weekly");
   assert.equal(restoreTabs({},roles,4).tab,"work");
   assert.equal(restoreTabs({},roles,0).tab,"list");
