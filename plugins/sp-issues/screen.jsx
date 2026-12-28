@@ -1089,8 +1089,10 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
           <FieldGroups React={React} g={g} roles={detailRoles} fields={detailFields.filter(x => detailRoles.dated || x!==detailRoles.status)} render={x =>
             <><span className="spi-label">{x.title}</span><span className="spg-fact">{x.type==="DateTime" && !x.dateOnly && selected.raw[x.key]
               ? new Date(selected.raw[x.key]).toLocaleString(g===ACTION_TEXT.en ? "en":"ko") : displayCell(selected.raw,x,g) || "—"}</span></>}/>
-          {selected.listId && <ui.Button variant="ghost" size="sm" disabled={blocked} onClick={()=>switchList(selected.listId)}>{w.open}</ui.Button>}
-          {detail.list.formBase && <a className="spi-link" href={detail.list.formBase+selected.key} target="_blank" rel="noreferrer">{t.openInSp} ↗</a>}
+          {(selected.listId || detail.list.formBase) && <div className="spg-line">
+            {selected.listId && <ui.Button className="spg-open-list" variant="ghost" size="sm" disabled={blocked} onClick={()=>switchList(selected.listId)}>{w.open}</ui.Button>}
+            {detail.list.formBase && <a className="spi-link" href={detail.list.formBase+selected.key} target="_blank" rel="noreferrer">{t.openInSp} ↗</a>}
+          </div>}
           {!!siblings.length && <div className="spg-related"><strong>{g.other} · {siblings.length}</strong>
             {siblings.slice(0,8).map(r => <ui.Button variant="ghost" key={r.key} disabled={locked} onClick={() => open(r)}>
               <span className="spg-clip">{r.action}</span><small className="spg-push spg-clip">{r.owner}</small></ui.Button>)}

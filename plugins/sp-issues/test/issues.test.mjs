@@ -674,22 +674,90 @@ test("전환·삭제·로그아웃 전에 시작한 할 일 결과를 나중에 
   }
 });
 
-test("같은 화면에서는 새로 고침과 목록 전환 뒤에도 열 정보를 다시 읽지 않는다",async t=>{
-  const {op,calls}=setup(t);
-  const home=await register(op,page);
+async function screenList(op, refresh=false, session="screen") {
+  await op["screen-list"]({session,refresh});
+  return finish(()=>op["screen-list"]({session}));
+}
+
+const choicesOf = result => result.fields.find(f=>f.key==="Status").choices;
+const eventFields = choices => Response.json({value:[...staff.slice(0,2),{...staff[2],Choices:choices}]});
+
+test("새로 고침으로 연 목록과 다른 목록의 새 선택지를 읽고 범위·목록 전환 때 재사용한다",async t=>{
+  let choices=["접수","완료"];
+  const {op,calls}=setup(t,{failure:()=>{
+    const {url}=calls.at(-1);
+    if (url.includes("/fields?")) return eventFields(choices);
+    if (url.includes("/currentuser?")) return Response.json({Id:7});
+    return Response.json({value:[eventItem(1,7)]});
+  }});
+  await register(op,page);
   const other=await register(op,alternate);
-  const read=async(refresh=false)=>{
-    await op["screen-list"]({session:home.session,refresh});
-    return finish(()=>op["screen-list"]({session:home.session}));
-  };
-  await read();
-  await loadWork(op,other);
-  await read(true);
+  const reads=()=>calls.filter(c=>c.url.includes("/fields?")).length;
+  assert.deepEqual(choicesOf(await screenList(op)),choices);
+  assert.deepEqual(choicesOf((await loadWork(op,other)).result),choices);
+  choices=["접수","검토 중","완료"];
+  assert.deepEqual(choicesOf(await screenList(op,true)),choices);
+  assert.deepEqual(choicesOf((await loadWork(op,{...other,request:"refresh"})).result),choices);
+  assert.equal(reads(),4);
+  await loadWork(op,{...other,request:"scope"});
   await op["select-list"]({id:other.listId});
-  await read();
-  assert.equal(calls.filter(c=>c.url.includes("/fields?")).length,2);
-  assert.equal(calls.filter(c=>c.url.includes("/items?")).length,3);
-  await op["screen-list"]({session:"new",refresh:true});
-  await finish(()=>op.items());
-  assert.equal(calls.filter(c=>c.url.includes("/fields?")).length,3);
+  assert.deepEqual(choicesOf(await screenList(op)),choices);
+  assert.equal(reads(),4);
+  await screenList(op,true,"new");
+  assert.equal(reads(),5);
+});
+
+test("항목 조회가 실패한 목록을 다시 읽으면 그 목록의 열만 갱신한다",async t=>{
+  let fail=true;
+  const {op,calls}=setup(t,{failure:()=>{
+    const {url}=calls.at(-1);
+    if (url.includes("/fields?")) return eventFields(fail?["접수","완료"]:["접수","보류","완료"]);
+    if (url.includes("/currentuser?")) return Response.json({Id:7});
+    if (fail && url.includes("/welcome/") && url.includes("/items?")) return new Response(null,{status:403});
+    return Response.json({value:[eventItem(1,7)]});
+  }});
+  await register(op,page);
+  const other=await register(op,alternate);
+  const third=await register(op,page.replace("Tasks","Notes"));
+  await screenList(op);
+  await loadWork(op,third);
+  assert.equal((await loadWork(op,other)).code,"auth_rejected");
+  fail=false;
+  const start=calls.length;
+  const retry=await loadWork(op,{...other,request:"retry"});
+  assert.deepEqual(choicesOf(retry.result),["접수","보류","완료"]);
+  assert.deepEqual(choicesOf((await loadWork(op,{...third,request:"scope"})).result),["접수","완료"]);
+  assert.deepEqual(choicesOf(await screenList(op)),["접수","완료"]);
+  const fields=calls.slice(start).filter(c=>c.url.includes("/fields?"));
+  assert.equal(fields.length,1);
+  assert.ok(fields[0].url.includes("/welcome/"));
+});
+
+test("새로 고침 전 열 조회가 뒤늦게 성공하거나 실패해도 새 선택지를 유지한다",async t=>{
+  for (const status of [200,403]) {
+    const started=Promise.withResolvers(),old=Promise.withResolvers();
+    let first=true;
+    const {op,calls}=setup(t,{failure:()=>{
+      const {url}=calls.at(-1);
+      if (url.includes("/fields?")) {
+        if (first && url.includes("/welcome/")) {first=false;started.resolve();return old.promise;}
+        return eventFields(["접수","검토 중","완료"]);
+      }
+      if (url.includes("/currentuser?")) return Response.json({Id:7});
+      return Response.json({value:[eventItem(1,7)]});
+    }});
+    await register(op,page);
+    const other=await register(op,alternate);
+    await screenList(op);
+    await op["work-list"](other);
+    await started.promise;
+    await screenList(op,true);
+    const next=await loadWork(op,{...other,request:"refresh"});
+    assert.deepEqual(choicesOf(next.result),["접수","검토 중","완료"]);
+    old.resolve(status===200 ? eventFields(["접수","완료"]) : new Response(null,{status}));
+    await new Promise(resolve=>setImmediate(resolve));
+    await op["select-list"]({id:other.listId});
+    assert.deepEqual(choicesOf(await screenList(op)),["접수","검토 중","완료"]);
+    assert.equal(calls.filter(c=>c.url.includes("/welcome/") && c.url.includes("/fields?")).length,2);
+  }
 });

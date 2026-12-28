@@ -783,7 +783,7 @@ export function activate(context) {
     return snapshot ? { ...base, ...snapshot } : base;
   }
 
-  async function refresh(input = {}, session) {
+  async function refresh(input = {}, session, reloadFields = false) {
     if (load.state === "running") return loadView();
     const cfg = cfgOf();
     const endpoint = parseEndpoint(cfg.itemsUrl);
@@ -792,6 +792,7 @@ export function activate(context) {
     const browserMode = cfg.authMode === "browser";
     if (!headers && !(browserMode && !browserJob)) throw authMissing(cfg);
     clearWork();
+    if (reloadFields) fieldCache.clear();
     const run = load.run + 1;
     load = { state: "running", message: headers ? "SharePoint에서 읽는 중" : "Windows 계정으로 자동 로그인 중",
       startedAt: new Date().toISOString(), run };
@@ -879,7 +880,7 @@ export function activate(context) {
   }
 
   // Optional reads have their own lifetime. A new snapshot invalidates pending
-  // results, but column definitions can be reused until the screen closes.
+  // results. Reuse columns across list switches, but not explicit refreshes.
   const workLists = new Map(), fieldCache = new Map(), siteUsers = new Map();
   const queue = [];
   let activeReads = 0;
@@ -954,6 +955,7 @@ export function activate(context) {
     const {session} = input;
     if (!active()) throw changed();
     const headers = await authHeaders(cfg,endpoint);
+    if (!active()) throw changed();
     if (!headers) throw authMissing(cfg);
     const stats = {requests:0, ms:0};
     const fields = await screenFields(session,endpoint,headers,stats);
@@ -995,6 +997,7 @@ export function activate(context) {
     let job = workLists.get(listId);
     if (!job || job.request !== request) {
       if (input.poll) throw changed();
+      if (job?.state === "failed") fieldCache.delete(target.endpoint.display);
       job = {request,state:"running"};
       workLists.set(listId,job);
       const active = () => workLists.get(listId) === job;
@@ -1538,7 +1541,7 @@ export function activate(context) {
       "current-user": async input => { await ready(); return limited(() => workInfo(input, false)).catch(() => ({})); },
       "screen-list": async ({session,refresh:force}) => {
         await ready();
-        if (force || !snapshot && load.state === "idle") return refresh({},session);
+        if (force || !snapshot && load.state === "idle") return refresh({},session,force);
         return loadView();
       },
       "work-list": async input => { await ready(); return workList(input); },
