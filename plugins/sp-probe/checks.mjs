@@ -193,7 +193,7 @@ export const WRITE = [
   } },
   { id: "write-copy", group: "파일 쓰기", title: "파일 복사", async run({ call, found }) { await call(`${file(found)}/copyTo(strNewUrl='${quote(`${found.folder}/copy.txt`)}',bOverWrite=true)`); return "copy.txt"; } },
   { id: "write-move", group: "파일 쓰기", title: "이름 바꾸기와 이동", async run({ call, found }) { await call(`${file(found)}/moveTo(newUrl='${quote(`${found.folder}/moved.txt`)}',flags=1)`); found.file = `${found.folder}/moved.txt`; return "moved.txt"; } },
-  { id: "write-clean-files", group: "파일 쓰기", title: "임시 폴더를 휴지통으로 보내기", async run({ get, call, found }) {
+  { id: "write-clean-files", cleanup: true, group: "파일 쓰기", title: "임시 폴더를 휴지통으로 보내기", async run({ get, call, found }) {
     const path = need(found.leftover, "만든 폴더가 없습니다.");
     const folder = `_api/web/GetFolderByServerRelativePath${at(path)}`;
     if (!found.folder) {
@@ -236,7 +236,7 @@ export const WRITE = [
   } },
   { id: "write-comment", group: "목록 쓰기", title: "댓글 달기", unlisted: true, async run({ call, found }) { await call(`${item(found)}/Comments`, { json: { text: "확인용 댓글" } }); return "댓글 1개"; } },
   { id: "write-attachment", group: "목록 쓰기", title: "첨부 파일 붙이기", async run({ call, found }) { await call(`${item(found)}/AttachmentFiles/add(FileName='probe.txt')`, { bytes: Buffer.from(text) }); return "probe.txt"; } },
-  { id: "write-clean-list", group: "목록 쓰기", title: "임시 목록을 휴지통으로 보내기", async run({ get, call, found }) {
+  { id: "write-clean-list", cleanup: true, group: "목록 쓰기", title: "임시 목록을 휴지통으로 보내기", async run({ get, call, found }) {
     const name = need(found.leftover, "만든 목록이 없습니다.");
     let id = found.temp;
     if (!id) {

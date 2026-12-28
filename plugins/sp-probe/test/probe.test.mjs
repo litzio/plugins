@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { report } from "../report.mjs";
 import { fakeSharePoint, MY, SITE } from "./fake.mjs";
 
 // SDK는 리치오가 실행할 때 제공하므로 시험에서는 오류 형식만 대신한다.
@@ -18,7 +19,7 @@ function setup(t, options = {}, signIn = async () => "FedAuth=a") {
   const plugin = activate({ dataDirectory: ".", storage: { get: async key => kept.get(key), set: async (key, value) => { kept.set(key, value); } } }, { login, find: options.find ?? (() => ({ my: [], sites: [] })) });
   const { operations } = plugin;
   const finish = async (name, input = {}) => { await operations[name](input); for (;;) { const view = await operations.results({}); if (!view.run.running) return view; await new Promise(done => setTimeout(done, 5)); } };
-  return { ...server, signed, kept, operations, finish };
+  return { ...server, signed, kept, operations, finish, dispose: plugin.dispose };
 }
 const by = (view, id) => view.results.find(result => result.id === id);
 
@@ -223,46 +224,112 @@ for (const created of [true, false]) {
   });
 }
 
-test("팀 사이트 쓰기는 화면 전용이며 주소가 없거나 확인한 주소가 바뀌면 시작하지 않는다", async t => {
+const both = { my: MY, site: SITE, writeMy: true, writeSite: true };
+const writes = view => view.results.filter(r => r.id.startsWith("write-"));
+const mutations = log => log.filter(({ method, path }) => method === "POST" &&
+  !["contextinfo", "$batch", "GetChanges", "RenderListDataAsStream", "SP.UI.ApplicationPages.ClientPeoplePickerWebServiceInterface.clientPeoplePickerSearchUser"].includes(path.split("/").at(-1)));
+
+test("진단은 화면 전용이며 확인한 주소가 바뀌면 시작하지 않는다", async t => {
   const { operations } = JSON.parse(await readFile(new URL("../litzio-plugin.json", import.meta.url), "utf8"));
-  assert.ok(!operations.some(op => op.id === "run-site-write"));
+  assert.ok(!operations.some(op => op.id === "diagnose" || op.id === "run-site-write"));
   assert.deepEqual(operations.find(op => op.id === "run-write").inputSchema, { type: "object", properties: {}, additionalProperties: false });
   const run = setup(t);
-  const view = await run.operations.configure({ myUrl: MY });
-  assert.ok(!view.results.some(r => r.group.startsWith("팀 사이트 ") && r.group.endsWith("쓰기")));
-  await assert.rejects(run.operations["run-site-write"]({}), /팀 사이트 주소/);
+  assert.equal(run.operations["run-site-write"], undefined);
   await run.operations.configure({ myUrl: MY, siteUrl: SITE });
-  await assert.rejects(run.operations["run-site-write"]({ site: SITE + "2" }), /바뀌/);
+  for (const input of [{ ...both, site: SITE + "2" }, { ...both, my: MY + "2" }]) await assert.rejects(run.operations.diagnose(input), /바뀌/);
   assert.deepEqual(run.log, []);
 });
 
-test("두 장소에서 따로 쓰고 정리하며 run-write는 팀 사이트 입력을 무시하고 두 결과를 보존한다", async t => {
+test("진단 한 번으로 주소, 읽기, OneDrive와 팀 사이트 쓰기를 차례로 마치고 각각 정리한다", async t => {
   const run = setup(t), before = [...run.files.keys()];
   await run.operations.configure({ myUrl: MY, siteUrl: SITE });
-  const team = await run.finish("run-site-write", { site: SITE });
-  const rows = team.results.filter(r => r.id.startsWith("write-site-"));
-  assert.equal(rows.length, 15);
-  assert.deepEqual([...new Set(rows.map(r => r.group))], ["팀 사이트 파일 쓰기", "팀 사이트 목록 쓰기"]);
-  assert.deepEqual(rows.filter(r => r.state !== "ok"), []);
-  assert.ok(run.log.every(r => r.url.startsWith(SITE + "/")));
-  assert.ok(run.log.some(r => r.path.includes("/sites/power/Shared Documents/litzio-sp-probe-")));
-  assert.deepEqual([run.folders.size, run.lists.size, team.run.leftover.length], [0, 0, 0]);
-  run.log.length = 0;
-  const my = await run.finish("run-write", { site: SITE, base: "site" });
-  assert.ok(run.log.length > 0 && run.log.every(r => r.url.startsWith(MY + "/")));
-  assert.equal(my.results.filter(r => r.state === "ok").length, 30);
-  assert.deepEqual(my.results.filter(r => r.id.startsWith("write-site-")), rows);
-  assert.equal(new Set(my.results.map(r => r.id)).size, my.results.length);
+  const view = await run.finish("diagnose", both);
+  assert.deepEqual(run.log.slice(0, 2).map(r => r.url.split("?")[0]), [MY + "/_api/web", SITE + "/_api/web"]);
+  assert.equal(run.log.filter(r => r.path.endsWith("/_api/web")).length, 2);
+  assert.equal(view.run.total, 75);
+  assert.equal(view.results.length, 75);
+  assert.equal(new Set(view.results.map(r => r.id)).size, 75);
+  assert.ok(view.results.every(r => !["waiting", "running"].includes(r.state)));
+  assert.equal(by(view, "my-read").state, "ok");
+  assert.equal(by(view, "site-rights").state, "ok");
+  assert.equal(writes(view).length, 30);
+  assert.deepEqual(writes(view).filter(r => r.state !== "ok"), []);
+  assert.deepEqual([...new Set(writes(view).map(r => r.group))], ["파일 쓰기", "목록 쓰기", "팀 사이트 파일 쓰기", "팀 사이트 목록 쓰기"]);
+  const posts = mutations(run.log), team = posts.findIndex(r => r.url.startsWith(SITE + "/"));
+  assert.ok(team > 0 && posts.slice(0, team).every(r => r.url.startsWith(MY + "/")));
+  assert.ok(posts.slice(team).every(r => r.url.startsWith(SITE + "/")));
+  assert.ok(posts[team].path.includes("/sites/power/Shared Documents/litzio-sp-probe-"));
+  assert.ok(posts[team - 1].path.endsWith("/recycle()"));
+  assert.deepEqual([run.folders.size, run.lists.size, view.run.leftover.length], [0, 0, 0]);
   assert.deepEqual([...run.files.keys()], before);
-  assert.equal((await run.finish("run-site-write")).results.filter(r => r.state === "ok").length, 30);
+  run.log.length = 0;
+  const my = await run.finish("run-write", both);
+  assert.ok(run.log.length > 0 && run.log.every(r => r.url.startsWith(MY + "/")));
+  assert.deepEqual(writes(my).filter(r => r.id.startsWith("write-site-")), writes(view).slice(15));
+  assert.equal(writes(my).filter(r => r.state === "ok").length, 30);
+});
+
+test("체크를 끈 곳에 쓰지 않고 이전 결과를 지운다. 둘 다 끄면 읽기만 한다", async t => {
+  const run = setup(t);
+  await run.operations.configure({ myUrl: MY, siteUrl: SITE });
+  await run.finish("diagnose", both);
+  for (const [writeMy, writeSite] of [[true, false], [false, true], [false, false]]) {
+    run.log.length = 0;
+    const view = await run.finish("diagnose", { ...both, writeMy, writeSite });
+    assert.equal(view.run.total, writeMy || writeSite ? 60 : 45);
+    assert.equal(by(view, "site-web").state, "ok");
+    assert.equal(by(view, "base-web").state, "ok");
+    for (const r of writes(view)) assert.equal(r.state, (r.id.startsWith("write-site-") ? writeSite : writeMy) ? "ok" : "waiting");
+    assert.ok(mutations(run.log).every(r => r.url.startsWith(SITE + "/") ? writeSite : writeMy));
+  }
+});
+
+for (const bad of [MY, SITE]) {
+  test(`${bad === MY ? "OneDrive" : "팀 사이트"}가 열리지 않으면 그곳에는 더 요청하지 않고 다른 쪽은 계속한다`, async t => {
+    const run = setup(t, { override: ({ url }) => url.href.startsWith(bad + "/") ? new Response(null, { status: bad === MY ? 403 : 404 }) : undefined });
+    await run.operations.configure({ myUrl: MY, siteUrl: SITE });
+    const view = await run.finish("diagnose", both);
+    assert.equal(by(view, bad === MY ? "base-web" : "site-web").state, bad === MY ? "denied" : "missing");
+    assert.equal(run.log.filter(r => r.url.startsWith(bad + "/")).length, 1);
+    for (const r of writes(view)) assert.equal(r.state, r.id.startsWith("write-site-") === (bad === SITE) ? "skipped" : "ok");
+    assert.equal(by(view, bad === MY ? "my-libraries" : "site-libraries").state, "skipped");
+    assert.equal(by(view, bad === MY ? "site-libraries" : "my-libraries").state, "ok");
+    assert.deepEqual(view.run.leftover, []);
+  });
+}
+
+test("팀 사이트 주소가 없으면 팀 쓰기 묶음 없이 진단하고 실행 중 재시작과 주소 변경을 거절한다", async t => {
+  const run = setup(t);
+  await run.operations.configure({ myUrl: MY });
+  const input = { my: MY, site: null, writeMy: true, writeSite: false };
+  const start = await run.operations.diagnose(input);
+  assert.equal(start.run.running, true);
+  assert.equal(start.run.total, 60);
+  await Promise.all(["diagnose", "run", "run-write", "configure"].map(name => assert.rejects(run.operations[name](input), { code: "busy" })));
+  while ((await run.operations.results()).run.running) await new Promise(done => setTimeout(done, 5));
+  const view = await run.operations.results();
+  assert.equal(writes(view).length, 15);
+  assert.ok(writes(view).every(r => r.state === "ok"));
+  assert.ok(!run.log.some(r => r.url.startsWith(SITE)));
+});
+
+test("결과 요약은 묶음별 개수와 기존 표를 담고 이름, 파일명, 주소는 싣지 않는다", async t => {
+  const run = setup(t);
+  await run.operations.configure({ myUrl: MY, siteUrl: SITE });
+  const view = await run.finish("diagnose", both), text = report(view.results);
+  assert.match(text, /팀 사이트 · 가능 8 · 안 됨 1 · 건너뜀 3/);
+  assert.match(text, /팀 사이트 파일 쓰기 · 가능 9 · 안 됨 0 · 건너뜀 0/);
+  assert.match(text, /\| 구분 \| 항목 \| 결과 \| HTTP \| 시간\(ms\) \| 오류 코드 \|/);
+  assert.equal(text.split("\n").filter(line => line.startsWith("| ")).length, 77);
+  assert.doesNotMatch(text, /김하늘|이바다|contoso|https:|_api|전원 설계팀|설계 검토|효율 측정|\.txt|litzio-sp-probe-/);
 });
 
 test("만들기가 403으로 거절되면 뒤 항목과 정리를 건너뛰고 남았다고 하지 않는다", async t => {
   const run = setup(t, { override: ({ path, method }) => creating(path, method) ? new Response(null, { status: 403 }) : undefined });
   await run.operations.configure({ myUrl: MY, siteUrl: SITE });
-  for (const name of ["run-write", "run-site-write"]) {
-    const view = await run.finish(name);
-    const rows = view.results.filter(r => r.id.startsWith("write-") && r.id.startsWith("write-site-") === (name === "run-site-write"));
+  for (const name of ["run-write", "diagnose"]) {
+    const view = await run.finish(name, both);
+    const rows = writes(view).filter(r => r.id.startsWith("write-site-") === (name === "diagnose"));
     assert.deepEqual(rows.filter(r => r.state !== "skipped").map(r => r.state), ["denied", "denied"]);
     assert.deepEqual(view.run.leftover, []);
   }
@@ -276,9 +343,9 @@ test("연결이 끊긴 뒤 조회가 거절되거나 이름이 다르면 정리�
     if (path.includes("GetByTitle")) return Response.json({ Id: "other", Title: "litzio-sp-probe-123" });
   } });
   await run.operations.configure({ myUrl: MY, siteUrl: SITE });
-  for (const [operation, place] of [["run-write", "내 OneDrive"], ["run-site-write", "팀 사이트"]]) {
-    const view = await run.finish(operation);
-    assert.equal(view.run.place, place);
+  for (const [operation, place] of [["run-write", "내 OneDrive"], ["diagnose", "팀 사이트"]]) {
+    const view = await run.finish(operation, { ...both, writeMy: false });
+    assert.deepEqual(view.leftovers.at(-1), [place, view.run.leftover]);
     const [folder, name] = view.run.leftover;
     assert.match(name, /^litzio-sp-probe-\d+$/);
     assert.ok(folder.endsWith("/" + name));
@@ -289,8 +356,8 @@ test("연결이 끊긴 뒤 조회가 거절되거나 이름이 다르면 정리�
 test("팀 사이트 정리에 실패하면 그 사이트의 폴더와 목록을 알린다", async t => {
   const run = setup(t, { override: ({ path }) => path.endsWith("/recycle()") ? new Response(null, { status: 403 }) : undefined });
   await run.operations.configure({ myUrl: MY, siteUrl: SITE });
-  const view = await run.finish("run-site-write");
-  assert.equal(view.run.place, "팀 사이트");
+  const view = await run.finish("diagnose", { ...both, writeMy: false });
+  assert.deepEqual(view.leftovers, [["팀 사이트", view.run.leftover]]);
   assert.deepEqual(view.run.leftover, [...run.folders, ...[...run.lists.values()].map(list => list.name)]);
   assert.equal(view.run.leftover.length, 2);
   const my = await run.finish("run-write");
@@ -301,6 +368,26 @@ test("GET은 20초, POST는 60초로 제한한다", async t => {
   const run = setup(t);
   const timeout = t.mock.method(AbortSignal, "timeout", () => new AbortController().signal);
   await run.operations.configure({ myUrl: MY, siteUrl: SITE });
-  await run.finish("run-site-write");
+  await run.finish("run-write");
   assert.deepEqual(timeout.mock.calls.map(call => call.arguments[0]), run.log.map(r => r.method === "GET" ? 20_000 : 60_000));
 });
+
+for (const folder of [true, false]) {
+  test(`진단 도중 종료하면 새 쓰기를 멈추고 이미 만든 ${folder ? "폴더를" : "목록을"} 정리한다`, async t => {
+    const run = setup(t);
+    let stopping;
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      const result = await run.fetch(url, init), path = new URL(url).pathname;
+      if (creating(path, init.method) && path.includes("/Folders/") === folder) stopping = run.dispose();
+      return result;
+    });
+    await run.operations.configure({ myUrl: MY, siteUrl: SITE });
+    const view = await run.finish("diagnose", both);
+    assert.ok(stopping);
+    await stopping;
+    const posts = mutations(run.log);
+    assert.ok(creating(posts.at(-2).path, "POST") && posts.at(-1).path.endsWith("/recycle()"));
+    assert.ok(posts.every(r => r.url.startsWith(MY + "/")));
+    assert.deepEqual([run.folders.size, run.lists.size, view.run.leftover.length], [0, 0, 0]);
+  });
+}

@@ -10,7 +10,7 @@ const publicMessage = error => error instanceof PluginPublicError || error insta
 
 export function activate(context, { login = createLogin(join(context.dataDirectory, "edge-profile"), verify), find = findAccounts } = {}) {
   const client = createClient(login);
-  let target = null, loaded, run = { kind: null, running: false, startedAt: null, finishedAt: null, leftover: [] }, disposed = false;
+  let target = null, loaded, work, run = { kind: null, running: false, startedAt: null, finishedAt: null, leftover: [] }, disposed = false;
   let signing = { running: false, message: "" }, call = { id: null, state: "not_found", message: "호출 기록이 없습니다." }, sequence = 0;
   const results = new Map(), leftovers = new Map();
 
@@ -38,6 +38,7 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
     results.set(check.id, entry);
     if (!web) return Object.assign(entry, { state: "skipped", summary: "사이트 주소를 넣으면 확인합니다." });
     const request = async (base, path, options = {}) => {
+      if (disposed && !check.cleanup) throw new Skip("진단이 중단되었습니다.");
       Object.assign(entry, { url: `${base}/${path}`, method: options.method ?? "GET" });
       const answer = await client.request(base, path, options);
       entry.http = answer.http;
@@ -56,37 +57,54 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
     entry.ms = Math.round(performance.now() - begin);
   }
 
-  async function sequenceOf(checks, webFor, stamp) {
-    const found = {};
-    for (const check of checks) if (!disposed) await perform(check, webFor(check), found, stamp);
-    return found;
-  }
-
-  function start(kind, team = false, expectedSite) {
-    const { my, site } = required();
-    if (team && !site) throw new PluginPublicError("target", "팀 사이트 주소를 먼저 넣으세요.");
-    if (team && expectedSite && expectedSite !== site) throw new PluginPublicError("target", "팀 사이트 주소가 바뀌었습니다. 주소를 다시 확인하세요.");
+  function start(kind, input = {}) {
+    const { my, site } = required(), diagnose = kind === "diagnose";
     if (run.running) throw new PluginPublicError("busy", "확인이 끝난 뒤 다시 시도하세요.");
     if (signing.running) throw new PluginPublicError("busy", "로그인이 끝난 뒤 다시 시도하세요.");
+    if (diagnose && (input.my !== my || input.site !== site)) throw new PluginPublicError("target", "주소가 바뀌었습니다. 주소를 다시 확인하세요.");
     client.retry();
-    const checks = kind === "read" ? READ : team ? SITE_WRITE : WRITE;
-    const current = { kind, place: kind === "read" ? null : team ? "팀 사이트" : "내 OneDrive", running: true, startedAt: new Date().toISOString(), finishedAt: null, leftover: [] };
+    const read = kind !== "write", writeMy = kind === "write" || (diagnose && input.writeMy === true), writeSite = diagnose && site && input.writeSite === true;
+    const total = (read ? READ.length : 0) + (writeMy ? WRITE.length : 0) + (writeSite ? SITE_WRITE.length : 0);
+    const current = { kind, total, running: true, startedAt: new Date().toISOString(), finishedAt: null, leftover: [] };
     run = current;
-    for (const check of checks) results.set(check.id, blank(check));
+    if (diagnose) { results.clear(); leftovers.clear(); }
+    else for (const check of read ? READ : WRITE) results.delete(check.id);
+    const stamp = current.startedAt.replace(/\D/g, ""), blocked = new Set();
     const webFor = check => check.web === "site" ? site : check.web === "any" ? site ?? my : my;
-    const groups = Object.values(Object.groupBy(checks, check => check.group));
-    const stamp = current.startedAt.replace(/\D/g, "");
-    // 읽기는 묶음끼리 함께 돌리고, 쓰기는 하나씩 한다.
-    const work = kind === "read" ? Promise.all(groups.map(group => sequenceOf(group, webFor))) : (async () => {
-      const all = [];
-      for (const group of groups) all.push(await sequenceOf(group, webFor, stamp));
-      return all;
-    })();
-    void work.then(all => {
-      current.leftover = all.map(found => found.leftover).filter(Boolean);
-      if (current.leftover.length) leftovers.set(current.place, current.leftover);
-      else leftovers.delete(current.place);
-    }).finally(() => Object.assign(current, { running: false, finishedAt: new Date().toISOString() }));
+
+    async function sequenceOf(checks) {
+      const found = {};
+      for (const check of checks) {
+        if (disposed && !(check.cleanup && found.leftover)) continue;
+        const web = webFor(check);
+        if (blocked.has(web)) results.set(check.id, { ...blank(check), state: "skipped", summary: "사이트를 열지 못했습니다." });
+        else await perform(check, web, found, stamp);
+      }
+      return found.leftover;
+    }
+
+    work = (async () => {
+      let reads = read ? READ : [];
+      if (diagnose) {
+        const first = reads.filter(check => check.id === "base-web" || check.id === "site-web");
+        await Promise.all(first.map(check => sequenceOf([check])));
+        for (const check of first) if (webFor(check) && results.get(check.id)?.state !== "ok") blocked.add(webFor(check));
+        reads = reads.filter(check => !first.includes(check));
+      }
+      // 읽기는 묶음끼리 함께 돌리고, 쓰기는 장소별로 한 묶음씩 정리까지 마친다.
+      await Promise.all(Object.values(Object.groupBy(reads, check => check.group)).map(sequenceOf));
+      for (const [place, checks] of [["내 OneDrive", writeMy && WRITE], ["팀 사이트", writeSite && SITE_WRITE]]) {
+        if (!checks || disposed) continue;
+        const left = [];
+        for (const group of Object.values(Object.groupBy(checks, check => check.group))) {
+          const name = await sequenceOf(group);
+          if (name) left.push(name);
+        }
+        current.leftover.push(...left);
+        if (left.length) leftovers.set(place, left);
+        else leftovers.delete(place);
+      }
+    })().finally(() => Object.assign(current, { running: false, finishedAt: new Date().toISOString() }));
     return view();
   }
 
@@ -116,7 +134,7 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
     if (run.running) throw new PluginPublicError("busy", "확인이 끝난 뒤 주소를 바꾸세요.");
     const saved = { myUrl: String(input?.myUrl ?? "").trim(), siteUrl: String(input?.siteUrl ?? "").trim() };
     const next = targets(saved);
-    if (target && (next.my !== target.my || next.site !== target.site)) { results.clear(); leftovers.clear(); }
+    if (target && (next.my !== target.my || next.site !== target.site)) { results.clear(); leftovers.clear(); run = { kind: null, running: false, leftover: [] }; }
     target = { ...next, ...saved };
     await context.storage.set("target", saved);
     return view();
@@ -138,13 +156,13 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
       configure: async input => { await ready(); return configure(input); },
       run: async () => { await ready(); return start("read"); },
       "run-write": async () => { await ready(); return start("write"); },
-      "run-site-write": async input => { await ready(); return start("write", true, input?.site); },
+      diagnose: async input => { await ready(); return start("diagnose", input); },
       call: async input => { await ready(); return startCall(input); },
       "call-status": input => input?.id === call.id ? call : { id: String(input?.id ?? ""), state: "not_found", message: "호출 기록이 없습니다." },
       accounts: async () => discover(),
       login: async () => { await ready(); return openLogin(); },
     },
     status: () => ({ available: true, message: "준비됨" }),
-    dispose() { disposed = true; login.dispose(); client.clear(); },
+    async dispose() { disposed = true; login.dispose(); try { await work; } finally { client.clear(); } },
   };
 }
