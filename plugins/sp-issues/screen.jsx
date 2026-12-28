@@ -1,9 +1,10 @@
-import { accepts, cell, completionValue, day, groupable, isoDay, listRoles, listRow, localDate, monday, pad, ROLE_TYPES, systemField, weeklyCounts, weeklyRows } from "./list.mjs";
+import { accepts, cell, completionValue, day, groupable, isoDay, listRoles, localDate, monday, pad, ROLE_TYPES, systemField, weeklyCounts, weeklyRows } from "./list.mjs";
 import { PersonInput } from "./people.jsx";
 import { Comments, COMMENT_TEXT } from "./comments.jsx";
 import { columnLayout, headerSort, listColumns, withColumns } from "./columns.mjs";
 import { columnActions, ColumnPicker, COLUMN_TEXT, Ledger } from "./columns.jsx";
-import { assignments, groupWork, restoreTabs } from "./my-work.mjs";
+import { useOtherLists } from "./all-work.jsx";
+import { assignments, groupWork, mergeWork, restoreTabs, stageFor, target, workRow } from "./my-work.mjs";
 import { MyWork, WORK_TEXT, useCommentCheck } from "./my-work.jsx";
 import STYLE from "./screen.css";
 
@@ -115,6 +116,15 @@ function outgoing(field, value) {
   if (field.type === "DateTime") return new Date(field.dateOnly ? `${value}T00:00:00` : value).toISOString();
   if (field.type === "Number" || field.type === "Currency") return Number(value);
   return value;
+}
+
+function scopedInvoke(invoke,row) {
+  if (!row?.listId) return invoke;
+  return (name,input) => {
+    if (name==="update-status") return invoke(name,input);
+    const op = {"update-item":"work-update","search-people":"work-people"}[name] || name;
+    return invoke(op,{...input,...target(row)});
+  };
 }
 
 async function saveItem(invoke, endpoint, row, values, alive, progress, t) {
@@ -554,9 +564,10 @@ function usePanel(React, storage, report) {
 
 const INITIAL = { mine:false, query:"", filters:{}, status:[], tab:"all", from:"", to:"", overdue:false, selected:null };
 function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk, review, setReview, storage,
-  lock, locked, reset, muted, mapping, setMapping, caches, writes }) {
+  lock, locked, reset, muted, mapping, setMapping, caches, writes, registry, switchList, session, workScope, setWorkScope }) {
   const {fields}=snap;
   const listKey = snap.list.endpoint;
+  const [views,setViews] = React.useState({});
   const [prefs,setPrefs] = React.useState(null);
   const [draftColumns,setDraftColumns]=React.useState(undefined);
   const [columnError,setColumnError]=React.useState(false);
@@ -609,7 +620,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
     alive.current=true;
     const timer=setInterval(() => setToday(localDate(new Date())),60000);
     writes.current.then(() => storage.get("listViews")).then(all => {
-      if (alive.current) setPrefs(all?.[listKey] || {});
+      if (alive.current) { setViews(all || {}); setPrefs(all?.[listKey] || {}); }
     }).catch(err => {report(err);setPrefs({});});
 
     return () => {alive.current=false; clearInterval(timer);};
@@ -631,11 +642,17 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   }, [reset]);
   React.useEffect(() => {
     let active = true;
-    invoke("current-user",{endpoint:listKey}).then(result => {
-      if (active) setUser(result.id ?? null);
+    if (snap.state==="failed") {setUser(null);return;}
+    if (snap.state!=="succeeded") return;
+    other.interacting.current=false;
+    setUser(undefined);
+    invoke("current-user",{endpoint:listKey,session}).then(result => {
+      if (!active) return;
+      if (other.interacting.current && result.id) other.deferHome();
+      setUser(result.id ?? null);
     }, () => {if (active) setUser(null);});
     return () => {active=false;};
-  },[]);
+  },[snap.state,snap.diagnostics?.fetchedAt]);
   const roles=React.useMemo(() => listRoles(fields,prefs?.roles),[fields,prefs?.roles]);
   const columns=React.useMemo(() => listColumns(fields,roles,g),[fields,roles,g]);
   const layout=columnLayout(columns,draftColumns===undefined ? prefs?.columns?.list : draftColumns);
@@ -650,38 +667,69 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   const group=groups.find(x => x.key===(prefs?.[groupKey] ?? prefs?.group)) || roles.task || roles.group ||
     groups.find(x => x.type==="Choice" && x!==roles.status) || roles.owner || groups[0];
   const rows=React.useMemo(() => snap.items.map(raw => {
-    const r=listRow(raw,roles,today);
-    r.endpoint=listKey;
-    r.identity=JSON.stringify([listKey,r.key]);
-    r.action=r.action || (roles.title ? g.untitled:"#"+r.key);
-    r.owner=r.owner || g.missing;
-    r.label=roles.dated ? g.labels[r.status] : r.status || t.none;
+    const r=workRow(raw,snap,roles,today,g,t);
     r.groupName=cell(raw,group) || g.missing;
     r.group=group===roles.task && group ? JSON.stringify([r.groupName,cell(raw,roles.kpi),cell(raw,roles.group)]) : r.groupName;
     return r;
   }),[snap.items,roles,today,g,group]);
   const verifying = user===undefined;
   const assignment = React.useMemo(() => assignments(rows,roles.owner,user,prefs?.picked),[rows,user,prefs?.picked]);
-  const work = React.useMemo(() => groupWork(assignment.mine,roles,today),[assignment,roles,today]);
+  const localWork = React.useMemo(() => groupWork(assignment.mine,roles,today),[assignment,roles,today]);
+  const count = registry?.lists.length || 0;
+  const all = count>1 && workScope==="all";
+  const failedHome = snap.state==="failed";
+  const fetched = failedHome ? snap.startedAt : snap.diagnostics?.fetchedAt;
+  const sources = useOtherLists(React,{registry,home:listKey,fetched,enabled:all && !!prefs && snap.state!=="running",
+    session,views,invoke,today,g,t});
+  const combined = React.useMemo(() => all && mergeWork(rows,roles,user,sources,today),[all,rows,roles,user,sources.rows,sources.held,today]);
+  const other = {...sources,waiting:combined.waiting || 0};
+  const work = all ? combined.work : localWork;
+  const homeAssignment = combined.assignment;
+  const homeIssue = all && !verifying && (() => {
+    const entry = registry.lists.find(l => l.id===registry.current);
+    if (failedHome) return {entry,error:snap.code || "failed"};
+    const excluded = !roles.owner ? "noOwner" : roles.owner.type==="Text" ? "notPerson" : !roles.hasStatus ? "unknown" : null;
+    if (excluded) return {entry,excluded};
+    if (!user) return {entry,error:snap.code || "noUser"};
+    if (homeAssignment.uncertain || snap.diagnostics.truncated) return {entry,diagnostics:{...snap.diagnostics,groups:homeAssignment.groups,untyped:homeAssignment.untyped}};
+  })();
+  const partial = all && !!(verifying || other.loading || other.issues.length || other.extra || homeIssue || other.waiting || snap.state!=="succeeded");
   const canSchedule = !!(roles.planStart && roles.planEnd);
-  const {tab,sub} = restoreTabs(location || prefs || {},roles,verifying ? undefined : work.pending.length);
-  const ready = !!prefs && tab!==null;
+  const finding = verifying || (all && !work.pending.length && other.loading);
+  const restored = restoreTabs(location || (failedHome && count>1 ? {tab:"work"} : prefs || {}),roles,finding ? undefined : work.pending.length);
+  const tab = restored.tab ?? "list", sub = restored.sub;
+  const ready = !!prefs && workScope!==null;
   const overview=tab==="overview", myWork=tab==="work";
   const timeline=overview && sub==="timeline", weekly=overview && sub==="weekly";
   const [f,setF] = overview ? overviewFilters : listFilters;
   const [sort,setSort] = overview ? overviewSort : listSort;
   React.useEffect(() => {
-    if (ready && !location) {
+    if (ready && !location && restored.tab) {
       setLocation({tab,sub});
-      if (prefs.tab!==tab || prefs.sub!==sub) savePrefs({tab,sub}).catch(report);
+      if (!failedHome && (prefs.tab!==tab || prefs.sub!==sub)) savePrefs({tab,sub}).catch(report);
     }
-  },[ready]);
-  const checks = useCommentCheck(React,storage,writes,invoke,listKey,ready && !verifying && snap.diagnostics?.fetchedAt,work.pending,report);
+  },[ready,restored.tab]);
+  const checks = useCommentCheck(React,storage,writes,invoke,fetched,
+    ready && !verifying && snap.state!=="running" && (!all || !other.loading),all ? combined.pending : work.pending,report);
   const activeBucket = work.groups.get(bucket)?.length ? bucket : null;
   const workOrder = activeBucket ? work.groups.get(activeBucket) : work.pending;
   const workRows = expanded ? [...workOrder,...work.completed] : workOrder;
+  async function changeScope(value) {
+    if (locked || !(await discardOk())) return;
+    setOpened(null); setEditing(false); setCommentCount(""); setBucket(null); setExpanded(false); dock.stop();
+    setNotice(null); setRowError(null); setProblem(""); jump(0);
+    other.interacting.current=false; other.release();
+    setWorkScope(value);
+    storage.set("workScope",value).catch(report);
+  }
+  function saved(row,item,message) {
+    if (row.listId && item) other.update(row,item);
+    onSaved(row.listId ? null : item,message,!item);
+  }
+
   async function switchTab(next,child=sub,mine=false) {
-    if ((next===tab && child===sub && !mine) || locked || !(await discardOk())) return;
+    if ((next===restored.tab && child===sub && !mine) || locked || !(await discardOk())) return;
+    other.interacting.current=false; other.release();
     setOpened(null); setEditing(false); setCommentCount(""); setProblem(""); dock.stop();
     if (mine) {
       overviewFilters[1]({...INITIAL,mine:true});
@@ -698,22 +746,6 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
     overviewFilters[1](old => ({...old,mine:false}));
     savePrefs({picked:value==="*" ? null:value}).catch(report);
   }
-  const searchCache=React.useMemo(() => {
-    if (!caches.has(listKey)) caches.set(listKey,new Map());
-    return caches.get(listKey);
-  },[caches,listKey]);
-  const local=React.useMemo(() => {
-    const byId=new Map();
-    for (const field of fields.filter(x => x.type==="User")) {
-      for (const row of snap.items) {
-        const id=row._users?.[field.key], name=cell(row,field);
-        if (Number.isInteger(id) && id>0 && name && snap.diagnostics?.expanded!==false) {
-          byId.set(id,{id,name,...row._contacts?.[field.key]});
-        }
-      }
-    }
-    return [...byId.values()];
-  },[snap.items,fields]);
   const jump=p => {setPage(p);setFolded([]);if (scroll.current) scroll.current.scrollTop=0;};
   const update=patch => {setF({...f,...patch});jump(0);};
   const reorder=value => {setSort(value); jump(0);};
@@ -763,17 +795,32 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   const index=navigation.findIndex(r => r.identity===opened?.identity);
   const n=sorted.length;
   // A refresh may move the item beyond the list limit. Keep the open draft accessible.
-  const current=navigation[index] || rows.find(r => r.identity===opened?.identity) || opened;
+  const current=navigation[index] || other.rows.find(r => r.identity===opened?.identity) || rows.find(r => r.identity===opened?.identity) || opened;
   const selected=current || dock.closing;
-  const finish=completionValue(roles.status);
-  const stageFor = r => !r || r.done ? null
-    : roles.dated ? (r.actualStart ? roles.actualEnd : roles.actualStart)
-    : finish && (r.raw[roles.status.key]==null || roles.status.fillIn || roles.status.choices.includes(r.raw[roles.status.key])) ? roles.status : null;
+  const detail = selected?.source || snap;
+  const detailRoles = selected?.roles || roles;
+  const detailFields = detail.fields;
+  const detailKey = detail.list.endpoint;
+  const detailInvoke = React.useMemo(() => scopedInvoke(invoke,selected),[invoke,detailKey,selected?.listId]);
+  if (!caches.has(detailKey)) caches.set(detailKey,new Map());
+  const searchCache = caches.get(detailKey);
+  const local = React.useMemo(() => {
+    const byId = new Map();
+    for (const field of detailFields.filter(x => x.type==="User")) {
+      for (const row of detail.items) {
+        const id=row._users?.[field.key], name=cell(row,field);
+        if (Number.isInteger(id) && id>0 && name && detail.diagnostics?.expanded!==false) {
+          byId.set(id,{id,name,...row._contacts?.[field.key]});
+        }
+      }
+    }
+    return [...byId.values()];
+  },[detail.items,detailFields]);
   const stage=stageFor(current);
   const stepsFor = r => r && undo[r.identity]?.etag===r.raw._etag ? undo[r.identity]?.steps : null;
   const last=stepsFor(current);
   const blocked=locked || muted;
-  const undoRow=notice && rows.find(r => r.identity===notice.identity && r.raw._etag===notice.etag);
+  const undoRow=notice && (all ? rows.concat(other.rows) : rows).find(r => r.identity===notice.identity && r.raw._etag===notice.etag);
 
   async function changeStage(back, row, focus=false) {
     const target = row || current;
@@ -785,12 +832,12 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
       setOpened(null); setEditing(false); setCommentCount(""); dock.stop();
     }
     const value = back ? prior.at(-1).value
-      : field===roles.status ? finish
+      : field===target.roles.status ? completionValue(field)
       : field.dateOnly ? outgoing(field, localDate(new Date())) : new Date().toISOString();
     const {identity,endpoint,raw}=target;
     lock(true); setNotice(null); setSaving(t.saving); setSavingRow(identity); setProblem(""); setRowError(null);
     try {
-      const job = await saveItem(invoke, endpoint, raw, { [field.key]: value }, alive, setSaving, t);
+      const job = await saveItem(scopedInvoke(invoke,target), endpoint, raw, { [field.key]: value }, alive, setSaving, t);
       if (!alive.current || !job) return;
       const item = job.result?.item;
       if (item?._etag && item._id === target.key) {
@@ -798,7 +845,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
         setUndo(old => ({ ...old, [identity]: { etag:item._etag, steps } }));
         setNotice({identity,focus,etag:item._etag,message:back ? w.undone : w.saved});
       }
-      onSaved(item, item?._etag ? null : job.message);
+      saved(target,item, item?._etag ? null : job.message);
     } catch (err) {
       if (!alive.current) return;
       const message=err.message || t.saveFailed;
@@ -842,8 +889,9 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   const filtered=f.mine || activeFilters.length>0 || when || f.tab!=="all" || f.status.length || f.selected!==null || !!f.query;
   const resetFilters=() => {update(INITIAL);setSort({key:"default"});};
   const warnings=review ? rows.filter(r => (roles.planStart && !r.start) || (roles.planEnd && !r.end) || (roles.group && !cell(r.raw,roles.group))) : [];
-  const siblings=selected && roles.task && cell(selected.raw,roles.task) ? rows.filter(r => r.identity!==openKey &&
-    [roles.task,roles.group,roles.kpi].every(x => cell(r.raw,x)===cell(selected.raw,x))) : [];
+  const siblings=selected && detailRoles.task && cell(selected.raw,detailRoles.task) ? (selected.listId ? other.rows : rows)
+    .filter(r => r.endpoint===selected.endpoint && r.identity!==openKey &&
+      [detailRoles.task,detailRoles.group,detailRoles.kpi].every(x => cell(r.raw,x)===cell(selected.raw,x))) : [];
   function filterFor(c) {
     const active=[c.field,c.second].some(x => x && f.filters[x.key]?.length);
     if (c.kind==="status") return {type:"status",active:active || f.status.length || ["pending","closed"].includes(f.tab)};
@@ -880,13 +928,20 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
         e.stopPropagation();open(null);
       }
     }}>
-    <div className="spg-main" inert={dock.overlay && current ? true:undefined}>
+    <div className="spg-main" inert={dock.overlay && current ? true:undefined}
+      onFocusCapture={() => {
+        // Never redirect someone already using the provisional list.
+        if (!restored.tab && !location) {
+          setLocation({tab,sub});
+          savePrefs({tab,sub}).catch(report);
+        }
+      }}>
       <div className="spg-line spg-views">
         <span title={roles.planEnd ? undefined:w.needs}><ui.Button variant="ghost" aria-pressed={overview}
           disabled={!roles.planEnd || locked} aria-description={roles.planEnd ? undefined:w.needs}
           onClick={()=>switchTab("overview")}>{w.overview}</ui.Button></span>
         <ui.Button variant="ghost" aria-pressed={myWork} disabled={locked} onClick={()=>switchTab("work")}>
-          {w.work}{verifying ? <small>{w.verifying}</small> : roles.hasStatus && !assignment.reason && (work.pending.length>0 || !assignment.uncertain) && <b>{work.pending.length}</b>}</ui.Button>
+          {w.work}{all ? <b>{verifying && !work.pending.length ? w.verifying : work.pending.length+(partial ? " · "+w.partial : "")}</b> : verifying ? <small>{w.verifying}</small> : roles.hasStatus && !assignment.reason && (work.pending.length>0 || !assignment.uncertain) && <b>{work.pending.length}</b>}</ui.Button>
         <ui.Button variant="ghost" aria-pressed={tab==="list"} disabled={locked} onClick={()=>switchTab("list")}>{g.list}</ui.Button>
         {overview && canSchedule && <div className="spg-subviews">
           {["timeline","weekly"].map(k => <ui.Button variant="ghost" key={k} size="sm" disabled={locked}
@@ -903,6 +958,8 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
       </div>}
       {problem && !current && <div role="alert" className="spi-error">{problem}</div>}
       {myWork ? <MyWork {...common} w={w} roles={roles} fields={fields} today={today} work={work} assignment={assignment}
+        all={all} count={count} other={other} homeIssue={homeIssue} partial={partial} changeScope={changeScope}
+        recheck={id=>id===registry.current ? onSaved(null,null,true) : other.retry(id)}
         verifying={verifying} pick={pick} filter={activeBucket} choose={k=>{setBucket(k);jump(0);}} expanded={expanded}
         expand={setExpanded} showList={()=>switchTab("list")} schedule={()=>switchTab("overview","timeline",true)}
         scroll={scroll} rowProps={rowProps} stageFor={stageFor} changeStage={changeStage} blocked={blocked}
@@ -998,7 +1055,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
       {!dock.overlay && <div className="spg-resize" aria-label={g.width} {...dock.handle}/>}
       <aside className="spg-detail" tabIndex={-1} ref={panel} aria-label={g.detail}>
         <div className="spg-line spg-dhead">
-          <span>{editing ? t.edit:g.detail} · #{selected.key}</span>
+          <span className="spg-clip" title={detail.list.title}>{editing ? t.edit:g.detail} · {all && myWork && detail.list.title+" "}#{selected.key}</span>
           <div className="spg-push spg-line">
             <small>{index>=0 ? (index+1)+" / "+navigation.length:g.outside}</small>
             {nav("left",g.previous,() => open(navigation[index-1]),locked || index<=0)}
@@ -1007,21 +1064,21 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
           </div>
         </div>
         <div className="spg-title">{selected.action}</div>
-        {(roles.hasStatus || !editing) && <div className="spg-line">
-          {roles.hasStatus && <Badge r={selected} g={g}/>}
+        {(detailRoles.hasStatus || !editing) && <div className="spg-line">
+          {detailRoles.hasStatus && <Badge r={selected} g={g}/>}
           {selected.delay>0 && <span className="spi-error">{g.delay} {selected.delay}{g.days}</span>}
           {!editing && <ui.Button variant="ghost" size="sm" onClick={() => {
             commentSection.current?.focus({preventScroll:true});
             commentSection.current?.scrollIntoView({block:"start"});
           }}>{commentTitle}</ui.Button>}
         </div>}
-        {editing && current ? <IssueEditor key={current.identity+":"+current.raw._etag} endpoint={current.endpoint} {...common} roles={roles} row={current.raw} fields={fields} invoke={invoke}
+        {editing && current ? <IssueEditor key={current.identity+":"+current.raw._etag} endpoint={current.endpoint} {...common} roles={detailRoles} row={current.raw} fields={detailFields} invoke={detailInvoke}
           cache={searchCache} local={local} lock={lock} onDirty={markDirty}
           onCancel={async () => {if (await discardOk()) setEditing(false);}}
-          onSaved={(item,message) => {markDirty(false);setEditing(false);onSaved(item,message);}}/> : <>
+          onSaved={(item,message) => {markDirty(false);setEditing(false);saved(current,item,message);}}/> : <>
           <div className="spg-line">
-            {stage?.editable && selected.raw._etag && <ui.Button variant="default" disabled={blocked} onClick={() => changeStage(false)}>{stage===roles.actualStart ? g.begin:g.finish}</ui.Button>}
-            {fields.some(x => x.editable) && <ui.Button variant="ghost" disabled={blocked} onClick={async () => {
+            {stage?.editable && selected.raw._etag && <ui.Button variant="default" disabled={blocked} onClick={() => changeStage(false)}>{stage===detailRoles.actualStart ? g.begin:g.finish}</ui.Button>}
+            {detailFields.some(x => x.editable) && <ui.Button variant="ghost" disabled={blocked} onClick={async () => {
               if (await discardOk()) {setProblem("");setCommentCount("");setEditing(true);}
             }}>{t.edit}</ui.Button>}
             {!!last?.length && <ui.Button variant="ghost" disabled={blocked} onClick={() => changeStage(true)}>{g.undo}</ui.Button>}
@@ -1029,19 +1086,20 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
           {problem && <div role="alert" className="spi-error">{problem}</div>}
           {saving && <ui.Status variant="plain" tone="progress" label={saving}/>}
           {!selected.raw._etag && <span className="spi-muted">{t.noEtag}</span>}
-          <FieldGroups React={React} g={g} roles={roles} fields={fields.filter(x => roles.dated || x!==roles.status)} render={x =>
+          <FieldGroups React={React} g={g} roles={detailRoles} fields={detailFields.filter(x => detailRoles.dated || x!==detailRoles.status)} render={x =>
             <><span className="spi-label">{x.title}</span><span className="spg-fact">{x.type==="DateTime" && !x.dateOnly && selected.raw[x.key]
               ? new Date(selected.raw[x.key]).toLocaleString(g===ACTION_TEXT.en ? "en":"ko") : displayCell(selected.raw,x,g) || "—"}</span></>}/>
-          {snap.list.formBase && <a className="spi-link" href={snap.list.formBase+selected.key} target="_blank" rel="noreferrer">{t.openInSp} ↗</a>}
+          {selected.listId && <ui.Button variant="ghost" size="sm" disabled={blocked} onClick={()=>switchList(selected.listId)}>{w.open}</ui.Button>}
+          {detail.list.formBase && <a className="spi-link" href={detail.list.formBase+selected.key} target="_blank" rel="noreferrer">{t.openInSp} ↗</a>}
           {!!siblings.length && <div className="spg-related"><strong>{g.other} · {siblings.length}</strong>
             {siblings.slice(0,8).map(r => <ui.Button variant="ghost" key={r.key} disabled={locked} onClick={() => open(r)}>
               <span className="spg-clip">{r.action}</span><small className="spg-push spg-clip">{r.owner}</small></ui.Button>)}
           </div>}
-          {current && <Comments key={current.identity} React={React} ui={ui} t={comments} today={today} invoke={invoke}
+          {current && <Comments key={current.identity} React={React} ui={ui} t={comments} today={today} invoke={detailInvoke}
             endpoint={current.endpoint} id={current.key} section={commentSection} title={commentTitle}
             markDirty={markDirty} onCount={(n,more,posted) => {
               setCommentCount(" "+n+(more ? "+":""));
-              checks.markRead(current.key,n,more,posted);
+              checks.markRead(current,n,more,posted);
             }}/>}
         </>}
       </aside>
@@ -1218,6 +1276,11 @@ function ListManager({ React, ui, t, first, open, onOpenChange, invoke, registry
 export default function Screen({ React, ui, invoke, storage, language, confirm, setUnsaved }) {
   const t = TEXT[language] || TEXT.en;
   const [mapping, setMapping] = React.useState(false);
+  const [session] = React.useState(() => crypto.randomUUID());
+  const [workScope,setWorkScope] = React.useState(null);
+  React.useEffect(() => {
+    storage.get("workScope").then(value => setWorkScope(value==="here" ? "here":"all"),()=>setWorkScope("all"));
+  },[]);
   const cache = React.useRef(new Map());
   const writes = React.useRef(Promise.resolve());
   const g = ACTION_TEXT[language] || ACTION_TEXT.en;
@@ -1243,7 +1306,7 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
   };
   const [managing, setManaging] = React.useState(false);
   const [config, setConfig] = React.useState(null);
-  const [snap, setSnap] = React.useState(null);
+  const [loaded, setSnap] = React.useState(null);
   const [error, setError] = React.useState(null);
   const [probe, setProbe] = React.useState(null);
   const [busy, setBusy] = React.useState("");
@@ -1259,7 +1322,7 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
   const poll = React.useCallback(async (op = "items") => {
     clearTimeout(timer.current);
     try {
-      const result = await invoke(op, {});
+      const result = await invoke("screen-list",{session,refresh:op==="refresh"});
       if (!alive.current) return;
       setSnap(result);
       setError(result.state === "failed" ? { code: result.code || "load_failed", message: result.message } : null);
@@ -1300,7 +1363,6 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
       if (!(await discardOk())) return;
       setReset(n=>n+1);
     }
-    await loadConfig();
     await poll("refresh");
   }
 
@@ -1329,7 +1391,7 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
   }
 
   async function signout() {
-    try { await invoke("signout", {}); cache.current.forEach(entries => entries.clear()); await loadConfig(); } catch (err) { report("signout", err); }
+    try { await invoke("signout", {}); setSnap(null); cache.current.forEach(entries => entries.clear()); await loadConfig(); } catch (err) { report("signout", err); }
   }
 
   async function browserSignin() {
@@ -1378,6 +1440,12 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
     } catch (err) { report("select", err); }
   }
 
+  // One inaccessible home list must not hide reachable registrations.
+  const canCombine = registry?.lists.length>1;
+  const home = registry?.lists.find(l => l.id===registry.current);
+  const snap = React.useMemo(() => loaded?.state==="failed" && canCombine && !loaded.fields
+    ? {...loaded,fields:[],items:[],list:{endpoint:home.itemsUrl,title:home.title},diagnostics:{}}
+    : loaded,[loaded,canCombine,home]);
   const fields = snap?.fields || [];
   const rows = snap?.items || [];
   const mode = config?.authMode || "browser";
@@ -1425,7 +1493,7 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
     </ui.Popover>
   </>;
   const details = snap?.list?.title ? `${snap.list.title} · ${t.count(rows.length)}` : undefined;
-  const keepDetail = rows.length || (snap?.fields && dirty.current === "comment");
+  const keepDetail = rows.length || (snap?.fields && (dirty.current === "comment" || canCombine));
 
   function body() {
     if (!keepDetail && running) return <ui.Progress label={snap?.message || t.loading} />;
@@ -1441,13 +1509,14 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
     }
     if (!snap?.fields) return <ui.EmptyState title={t.noData} />;
     return <ListView key={snap.list.endpoint} React={React} ui={ui} t={t} snap={snap} invoke={invoke}
+        registry={registry} switchList={switchList} session={session} workScope={workScope} setWorkScope={setWorkScope}
         mapping={mapping} setMapping={setMapping} caches={cache.current} writes={writes}
         storage={storage} g={g} review={review} setReview={setReview} lock={lock} locked={locked} reset={reset} muted={waiting}
         markDirty={markDirty} discardOk={discardOk}
-        onSaved={(item, message) => {
+        onSaved={(item, message, reload) => {
           setNotes(!message ? [] : [{ id: `saved:${++seq.current}`, severity: "info", message }]);
           if (item) setSnap(s => s?.list?.endpoint===snap.list.endpoint ? { ...s, items: s.items.map(r => (r._id === item._id ? item : r)) } : s);
-          else refresh();
+          else if (reload) refresh();
         }} />;
   }
 

@@ -1,4 +1,6 @@
 import { PluginPublicError } from "@litzio/plugin-sdk";
+import { listRoles } from "./list.mjs";
+import { assignments } from "./my-work.mjs";
 import { comment, commentRows } from "./comments.mjs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -574,6 +576,11 @@ export function activate(context) {
     if (!response.ok) {
       const error = new PluginPublicError("sharepoint_error", `SharePoint 요청 실패(HTTP ${response.status})`);
       error.httpStatus = response.status;
+      if (response.status === 500) {
+        const body = await response.json().catch(() => null);
+        const code = body?.error?.code || body?.["odata.error"]?.code;
+        error.threshold = /SPQueryThrottledException|-2147024860/.test(String(code));
+      }
       throw error;
     }
     if (response.status === 204) return null;
@@ -691,14 +698,15 @@ export function activate(context) {
     return raw;
   }
 
-  async function readItems(endpoint, headers, fields, max, stats, warnings) {
+  async function readItems(endpoint, headers, fields, max, stats, warnings, filter = "") {
     let expanded = true;
     let loginNames = fields.some(f => f.type.startsWith("User"));
     let contacts = fields.some(f => f.type === "User" && f.editable);
-    const firstPage = () => `${endpoint.itemsApi}?${itemQuery(fields, expanded, false, { contacts, loginNames })}`;
+    const firstPage = () => endpoint.itemsApi + "?" + itemQuery(fields, expanded, false, { contacts, loginNames })
+      .replace("$top=" + PAGE, "$top=" + Math.min(max, PAGE)) + filter;
     let next = firstPage();
     const rows = [];
-    let pages = 0;
+    let pages = 0, truncated = false;
     const withEtag = { ...headers, Accept: "application/json;odata=minimalmetadata" };
     while (next && rows.length < max) {
       let data;
@@ -719,12 +727,12 @@ export function activate(context) {
       }
       pages += 1;
       for (const item of data.value || []) {
-        if (rows.length >= max) break;
+        if (rows.length >= max) { truncated = true; break; }
         rows.push(toRow(item, fields, expanded));
       }
       next = nextPage(data, endpoint);
     }
-    return { rows, pages, truncated: Boolean(next), expanded, contacts, loginNames };
+    return { rows, pages, truncated: truncated || Boolean(next), expanded, contacts, loginNames };
   }
 
   async function probe() {
@@ -775,7 +783,7 @@ export function activate(context) {
     return snapshot ? { ...base, ...snapshot } : base;
   }
 
-  async function refresh(input = {}) {
+  async function refresh(input = {}, session) {
     if (load.state === "running") return loadView();
     const cfg = cfgOf();
     const endpoint = parseEndpoint(cfg.itemsUrl);
@@ -783,6 +791,7 @@ export function activate(context) {
     if (cfgOf().itemsUrl !== cfg.itemsUrl) return loadView();
     const browserMode = cfg.authMode === "browser";
     if (!headers && !(browserMode && !browserJob)) throw authMissing(cfg);
+    clearWork();
     const run = load.run + 1;
     load = { state: "running", message: headers ? "SharePoint에서 읽는 중" : "Windows 계정으로 자동 로그인 중",
       startedAt: new Date().toISOString(), run };
@@ -791,20 +800,20 @@ export function activate(context) {
       throw new PluginPublicError("login_required", message);
     });
     const work = async () => {
-      if (!browserMode) return items(cfg, endpoint, headers, input);
+      if (!browserMode) return items(cfg, endpoint, headers, input, session);
       let cookie = headers?.Cookie;
       if (!cookie) {
         cookie = await silent("Windows 계정 자동 로그인에 실패했습니다. ‘SharePoint 로그인’을 눌러 Edge 창에서 로그인하세요.");
         if (load.run === run) load = { ...load, message: "SharePoint에서 읽는 중" };
       }
       try {
-        return await items(cfg, endpoint, { Cookie: cookie }, input);
+        return await items(cfg, endpoint, { Cookie: cookie }, input, session);
       } catch (error) {
         if (!headers || error?.code !== "auth_rejected") throw error;
         // The kept cookie expired: sign in again silently once.
         browser = { ...browser, cookies: dropCookie(endpoint.origin) };
         const renewed = await silent("로그인이 만료되어 자동으로 다시 로그인하지 못했습니다. ‘SharePoint 로그인’을 누르세요.");
-        return items(cfg, endpoint, { Cookie: renewed }, input);
+        return items(cfg, endpoint, { Cookie: renewed }, input, session);
       }
     };
     work().then(result => {
@@ -824,13 +833,13 @@ export function activate(context) {
     return loadView();
   }
 
-  async function items(cfg, endpoint, headers, input) {
+  async function items(cfg, endpoint, headers, input, session) {
     const started = Date.now();
     const max = Number.isInteger(input?.maxItems) ? Math.min(Math.max(input.maxItems, 1), 5000) : cfg.maxItems;
     const stats = { requests: 0, ms: 0, lastStatus: null };
     const warnings = [];
     const list = await readList(endpoint, headers, stats);
-    const fields = await readFields(endpoint, headers, stats);
+    const fields = await screenFields(session,endpoint,headers,stats);
     const read = await readItems(endpoint, headers, fields, max, stats, warnings);
     return {
       list: { ...list, endpoint: endpoint.display,
@@ -869,47 +878,183 @@ export function activate(context) {
     return digest.value;
   }
 
-  // These optional reads never affect the list snapshot or its load status.
-  async function workInfo({ endpoint: expected }, counts) {
+  // Optional reads have their own lifetime. A new snapshot invalidates pending
+  // results, but column definitions can be reused until the screen closes.
+  const workLists = new Map(), fieldCache = new Map(), siteUsers = new Map();
+  const queue = [];
+  let activeReads = 0;
+  function clearWork() {
+    workLists.clear();
+    siteUsers.clear();
+  }
+
+  async function limited(read) {
+    if (activeReads >= 3) await new Promise(resolve => queue.push(resolve));
+    else activeReads++;
+    try { return await read(); }
+    finally {
+      if (queue.length) queue.shift()();
+      else activeReads--;
+    }
+  }
+
+  function currentUser(endpoint, headers, session) {
+    const key = endpoint.web;
+    if (!siteUsers.has(key) || siteUsers.get(key).session !== session) {
+      const request = sp(endpoint.web + "/_api/web/currentuser?$select=Id", headers, { requests:0, ms:0, timeout:6000 })
+        .then(user => {
+          if (!Number.isSafeInteger(user?.Id) || user.Id < 1) throw new PluginPublicError("noUser", "로그인한 사용자를 확인하지 못했습니다.");
+          return user.Id;
+        });
+      siteUsers.set(key,{session,request});
+      request.catch(() => { if (siteUsers.get(key)?.request === request) siteUsers.delete(key); });
+    }
+    return siteUsers.get(key).request;
+  }
+
+  function changed() {
+    return new PluginPublicError("changed", "목록이 바뀌었습니다. 이슈를 다시 여세요.");
+  }
+
+  // Never turn a screen-supplied URL into a request. Resolve both the ID
+  // and the address against the registration and keep this target through awaits.
+  function targetOf({listId, endpoint:expected} = {}) {
     const cfg = cfgOf();
-    const endpoint = parseEndpoint(cfg.itemsUrl);
-    const source = snapshot;
-    if (endpoint.display !== expected || source?.list.endpoint !== expected) return {};
+    if (listId === undefined) {
+      const endpoint = parseEndpoint(cfg.itemsUrl);
+      if (expected !== undefined && expected !== endpoint.display) throw changed();
+      return { cfg, endpoint, source:snapshot?.list.endpoint === endpoint.display ? snapshot : null,
+        check() { if (expected !== undefined && cfgOf().itemsUrl !== cfg.itemsUrl) throw changed(); } };
+    }
+    const entry = registry.lists.find(l => l.id === listId);
+    if (!entry || entry.itemsUrl !== expected) throw changed();
+    const endpoint = parseEndpoint(entry.itemsUrl);
+    if (endpoint.display !== expected) throw changed();
+    if (endpoint.origin !== parseEndpoint(cfg.itemsUrl).origin) {
+      throw new PluginPublicError("secret_origin", "다른 출처의 목록에는 인증 정보를 보내지 않습니다.");
+    }
+    return { cfg:{...cfg,itemsUrl:entry.itemsUrl}, endpoint, source:workLists.get(listId)?.result,
+      check() { if (!registry.lists.includes(entry)) throw changed(); } };
+  }
+
+  function screenFields(session,endpoint,headers,stats) {
+    if (!session) return readFields(endpoint,headers,stats);
+    const key = endpoint.display;
+    let cached = fieldCache.get(key);
+    if (cached?.session !== session) {
+      cached = {session,fields:readFields(endpoint,headers,stats)};
+      fieldCache.set(key,cached);
+      cached.fields.catch(() => { if (fieldCache.get(key) === cached) fieldCache.delete(key); });
+    }
+    return cached.fields;
+  }
+
+  async function readWork(input, target, active) {
+    const {cfg,endpoint} = target;
+    const {session} = input;
+    if (!active()) throw changed();
+    const headers = await authHeaders(cfg,endpoint);
+    if (!headers) throw authMissing(cfg);
+    const stats = {requests:0, ms:0};
+    const fields = await screenFields(session,endpoint,headers,stats);
+    const roles = listRoles(fields,input.roles);
+    if (!roles.owner) return {excluded:"noOwner"};
+    if (roles.owner.type === "Text") return {excluded:"notPerson"};
+    if (!roles.hasStatus) return {excluded:"unknown"};
+    if (!active()) throw changed();
+    const user = await currentUser(endpoint,headers,session);
+    if (!active()) throw changed();
+    const max = Math.min(500,cfg.maxItems);
+    const filter = "&$filter=" + encodeURIComponent(roles.owner.key + "Id eq " + user);
+    const read = query => readItems(endpoint,headers,fields,max,stats,[],query);
+    let data, recent;
+    try { data = await read(filter); }
+    catch (error) {
+      // SharePoint can reject multi-user filters or unindexed queries.
+      if (!(error.httpStatus === 400 || error.threshold) || !active()) throw error;
+      data = await read("");
+      recent = data.rows.length;
+    }
+    const {rows,expanded,contacts,loginNames,truncated} = data;
+    const match = assignments(rows.map(raw => ({raw})),roles.owner,user);
+    return {
+      fields, items:[...match.mine].map(r => r.raw), user,
+      list:{endpoint:endpoint.display, formBase:endpoint.listPath ? endpoint.origin + endpoint.listPath + "/DispForm.aspx?ID=" : null},
+      diagnostics:{expanded,contacts,loginNames,truncated:truncated || rows.length===max, recent,
+        uncertain:match.uncertain, groups:match.groups, untyped:match.untyped},
+    };
+  }
+
+  // Poll by request ID so a slow or paged query doesn't hold a screen RPC open.
+  function workList(input) {
+    const {listId,request} = input;
+    const target = targetOf(input);
+    const allowed = registry.lists.filter(l => l.id !== registry.current).slice(0,9);
+    if (load.state==="running" || input.home !== parseEndpoint(cfgOf().itemsUrl).display || !allowed.some(l => l.id === listId)
+        || !snapshot && load.state !== "failed") throw changed();
+    let job = workLists.get(listId);
+    if (!job || job.request !== request) {
+      if (input.poll) throw changed();
+      job = {request,state:"running"};
+      workLists.set(listId,job);
+      const active = () => workLists.get(listId) === job;
+      limited(() => readWork(input,target,active)).then(result => {
+        if (active()) Object.assign(job,{state:"succeeded",result});
+      },error => {
+        if (active()) Object.assign(job,{state:"failed",code:error instanceof PluginPublicError ? error.code : "failed"});
+      });
+    }
+    return {state:job.state, ...(job.result && {result:job.result}), ...(job.code && {code:job.code})};
+  }
+
+  async function workInfo(input, counts) {
+    const {cfg,endpoint,source} = targetOf(input);
+    if (!source?.items || endpoint.display !== input.endpoint) return {};
     const headers = await authHeaders(cfg, endpoint);
     if (!headers) return {};
     const stats = { requests: 0, ms: 0, timeout: 6000 };
-    if (!counts) {
-      const user = await sp(endpoint.web + "/_api/web/currentuser?$select=Id", headers, stats);
-      return Number.isSafeInteger(user?.Id) && user.Id > 0 ? { id:user.Id } : {};
-    }
+    if (!counts) return { id:await currentUser(endpoint,headers,input.session) };
     const ids = new Set(source.items.map(r => r._id));
     const result = {};
+    if (input.listId !== undefined) {
+      // Include only already matched IDs, even when the assignee filter failed.
+      const keys = [...ids];
+      while (keys.length) {
+        const filter = keys.splice(0,60).map(id => "Id eq " + id).join(" or ");
+        const data = await sp(endpoint.itemsApi + "?$select=Id,OData__CommentCount&$filter=" + encodeURIComponent(filter),headers,stats);
+        collect(data.value || []);
+      }
+      return {counts:result};
+    }
+    function collect(items) {
+      for (const item of items) {
+        const raw = item.OData__CommentCount;
+        const n = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : raw;
+        if (ids.has(item.Id) && Number.isSafeInteger(n) && n >= 0) result[item.Id] = n;
+      }
+    }
     let left = ids.size;
     let url = endpoint.itemsApi + "?$select=Id,OData__CommentCount&$orderby=Id desc&$top=" + left;
     while (left && url) {
       const data = await sp(url, headers, stats);
       if (!data?.value?.length) break;
-      for (const item of data.value.slice(0,left)) {
-        const raw = item.OData__CommentCount;
-        const n = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : raw;
-        if (ids.has(item.Id) && Number.isSafeInteger(n) && n >= 0) result[item.Id] = n;
-      }
+      collect(data.value.slice(0,left));
       left = Math.max(0, left - data.value.length);
       url = nextPage(data, endpoint);
     }
     return { counts:result };
   }
 
+
   // Keep continuation URLs inside the Host. Only accept a cursor issued for this item.
   const commentPages = new Map();
-  async function itemComments({ endpoint: expected, id, cursor, text } = {}, write = false) {
+  async function itemComments({ listId, endpoint: expected, id, cursor, text } = {}, write = false) {
     if (!Number.isSafeInteger(id) || id < 1) return { error: "invalid_id" };
     if (write && (typeof text !== "string" || !text.trim())) return { error: "empty" };
     const stats = { requests: 0, ms: 0, lastStatus: null, timeout: 6000 };
     let posting = false;
     try {
-      const cfg = cfgOf();
-      const endpoint = parseEndpoint(cfg.itemsUrl);
+      const {cfg,endpoint,check} = targetOf({listId,endpoint:expected});
       if (endpoint.display !== expected) return { error: "changed" };
       const url = `${endpoint.itemsApi}(${id})/Comments`;
       const page = commentPages.get(cursor);
@@ -917,6 +1062,7 @@ export function activate(context) {
       const headers = await writeAuth(cfg, endpoint);
       if (write) {
         const digest = await formDigest(endpoint, headers, stats);
+        if (listId !== undefined) check();
         posting = true;
         const result = await sp(url, { ...headers, "Content-Type": "application/json;odata=nometadata",
           "X-RequestDigest": digest }, stats, { method: "POST", body: JSON.stringify({ text }) });
@@ -942,6 +1088,7 @@ export function activate(context) {
     } catch (err) {
       // Never relay SharePoint error bodies, JSON parse errors or submitted text.
       const status = stats.lastStatus;
+      if (err?.code === "changed") return { error:"changed" };
       if (status === 403 || err?.code === "no_permission") return { error: "forbidden" };
       if (status === 404 || status === 405 || status === 501) return { error: "unavailable" };
       if (["auth_rejected", "auth_required", "login_required", "secret_origin"].includes(err?.code)) return { error: "auth" };
@@ -955,8 +1102,7 @@ export function activate(context) {
   async function searchPeople(input = {}) {
     const query = String(input?.query || "").trim();
     if (query.length < 2) return { people: [] };
-    const cfg = cfgOf();
-    const endpoint = parseEndpoint(cfg.itemsUrl);
+    const {cfg,endpoint} = targetOf(input);
     const headers = await writeAuth(cfg, endpoint);
     const stats = { requests: 0, ms: 0, lastStatus: null, timeout: 4000 };
     const requestDigest = await formDigest(endpoint, headers, stats);
@@ -1020,15 +1166,7 @@ export function activate(context) {
   }
 
   async function runUpdate(job, input) {
-    const cfg = cfgOf();
-    const endpoint = parseEndpoint(cfg.itemsUrl);
-    const source = snapshot?.list.endpoint === endpoint.display ? snapshot : null;
-    const checkTarget = () => {
-      if (input.endpoint !== undefined && (input.endpoint !== endpoint.display || cfgOf().itemsUrl !== cfg.itemsUrl)) {
-        throw new PluginPublicError("changed", "목록이 바뀌었습니다. 이슈를 다시 여세요.");
-      }
-    };
-    checkTarget();
+    const {cfg,endpoint,source,check:checkTarget} = targetOf(input);
     const headers = await writeAuth(cfg, endpoint);
     const stats = { requests: 0, ms: 0, lastStatus: null, timeout: 6000 };
     const fields = source?.fields || await readFields(endpoint, headers, stats);
@@ -1051,6 +1189,10 @@ export function activate(context) {
     const item = await sp(`${endpoint.listApi}/items(${input.id})?${itemQuery(fields, expanded, true, source?.diagnostics)}`,
       { ...headers, Accept: "application/json;odata=minimalmetadata" }, stats);
     const row = toRow(item, fields, expanded);
+    const current = workLists.get(input.listId);
+    if (current?.result === source && source?.items) {
+      current.result = {...source,items:source.items.map(r => r._id === row._id ? row : r)};
+    }
     if (snapshot?.list.endpoint === endpoint.display) snapshot = { ...snapshot, items: snapshot.items.map(r => (r._id === row._id ? row : r)) };
     return row;
   }
@@ -1062,11 +1204,11 @@ export function activate(context) {
       throw new PluginPublicError("no_changes", "values에 바꿀 필드를 하나 이상 넣으세요.");
     }
     for (const [id, job] of updates) if (job.state !== "running" && Date.now() - job.at > 600000) updates.delete(id);
-    const target = cfgOf().itemsUrl;
+    const target = input.listId === undefined ? cfgOf().itemsUrl : targetOf(input).cfg.itemsUrl;
     if ([...updates.values()].some(job => job.state === "running" && job.target === target && job.itemId === input.id)) {
       throw new PluginPublicError("busy", "이 이슈를 저장하는 중입니다. 끝난 뒤 다시 시도하세요.");
     }
-    const id = `u${Date.now().toString(36)}${++updateSeq}`;
+    const id = input.listId ? randomUUID() : `u${Date.now().toString(36)}${++updateSeq}`;
     const job = { id, target, itemId: input.id, state: "running", message: "저장 준비 중", at: Date.now(), saved: false };
     updates.set(id, job);
     runUpdate(job, input).then(row => {
@@ -1091,6 +1233,7 @@ export function activate(context) {
 
   // List registry and discovery
   function resetData() {
+    clearWork();
     snapshot = null;
     load = { state: "idle", message: "", startedAt: null, run: load.run + 1 };
   }
@@ -1251,7 +1394,10 @@ export function activate(context) {
 
   async function removeList(input = {}) {
     const id = String(input?.id || "");
-    if (!registry.lists.some(l => l.id === id)) throw new PluginPublicError("unknown_list", "등록되지 않은 목록입니다. lists 결과의 id를 쓰세요.");
+    const entry = registry.lists.find(l => l.id === id);
+    if (!entry) throw new PluginPublicError("unknown_list", "등록되지 않은 목록입니다. lists 결과의 id를 쓰세요.");
+    workLists.delete(id);
+    fieldCache.delete(entry.itemsUrl);
     registry.lists = registry.lists.filter(l => l.id !== id);
     if (registry.current === id) {
       registry.current = registry.lists[0]?.id || null;
@@ -1389,13 +1535,21 @@ export function activate(context) {
         return loadView();
       },
       refresh: async input => { await ready(); return refresh(input); },
-      "current-user": async input => { await ready(); return workInfo(input, false).catch(() => ({})); },
-      "comment-counts": async input => { await ready(); return workInfo(input, true).catch(() => ({})); },
+      "current-user": async input => { await ready(); return limited(() => workInfo(input, false)).catch(() => ({})); },
+      "screen-list": async ({session,refresh:force}) => {
+        await ready();
+        if (force || !snapshot && load.state === "idle") return refresh({},session);
+        return loadView();
+      },
+      "work-list": async input => { await ready(); return workList(input); },
+      "work-update": async input => { await ready(); if (!input?.listId) throw changed(); return startUpdate(input); },
+      "work-people": async input => { await ready(); if (!input?.listId) throw changed(); return searchPeople(input); },
+      "comment-counts": async input => { await ready(); return limited(() => workInfo(input, true)).catch(() => ({})); },
       comments: async input => { await ready(); return itemComments(input); },
       "add-comment": async input => { await ready(); return itemComments(input, true); },
-      "update-item": async input => { await ready(); return startUpdate(input); },
+      "update-item": async input => { await ready(); return startUpdate({...input,listId:undefined}); },
       "update-status": input => updateStatus(input),
-      "search-people": async input => { await ready(); return searchPeople(input); },
+      "search-people": async input => { await ready(); return searchPeople({query:input?.query}); },
       lists: async () => { await ready(); return registryView(); },
       "add-list": async input => { await ready(); return addList(input); },
       "remove-list": async input => { await ready(); return removeList(input); },
@@ -1422,8 +1576,8 @@ export function activate(context) {
         stopBrowser(job);
         browser = { state: "idle", message: "", cookies: {}, signedInAt: null, visible: false };
         digest = { value: null, expiresAt: 0, cookie: null };
-        snapshot = null;
-        load = { state: "idle", message: "", startedAt: null, run: load.run + 1 };
+        resetData();
+        fieldCache.clear();
         await sleep(job ? 2500 : 0);
         await rm(profileDir(), { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }).catch(() => {});
         return browserView();
@@ -1431,6 +1585,8 @@ export function activate(context) {
       signin: async () => { await ready(); return startSignIn(); },
       "oauth-state": () => oauthView(),
       signout: () => {
+        resetData();
+        fieldCache.clear();
         stopJob();
         oauth = { ...EMPTY_OAUTH };
         digest = { value: null, expiresAt: 0, cookie: null };
@@ -1439,6 +1595,8 @@ export function activate(context) {
     },
     status: () => ({ available: true, message: "준비됨" }),
     dispose() {
+      clearWork();
+      fieldCache.clear();
       stopJob();
       stopBrowser(browserJob);
       browserJob = null;

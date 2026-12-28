@@ -441,3 +441,255 @@ test("화면 저장·되돌리기의 목록 주소는 선택 사항이며 전환
   assert.equal((await finish(()=>op["update-status"](retry))).code,"changed");
   assert.ok(!calls.some(c=>c.headers.get("x-http-method")==="MERGE"));
 });
+
+const alternate = page.replace("events","welcome");
+const staff = [
+  {InternalName:"Title",TypeAsString:"Text"},
+  {InternalName:"Staff",TypeAsString:"User",SelectionMode:1},
+  {InternalName:"Status",TypeAsString:"Choice",Choices:["접수","완료"]},
+];
+const eventItem = (id,owner) => ({Id:id,Title:"행사 안내",StaffId:owner,Staff:{Title:"행사 운영"},Status:"접수","odata.etag":'"1"'});
+async function register(op,url) {
+  const {added,lists}=await op["add-list"]({url});
+  return {listId:added,endpoint:lists.find(l=>l.id===added).itemsUrl,home:api,session:"screen",request:"first"};
+}
+async function loadWork(op,input) {
+  await op["work-list"](input);
+  return finish(()=>op["work-list"]({...input,poll:true}));
+}
+
+test("등록 목록별 열 연결과 사이트별 사용자 ID를 적용하고 같은 사이트의 조회와 열 정보를 재사용한다",async t=>{
+  const {op,calls}=setup(t,{failure:()=>{
+    const {url}=calls.at(-1);
+    if (url.includes("/fields?")) return Response.json({value:[{InternalName:"Owner",TypeAsString:"User"},...staff]});
+    if (url.includes("/currentuser?")) return Response.json({Id:url.includes("/welcome/")?19:7});
+    if (url.includes("/items?")) return Response.json({value:[eventItem(1,7),{...eventItem(2,19),Staff:{Title:"행사 운영",PrincipalType:8}}]});
+    return Response.json({Title:"행사 준비"});
+  }});
+  const home=await register(op,page);
+  const first=await register(op,alternate);
+  const second=await register(op,alternate.replace("Tasks","Notes"));
+  const third=await register(op,page.replace("Tasks","Notes"));
+  await finish(()=>op.items());
+  const read=async input=>(await loadWork(op,{...input,roles:{owner:"Staff"}})).result.items.map(r=>r._id);
+  assert.deepEqual(await Promise.all([op["current-user"]({endpoint:home.endpoint,session:home.session}),read(first),read(second),read(third)]),[{id:7},[2],[2],[1]]);
+  assert.equal(calls.filter(c=>c.url.includes("currentuser")).length,2);
+  const queries=calls.filter(c=>c.url.includes("/items?")).slice(1);
+  assert.equal(queries.length,3);
+  for (const {url} of queries) {
+    const params=new URL(url).searchParams;
+    assert.equal(params.get("$filter"),"StaffId eq "+(url.includes("/welcome/")?19:7));
+    assert.equal(params.get("$top"),"500");
+  }
+  await op.refresh();
+  await finish(()=>op.items());
+  assert.deepEqual(await read({...first,request:"next"}),[2]);
+  assert.equal(calls.filter(c=>c.url.includes("welcome") && c.url.includes("/fields?")).length,2);
+  assert.equal(calls.filter(c=>c.url.includes("welcome") && c.url.includes("currentuser")).length,2);
+  assert.equal((await op.lists()).current,home.listId);
+});
+
+test("거르기 오류만 최근 항목으로 대체하고 Name·연락처·확장을 차례로 뺀다",async t=>{
+  const {op,calls}=setup(t,{settings:{authMode:"cookie",maxItems:2},failure:()=>{
+    const {url}=calls.at(-1);
+    if (url.includes("/fields?")) return Response.json({value:staff});
+    if (url.includes("/currentuser?")) return Response.json({Id:7});
+    if (url.includes("/items?")) {
+      if (url.includes("$filter")) return new Response(null,{status:400});
+      return Response.json({value:[eventItem(3,7),eventItem(2,8),eventItem(1,7)]});
+    }
+    return Response.json({Title:"행사 준비"});
+  }});
+  await register(op,page);
+  const next=await register(op,alternate);
+  await finish(()=>op.items());
+  const {result}=await loadWork(op,next);
+  assert.equal(result.diagnostics.recent,2);
+  assert.equal(result.diagnostics.truncated,true);
+  assert.deepEqual(result.items.map(r=>r._id),[3]);
+  const queries=calls.filter(c=>c.url.startsWith(next.endpoint+"?")).map(c=>c.url);
+  assert.deepEqual(queries.map(q=>["/Name","/EMail","$expand","$filter"].map(k=>q.includes(k))),[
+    [true,true,true,true],[false,true,true,true],[false,false,true,true],[false,false,false,true],[true,true,true,false],
+  ]);
+  assert.ok(queries.every(q=>q.includes("$top=2&$orderby=Id desc")));
+});
+
+test("시간 초과·권한·삭제·일반 오류·제외·색인 거부와 정상 목록은 서로 독립이다",async t=>{
+  const {op,calls}=setup(t,{failure:()=>{
+    const {url}=calls.at(-1);
+    if (url.includes("/fields?")) return Response.json({value:url.includes("Missing")?staff.slice(0,1):url.includes("Unknown")?staff.slice(0,2):staff});
+    if (url.includes("/currentuser?")) return Response.json({Id:7});
+    if (url.includes("/items?")) {
+      if (url.includes("Slow")) throw new DOMException("","TimeoutError");
+      for(const status of [403,404,500]) if(url.includes("Fail"+status)) return new Response(null,{status});
+      if(url.includes("Limit") && url.includes("$filter")) return Response.json({"odata.error":{code:"-2147024860, Microsoft.SharePoint.SPQueryThrottledException"}},{status:500});
+      return Response.json({value:[eventItem(1,7)]});
+    }
+    return Response.json({Title:"행사 준비"});
+  }});
+  await register(op,page);
+  const inputs=[];
+  for(const list of ["Slow","Fail403","Fail404","Fail500","Missing","Unknown","Limit","Notes"]) {
+    inputs.push(await register(op,page.replace("Tasks",list)));
+  }
+  const before=await finish(()=>op.items());
+  const results=await Promise.all(inputs.map(input=>loadWork(op,input)));
+  assert.deepEqual(results.map(r=>r.code || r.result.excluded || r.result.diagnostics.recent || r.state),
+    ["timeout","auth_rejected","list_not_found","sharepoint_error","noOwner","unknown",1,"succeeded"]);
+  assert.deepEqual(await op.items(),before);
+  assert.equal(calls.filter(c=>c.url.includes("/items?") && !c.url.includes("$filter")).length,2);
+});
+
+test("등록되지 않은 목록, ID·주소 불일치, 다른 출처는 인증과 읽기·쓰기 전에 차단한다",async t=>{
+  const {op,calls}=setup(t);
+  const home=await register(op,page);
+  const next=await register(op,alternate);
+  const foreign=await register(op,alternate.replace(".com/",".com:8443/"));
+  await finish(()=>op.items());
+  const before=calls.length;
+  for(const input of [foreign,{...next,listId:"missing"},{...next,endpoint:home.endpoint}]) {
+    const data={...input,id:1,etag:'"1"',values:{Title:"안내"},query:"행사",text:"확인"};
+    for(const name of ["work-list","work-update","work-people"]) await assert.rejects(op[name](data),{code:input===foreign?"secret_origin":"changed"});
+    for(const name of ["comments","add-comment"]) assert.ok((await op[name](data)).error);
+    assert.deepEqual(await op["comment-counts"](data),{});
+  }
+  assert.equal(calls.length,before);
+  const manifest=JSON.parse(await readFile(new URL("../litzio-plugin.json",import.meta.url)));
+  for(const name of ["screen-list","work-list","work-update","work-people"]) assert.equal(manifest.operations.find(o=>o.id===name).assistant,false);
+});
+
+test("연 목록 포함 10개, 동시에 3개, 다른 목록마다 최대 500건을 넘지 않는다",async t=>{
+  let active=0,peak=0;
+  const {op,calls}=setup(t,{failure:async()=>{
+    const {url}=calls.at(-1);
+    peak=Math.max(peak,++active);
+    await new Promise(resolve=>setImmediate(resolve));
+    active--;
+    if(url.includes("/fields?")) return Response.json({value:staff});
+    if(url.includes("/currentuser?")) return Response.json({Id:7});
+    if(url.includes("/items?")) return Response.json({value:Array.from({length:500},(_,i)=>eventItem(i+1,7)),
+      ...(url.includes("$filter") && {"odata.nextLink":"?page=2"})});
+    return Response.json({Title:"행사 준비"});
+  }});
+  await register(op,page);
+  const inputs=[];
+  for(let i=1;i<=10;i++) inputs.push(await register(op,page.replace("Tasks","Tasks"+i)));
+  await finish(()=>op.items());
+  await assert.rejects(op["work-list"](inputs.pop()),{code:"changed"});
+  const results=await Promise.all(inputs.map(input=>loadWork(op,input)));
+  assert.equal(peak,3);
+  assert.ok(results.every(r=>r.result.items.length===500 && r.result.diagnostics.truncated));
+  assert.ok(!calls.some(c=>c.url.includes("page=2")));
+});
+
+test("같은 번호의 수정·완료·되돌리기·사람 검색·댓글은 지정한 목록에만 적용한다",async t=>{
+  const row=eventItem(1,8);
+  let version=1;
+  const {op,calls}=setup(t,{failure:()=>{
+    const {url,method,body}=calls.at(-1);
+    if (url.includes("/fields?")) return Response.json({value:staff});
+    if (url.includes("/currentuser?")) return Response.json({Id:8});
+    if (url.includes("OData__CommentCount")) return Response.json({value:[{Id:1,OData__CommentCount:2}]});
+    if (url.endsWith("/contextinfo")) return Response.json({FormDigestValue:"digest"});
+    if (url.includes("PickerSearchUser")) return Response.json({value:"[]"});
+    if (url.includes("/Comments")) return Response.json(method==="POST"?{text:"확인"}:{value:[]});
+    if (url.includes("/items(1)")) {
+      if (method==="GET") return Response.json(row);
+      Object.assign(row,JSON.parse(body),{"odata.etag":JSON.stringify(String(++version))});
+      return new Response(null,{status:204});
+    }
+    if (url.includes("/items?")) return Response.json({value:[row]});
+    return Response.json({Title:"행사 준비"});
+  }});
+  const home=await register(op,page);
+  const input=await register(op,alternate);
+  const before=await finish(()=>op.items());
+  const start=calls.length;
+  const {result}=await loadWork(op,input);
+  let item=result.items[0];
+  const dest={listId:input.listId,endpoint:input.endpoint,id:1};
+  for (const values of [{Title:"입구 안내"},{Status:"완료"},{Status:"접수"}]) {
+    const job=await op["work-update"]({...dest,values,etag:item._etag});
+    const saved=await finish(()=>op["update-status"](job));
+    assert.equal(saved.state,"succeeded");
+    item=saved.result.item;
+    for (const [key,value] of Object.entries(values)) assert.equal(item[key],value);
+  }
+  await op["work-people"]({...dest,query:"행사"});
+  assert.deepEqual(await op["comment-counts"](dest),{counts:{1:2}});
+  assert.deepEqual(await op.comments(dest),{comments:[]});
+  assert.equal((await op["add-comment"]({...dest,text:"확인"})).comment.text,"확인");
+  assert.equal((await op.lists()).current,home.listId);
+  assert.deepEqual(await op.items(),before);
+  const requests=calls.slice(start);
+  assert.ok(requests.every(c=>c.url.startsWith(site.replace("events","welcome")+"/")));
+  assert.ok(requests.some(c=>c.url.includes("PickerSearchUser")));
+  assert.ok(requests.some(c=>c.url===input.endpoint+"(1)/Comments" && c.method==="POST"));
+  assert.deepEqual(requests.filter(c=>c.headers.has("if-match")).map(c=>c.headers.get("if-match")),['"1"','"2"','"3"']);
+});
+
+test("다른 목록 저장 중 선택을 전환해도 최초 등록에만 쓰고, 등록을 빼면 중단한다",async t=>{
+  for (const remove of [false,true]) {
+    const started=Promise.withResolvers(), digest=Promise.withResolvers();
+    const {op,calls}=setup(t,{failure:()=>{
+      const {url,method}=calls.at(-1);
+      if (url.includes("/fields?")) return Response.json({value:staff});
+      if (url.endsWith("/contextinfo")) { started.resolve(); return digest.promise; }
+      if (method==="POST") return new Response(null,{status:204});
+      return Response.json(eventItem(1,7));
+    }});
+    await register(op,page);
+    const input=await register(op,alternate);
+    const third=await register(op,page.replace("Tasks","Notes"));
+    const job=await op["work-update"]({...input,id:1,values:{Title:"접수 안내"},etag:'"1"'});
+    await started.promise;
+    await op["select-list"]({id:third.listId});
+    if (remove) await op["remove-list"]({id:input.listId});
+    digest.resolve(Response.json({FormDigestValue:"digest"}));
+    const saved=await finish(()=>op["update-status"](job));
+    assert.equal(saved.code || saved.state,remove?"changed":"succeeded");
+    assert.deepEqual(calls.filter(c=>c.headers.has("if-match")).map(c=>c.url),remove?[]:[input.endpoint+"(1)"]);
+  }
+});
+
+test("전환·삭제·로그아웃 전에 시작한 할 일 결과를 나중에 꺼낼 수 없다",async t=>{
+  for(const action of ["select-list","remove-list","signout"]) {
+    const started=Promise.withResolvers(),pending=Promise.withResolvers();
+    const {op,calls}=setup(t,{failure:()=>{
+      const {url}=calls.at(-1);
+      if(url.includes("/fields?")) return Response.json({value:staff});
+      if(url.includes("/currentuser?")) return Response.json({Id:7});
+      if(url.includes("/items?") && url.includes("welcome")) {started.resolve();return pending.promise;}
+      return Response.json({value:[]});
+    }});
+    await register(op,page);
+    const input=await register(op,alternate);
+    await finish(()=>op.items());
+    await op["work-list"](input);
+    await started.promise;
+    await op[action]({id:input.listId});
+    pending.resolve(Response.json({value:[eventItem(1,7)]}));
+    await new Promise(resolve=>setImmediate(resolve));
+    await assert.rejects(op["work-list"]({...input,poll:true}),{code:"changed"});
+  }
+});
+
+test("같은 화면에서는 새로 고침과 목록 전환 뒤에도 열 정보를 다시 읽지 않는다",async t=>{
+  const {op,calls}=setup(t);
+  const home=await register(op,page);
+  const other=await register(op,alternate);
+  const read=async(refresh=false)=>{
+    await op["screen-list"]({session:home.session,refresh});
+    return finish(()=>op["screen-list"]({session:home.session}));
+  };
+  await read();
+  await loadWork(op,other);
+  await read(true);
+  await op["select-list"]({id:other.listId});
+  await read();
+  assert.equal(calls.filter(c=>c.url.includes("/fields?")).length,2);
+  assert.equal(calls.filter(c=>c.url.includes("/items?")).length,3);
+  await op["screen-list"]({session:"new",refresh:true});
+  await finish(()=>op.items());
+  assert.equal(calls.filter(c=>c.url.includes("/fields?")).length,3);
+});
