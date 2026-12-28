@@ -60,10 +60,13 @@ export function createClient(login) {
     return pending.get(origin);
   }
 
-  async function send(url, { method = "GET", headers = {}, body } = {}) {
-    try { return await fetch(url, { method, headers, body, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT) }); }
+  async function send(url, { method = "GET", headers = {}, body, plain } = {}) {
+    const timeout = method === "POST" ? 60_000 : TIMEOUT;
+    try { return await fetch(url, { method, headers, body, redirect: "manual", signal: AbortSignal.timeout(timeout) }); }
     catch (error) {
-      throw new ProbeError("failed", error?.name === "TimeoutError" ? "20초 안에 응답이 없습니다." : "연결하지 못했습니다. 네트워크와 프록시를 확인하세요.");
+      const failure = new ProbeError("failed", error?.name === "TimeoutError" ? `${timeout / 1000}초 안에 응답이 없습니다.` : "연결하지 못했습니다. 네트워크와 프록시를 확인하세요.");
+      failure.uncertain = method === "POST" && !plain;
+      throw failure;
     }
   }
 
@@ -80,7 +83,7 @@ export function createClient(login) {
     const url = /^https:/.test(path) ? path : `${web}/${path.replace(/^\//, "")}`;
     for (let again = false; ; again = true) {
       const auth = await cookie(web);
-      const response = await send(url, { method, body: bytes ?? (json ? JSON.stringify(json) : undefined), headers: {
+      const response = await send(url, { method, plain, body: bytes ?? (json ? JSON.stringify(json) : undefined), headers: {
         Accept: accept, Cookie: auth, ...(json ? { "Content-Type": JSON_TYPE } : type ? { "Content-Type": type } : {}),
         ...(method !== "GET" && !plain ? { "X-RequestDigest": await digest(web) } : {}), ...headers } });
       const location = response.headers.get("location"), http = response.status;

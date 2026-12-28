@@ -1,7 +1,7 @@
 {
   "id": "local.sp-probe",
   "name": "SharePoint API 확인",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "SharePoint REST API로 OneDrive, 팀 사이트, 목록, 검색, 사람 정보에 어디까지 접근되는지 항목별로 확인합니다. 플러그인 SDK 0.58.0 이상이 필요합니다.",
   "icon": "Table",
   "entry": "host.mjs",

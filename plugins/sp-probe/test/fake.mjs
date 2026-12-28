@@ -19,11 +19,12 @@ export function fakeSharePoint({ override } = {}) {
     if (api === "contextinfo") return json({ FormDigestValue: `digest-${site ? "site" : "my"}`, FormDigestTimeoutSeconds: 1800 });
     if (method === "POST" && api !== "$batch" && init.headers["X-RequestDigest"] !== `digest-${site ? "site" : "my"}`) return refuse(403, "이 페이지의 보안 유효성 검사가 잘못되었습니다.");
     if (api === "$batch") return new Response("--r\r\nHTTP/1.1 200 OK\r\n\r\n{}\r\n--r\r\nHTTP/1.1 200 OK\r\n\r\n{}\r\n--r--", { headers: { "content-type": "multipart/mixed" } });
-    const root = site ? "/sites/power/Shared Documents" : documents;
+    const root = site ? path.split("/_api/")[0] + "/Shared Documents" : documents;
     const target = api.match(/^web\/Get(File|Folder)ByServerRelativePath\(decodedurl='((?:[^']|'')*)'\)(.*)$/);
     if (target) {
       const [, kind, raw, rest] = target, name = raw.replace(/''/g, "'");
       if (kind === "Folder") {
+        if (!rest && name !== root) return folders.has(name) ? json({ ServerRelativeUrl: name }) : refuse(404, "폴더가 없습니다.");
         const add = rest.match(/^\/Files\/AddUsingPath\(decodedurl='(.*)',overwrite=true\)$/);
         if (add) { files.set(`${name}/${add[1]}`, body); return json({}); }
         if (rest === "/recycle()") { folders.delete(name); for (const key of files.keys()) if (key.startsWith(name + "/")) files.delete(key); return json({ value: "id" }); }
@@ -45,7 +46,7 @@ export function fakeSharePoint({ override } = {}) {
       return json({ Length: String(files.get(name).length) });
     }
     const folder = api.match(/^web\/Folders\/AddUsingPath\(decodedurl='(.*)'\)$/);
-    if (folder) { folders.add(folder[1]); return json({}); }
+    if (folder) { folders.add(folder[1].replace(/''/g, "'")); return json({}); }
     if (api === "web") return json({ Title: site ? "전원 설계팀" : "김하늘", Url: site ? SITE : MY });
     if (api === "web/currentuser") return json({ Id: 7, Title: "김하늘", Email: "haneul@contoso.com" });
     if (api === "site/usage") return json({ Storage: "5368709120", StoragePercentageUsed: 0.005 });
@@ -53,6 +54,11 @@ export function fakeSharePoint({ override } = {}) {
     if (api === "web/EffectiveBasePermissions") return json({ High: "176", Low: "138612833" });
     if (api === "web/siteusers") return json({ value: [{ Title: "김하늘" }, { Title: "이바다" }] });
     if (api === "web/lists" && method === "POST") { const id = `temp-${lists.size + 1}`; lists.set(id, { name: data().Title }); return json({ Id: id }, 201); }
+    const title = api.match(/^web\/lists\/GetByTitle\('([^']+)'\)$/i);
+    if (title) {
+      for (const [Id, entry] of lists) if (entry.name === title[1]) return json({ Id, Title: entry.name });
+      return refuse(404, "목록이 없습니다.");
+    }
     if (api === "web/lists") return json({ value: url.search.includes("BaseType%20eq%201") ? [{ Id: "docs", Title: "문서", ItemCount: 2, RootFolder: { ServerRelativeUrl: root } }]
       : [{ Id: "issues", Title: "조치 목록", ItemCount: 12, RootFolder: { ServerRelativeUrl: "/x/Lists/List" } }] });
     const list = api.match(/^web\/lists\((?:guid)?'([^']+)'\)(.*)$/);

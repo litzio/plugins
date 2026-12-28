@@ -18,6 +18,7 @@ export default function Screen({ React, ui, invoke, confirm }) {
   const [selected, setSelected] = useState(null);
   const [call, setCall] = useState(null);
   const [base, setBase] = useState("my");
+  const [place, setPlace] = useState(null);
   const [url, setUrl] = useState("_api/web/lists");
   const [form, setForm] = useState(null);
   const [choices, setChoices] = useState(null);
@@ -56,9 +57,15 @@ export default function Screen({ React, ui, invoke, confirm }) {
     catch (error) { setFormError(error.message); }
   }
   async function write() {
+    if (view.target.site) return setPlace("my");
     try {
       if (await confirm({ title: "쓰기도 확인할까요?", message: "내 OneDrive에 ‘litzio-sp-probe-…’ 폴더와 목록을 잠시 만들고, 끝나면 휴지통으로 보냅니다. 기존 파일은 건드리지 않습니다.", confirmLabel: "만들고 확인" })) await act("run-write");
     } catch (error) { fail(error); }
+  }
+  function startWrite() {
+    setPlace(null);
+    if (place === "site") return act("run-site-write", { site: view.target.site });
+    return act("run-write");
   }
   async function send(event) {
     event.preventDefault();
@@ -115,6 +122,15 @@ export default function Screen({ React, ui, invoke, confirm }) {
   </form>;
   const dialogs = <>
     <ui.Notifications items={notes} />
+    {place && <ui.Dialog open size="wide" title="어디에서 쓰기를 확인할까요?" onOpenChange={value => { if (!value) setPlace(null); }}
+      actions={<><ui.Button onClick={() => setPlace(null)}>취소</ui.Button><ui.Button variant="default" onClick={startWrite}>만들고 확인</ui.Button></>}>
+      <div className="sp-probe-form">
+        <ui.Select label="쓰기 장소" value={place} onValueChange={setPlace} options={[{ value: "my", label: "내 OneDrive" }, { value: "site", label: "팀 사이트" }]} />
+        <span className="sp-probe-url">{decodeURI(view.target[place])}</span>
+        <span>‘litzio-sp-probe-…’ 폴더와 목록을 잠시 만들고, 확인이 끝나면 휴지통으로 보냅니다. 기존 파일은 건드리지 않습니다.</span>
+        {place === "site" && <ui.InPlaceStatus tone="warning">확인하는 동안 다른 사람에게도 보이며, 이 사이트의 알림이나 자동화가 동작할 수 있습니다.</ui.InPlaceStatus>}
+      </div>
+    </ui.Dialog>}
     {form && <ui.Dialog open size="wide" title="확인할 주소" onOpenChange={value => { if (!value) setForm(null); }}
       actions={<><ui.Button onClick={() => setForm(null)}>취소</ui.Button><ui.Button variant="default" onClick={saveTarget}>저장</ui.Button></>}>{fields}</ui.Dialog>}
     {text !== null && <ui.Dialog open size="wide" title="결과 요약" description="이름, 파일명, 주소는 들어 있지 않습니다." onOpenChange={value => { if (!value) setText(null); }}
@@ -131,7 +147,7 @@ export default function Screen({ React, ui, invoke, confirm }) {
   const { results, run, signing } = view;
   const done = results.filter(result => !["waiting", "running"].includes(result.state));
   const count = state => done.filter(result => result.state === state).length;
-  const status = signing.running ? ["progress", "로그인 중"] : run.running ? ["progress", run.kind === "write" ? "쓰기 확인 중" : "읽기 확인 중"]
+  const status = signing.running ? ["progress", "로그인 중"] : run.running ? ["progress", run.kind === "write" ? `${run.place} 쓰기 확인 중` : "읽기 확인 중"]
     : count("login") ? ["warning", "로그인 필요"] : done.length ? ["ok", `가능 ${count("ok")} · 막힘 ${count("denied") + count("missing") + count("failed")}`] : ["neutral", "확인 전"];
   const groups = [...new Set(results.map(result => result.group))];
   const current = results.find(result => result.id === selected);
@@ -148,7 +164,7 @@ export default function Screen({ React, ui, invoke, confirm }) {
     </>}>
     <style>{STYLE}</style>
     {signing.message && <ui.InPlaceStatus tone={signing.running ? "info" : "error"}>{signing.message}</ui.InPlaceStatus>}
-    {!run.running && run.leftover.length > 0 && <ui.InPlaceStatus tone="error">정리하지 못한 임시 자료가 OneDrive에 남았습니다: {run.leftover.join(", ")}</ui.InPlaceStatus>}
+    {view.leftovers.map(([location, names]) => <ui.InPlaceStatus key={location} tone="error">{location}에 임시 자료가 남아 있을 수 있습니다. 직접 확인하세요. {names.map(name => name.startsWith("/") ? `폴더 ${name}` : `목록 ${name}`).join(" · ")}</ui.InPlaceStatus>)}
     <div className="sp-probe">
       <div className="sp-probe-list">
         {groups.map(group => <details key={group} open className="sp-probe-group">

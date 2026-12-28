@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { PluginPublicError } from "@litzio/plugin-sdk";
-import { READ, Skip, WRITE } from "./checks.mjs";
+import { READ, SITE_WRITE, Skip, WRITE } from "./checks.mjs";
 import { createClient, ProbeError, sameTenant, targets, verify, webOf } from "./client.mjs";
 import { findAccounts } from "./accounts.mjs";
 import { createLogin } from "./login.mjs";
@@ -12,7 +12,7 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
   const client = createClient(login);
   let target = null, loaded, run = { kind: null, running: false, startedAt: null, finishedAt: null, leftover: [] }, disposed = false;
   let signing = { running: false, message: "" }, call = { id: null, state: "not_found", message: "호출 기록이 없습니다." }, sequence = 0;
-  const results = new Map();
+  const results = new Map(), leftovers = new Map();
 
   let multiple = false;
   async function discover() {
@@ -29,8 +29,8 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
   const blank = check => ({ id: check.id, group: check.group, title: check.title, unlisted: !!check.unlisted, state: "waiting", summary: "", method: "GET", url: null, http: null, ms: null, code: null, sample: null });
   const view = () => ({
     target: target && { myUrl: target.myUrl, siteUrl: target.siteUrl, my: target.my, site: target.site },
-    multiple, run, signing, signedIn: !!target && client.signedIn(target.my),
-    results: [...READ, ...WRITE].map(check => results.get(check.id) ?? blank(check)),
+    multiple, run, signing, signedIn: !!target && client.signedIn(target.my), leftovers: [...leftovers],
+    results: [...READ, ...WRITE, ...(target?.site ? SITE_WRITE : [])].map(check => results.get(check.id) ?? blank(check)),
   });
 
   async function perform(check, web, found, stamp) {
@@ -62,25 +62,31 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
     return found;
   }
 
-  function start(kind) {
+  function start(kind, team = false, expectedSite) {
     const { my, site } = required();
+    if (team && !site) throw new PluginPublicError("target", "팀 사이트 주소를 먼저 넣으세요.");
+    if (team && expectedSite && expectedSite !== site) throw new PluginPublicError("target", "팀 사이트 주소가 바뀌었습니다. 주소를 다시 확인하세요.");
     if (run.running) throw new PluginPublicError("busy", "확인이 끝난 뒤 다시 시도하세요.");
     if (signing.running) throw new PluginPublicError("busy", "로그인이 끝난 뒤 다시 시도하세요.");
     client.retry();
-    const checks = kind === "read" ? READ : WRITE, current = { kind, running: true, startedAt: new Date().toISOString(), finishedAt: null, leftover: [] };
+    const checks = kind === "read" ? READ : team ? SITE_WRITE : WRITE;
+    const current = { kind, place: kind === "read" ? null : team ? "팀 사이트" : "내 OneDrive", running: true, startedAt: new Date().toISOString(), finishedAt: null, leftover: [] };
     run = current;
     for (const check of checks) results.set(check.id, blank(check));
     const webFor = check => check.web === "site" ? site : check.web === "any" ? site ?? my : my;
     const groups = Object.values(Object.groupBy(checks, check => check.group));
-    const stamp = current.startedAt.replace(/\D/g, "").slice(0, 14);
+    const stamp = current.startedAt.replace(/\D/g, "");
     // 읽기는 묶음끼리 함께 돌리고, 쓰기는 하나씩 한다.
     const work = kind === "read" ? Promise.all(groups.map(group => sequenceOf(group, webFor))) : (async () => {
       const all = [];
       for (const group of groups) all.push(await sequenceOf(group, webFor, stamp));
       return all;
     })();
-    void work.then(all => { current.leftover = all.flatMap(found => [found.folder, found.temp && found.tempName]).filter(Boolean); })
-      .finally(() => Object.assign(current, { running: false, finishedAt: new Date().toISOString() }));
+    void work.then(all => {
+      current.leftover = all.map(found => found.leftover).filter(Boolean);
+      if (current.leftover.length) leftovers.set(current.place, current.leftover);
+      else leftovers.delete(current.place);
+    }).finally(() => Object.assign(current, { running: false, finishedAt: new Date().toISOString() }));
     return view();
   }
 
@@ -110,7 +116,7 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
     if (run.running) throw new PluginPublicError("busy", "확인이 끝난 뒤 주소를 바꾸세요.");
     const saved = { myUrl: String(input?.myUrl ?? "").trim(), siteUrl: String(input?.siteUrl ?? "").trim() };
     const next = targets(saved);
-    if (target && (next.my !== target.my || next.site !== target.site)) results.clear();
+    if (target && (next.my !== target.my || next.site !== target.site)) { results.clear(); leftovers.clear(); }
     target = { ...next, ...saved };
     await context.storage.set("target", saved);
     return view();
@@ -125,13 +131,14 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
     return view();
   }
 
-  // 리치오가 실행하지 않고 읽을 수 있도록 작업 이름을 그대로 적는다. login과 accounts는 화면 전용이라 신분증에 선언하지 않는다.
+  // 리치오가 실행하지 않고 읽을 수 있도록 작업 이름을 그대로 적는다. 화면 전용 작업은 신분증에 선언하지 않는다.
   return {
     operations: {
       results: async () => { await ready(); return view(); },
       configure: async input => { await ready(); return configure(input); },
       run: async () => { await ready(); return start("read"); },
       "run-write": async () => { await ready(); return start("write"); },
+      "run-site-write": async input => { await ready(); return start("write", true, input?.site); },
       call: async input => { await ready(); return startCall(input); },
       "call-status": input => input?.id === call.id ? call : { id: String(input?.id ?? ""), state: "not_found", message: "호출 기록이 없습니다." },
       accounts: async () => discover(),
