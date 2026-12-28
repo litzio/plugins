@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
+import test from "node:test";
+
+// 리치오 없이 실행한다. 시험 중에는 로그인 창도 실제로 열 수 없다.
+registerHooks({ resolve(name, context, next) {
+  if (name === "@litzio/plugin-sdk") return { shortCircuit: true,
+    url: "data:text/javascript,export class PluginPublicError extends Error{constructor(code,message){super(message);this.code=code}}" };
+  if (name === "node:child_process") return { shortCircuit: true,
+    url: "data:text/javascript,export function spawn(){throw Error('Unexpected login')} export {spawn as execFile}" };
+  return next(name, context);
+} });
+const { activate } = await import("../host.mjs");
+const site = "https://contoso.sharepoint.com/sites/events";
+const page = site + "/Lists/Tasks/AllItems.aspx";
+const api = site + "/_api/web/GetList('/sites/events/Lists/Tasks')/items";
+const cookie = "FedAuth=test-only";
+
+function setup(t, { settings = { authMode: "cookie" }, next, failure } = {}) {
+  const calls = [], saved = new Map();
+  const row = { Id: 1, Title: "일정 확인", "odata.etag": '"1"' };
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const headers = new Headers(init.headers);
+    calls.push({ url, headers, redirect: init.redirect });
+    if (failure) return failure();
+    if (url.includes("/fields?")) return Response.json({ value: [{ InternalName: "Title", TypeAsString: "Text" }] });
+    if (url.endsWith("/contextinfo")) return Response.json({ FormDigestValue: "digest" });
+    if (url.includes("/items(1)")) {
+      if (init.method === "GET") return Response.json(row);
+      if (headers.get("if-match") !== row["odata.etag"]) return new Response(null, { status: 412 });
+      Object.assign(row, JSON.parse(init.body), { "odata.etag": '"2"' });
+      return new Response(null, { status: 204 });
+    }
+    if (url.includes("/items?")) return Response.json({ value: [row], ...next });
+    if (url.includes("/lists?")) return Response.json({ value: [
+      { Title: "행사", RootFolder: { ServerRelativeUrl: "/sites/events/Lists/Tasks" } },
+    ] });
+    return Response.json({ Title: "행사", ItemCount: 1 });
+  });
+  const open = () => {
+    const plugin = activate({ settings, storage: saved, secrets: { cookie } });
+    t.after(() => plugin.dispose());
+    return plugin.operations;
+  };
+  return { op: open(), open, calls, saved, row };
+}
+
+async function finish(read) {
+  for (let i = 0; i < 50; i++) {
+    const result = await read();
+    if (result.state !== "running") return result;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.fail("작업이 끝나지 않았습니다.");
+}
+
+test("처음과 마지막 목록 제거 후에는 로그인과 외부 요청 없이 주소 등록을 안내한다", async t => {
+  const manifest = JSON.parse(await readFile(new URL("../litzio-plugin.json", import.meta.url)));
+  assert.equal(manifest.settingsSchema.properties.itemsUrl.default, "");
+  const { op, calls } = setup(t, { settings: {} });
+  const check = async () => {
+    assert.equal((await op.config()).endpoint, null);
+    for (const name of ["connection", "probe"]) {
+      const result = await op[name]();
+      assert.equal(result.ok, false);
+      assert.match(result.message, /목록 주소를 등록/);
+    }
+    for (const name of ["items", "refresh", "discover-lists", "browser-login", "signin"]) {
+      await assert.rejects(op[name]({}), { code: "missing_url", message: /목록 주소를 등록/ });
+    }
+    assert.equal((await op["browser-state"]()).state, "idle");
+    assert.equal(calls.length, 0);
+  };
+  await check();
+  const { added } = await op["add-list"]({ url: page });
+  await op["remove-list"]({ id: added });
+  await check();
+});
+
+test("페이지 주소를 정규화하고 저장한 선택을 복원하며 마지막 목록을 빼면 설정 주소를 쓴다", async t => {
+  const fallback = api.replace("Tasks", "Notes");
+  const { op, open, calls } = setup(t, { settings: { authMode: "cookie", itemsUrl: fallback } });
+  assert.equal((await op.config()).endpoint, fallback);
+  const view = await op["add-list"]({ url: page + "?view=1#top", pageUrl: page + "?view=1#top" });
+  assert.equal(view.lists[0].itemsUrl, api);
+  assert.equal(view.lists[0].pageUrl, page);
+  assert.equal((await op["add-list"]({ url: api })).lists.length, 1);
+  assert.equal(calls.length, 0);
+  const restored = open();
+  assert.equal((await restored.config()).endpoint, api);
+  const result = await finish(() => restored.items());
+  assert.equal(result.list.title, "행사");
+  assert.equal(result.items[0].Title, "일정 확인");
+  assert.equal(result.items[0]._etag, '"1"');
+  assert.equal(calls.length, 3);
+  await restored["remove-list"]({ id: view.current });
+  assert.equal((await restored.config()).endpoint, fallback);
+});
+
+test("읽은 ETag로 수정하고 이미 바뀐 버전은 412로 거절한다", async t => {
+  const { op, calls, row } = setup(t);
+  await op["add-list"]({ url: page });
+  const [item] = (await finish(() => op.items())).items;
+  const save = async (Title, etag = item._etag) => {
+    const job = await op["update-item"]({ id: item._id, etag, values: { Title } });
+    return finish(() => op["update-status"]({ id: job.id }));
+  };
+  await assert.rejects(save("변경", "*"), { code: "missing_etag" });
+  const saved = await save("확인 완료");
+  assert.equal(saved.result.item._etag, '"2"');
+  assert.equal(saved.result.item.Title, "확인 완료");
+  const conflict = await save("늦은 수정");
+  assert.equal(conflict.code, "conflict");
+  assert.equal(row.Title, "확인 완료");
+  const writes = calls.filter(c => c.headers.get("x-http-method") === "MERGE");
+  assert.deepEqual(writes.map(c => c.headers.get("if-match")), ['"1"', '"1"']);
+  assert.ok(writes.every(c => c.headers.get("x-requestdigest") === "digest"));
+});
+
+test("쿠키는 목록 출처에서만 사용하고 다른 출처의 다음 페이지와 사이트 검색은 차단한다", async t => {
+  const other = site.replace(".com/", ".com:8443/");
+  const { op, open, calls, saved } = setup(t, { next: { "odata.nextLink": other } });
+  const { added } = await op["add-list"]({ url: page });
+  assert.equal((await finish(() => op.items())).code, "invalid_page");
+  const job = await op["create-items"]({ uniqueKey: "Title", items: [{ values: { Title: "추가" } }] });
+  assert.equal((await finish(() => op["job-status"]({ id: job.id }))).code, "invalid_page");
+  await op["discover-lists"]({ siteUrl: site });
+  const found = await finish(() => op["discover-state"]());
+  assert.equal(found.lists[0].itemsUrl, api);
+  await op["discover-lists"]({ siteUrl: other });
+  assert.equal((await finish(() => op["discover-state"]())).state, "failed");
+  await op["remove-list"]({ id: added });
+  const again = open();
+  await again["add-list"]({ url: other + "/Lists/Tasks" });
+  await assert.rejects(again.items(), { code: "secret_origin" });
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every(c => new URL(c.url).origin === new URL(site).origin &&
+    c.headers.get("cookie") === cookie && c.redirect === "manual"));
+  assert.ok(!JSON.stringify([...saved]).includes(cookie));
+});
+
+test("서버가 오류에 쿠키를 포함해도 진단 결과로 전달하지 않는다", async t => {
+  const { op } = setup(t, { failure: () => Response.json({
+    "odata.error": { message: { value: cookie } },
+  }, { status: 500 }) });
+  await op["add-list"]({ url: page });
+  const result = await op.probe();
+  assert.equal(result.httpStatus, 500);
+  assert.ok(!JSON.stringify(result).includes(cookie));
+});
