@@ -103,6 +103,14 @@ export function listRow(raw, roles, today) {
   return r;
 }
 
+function weeklyPart(r) {
+  return r.done === null ? null : r.done ? "done" : r.overdue ? "overdue" : "rest";
+}
+
+export function weeklyRows(rows, basis, {week, part}) {
+  return rows.filter(r => monday(r[basis]) === week && (part === "total" || weeklyPart(r) === part));
+}
+
 export function weeklyCounts(rows, basis, first, size) {
   const bars = Array.from({length: size}, (_, i) => ({ week:first + i * 7, total:0, done:0, overdue:0, rest:0 }));
   let missing = 0;
@@ -112,7 +120,8 @@ export function weeklyCounts(rows, basis, first, size) {
     const bar = bars[(week - first) / 7];
     if (bar) {
       bar.total++;
-      if (r.done !== null) bar[r.done ? "done" : r.overdue ? "overdue" : "rest"]++;
+      const part = weeklyPart(r);
+      if (part) bar[part]++;
     }
   }
   return { bars, missing };

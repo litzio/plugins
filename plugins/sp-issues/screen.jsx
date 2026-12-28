@@ -1,4 +1,4 @@
-import { accepts, cell, completionValue, day, groupable, isoDay, listRoles, listRow, localDate, monday, pad, ROLE_TYPES, systemField, weeklyCounts } from "./list.mjs";
+import { accepts, cell, completionValue, day, groupable, isoDay, listRoles, listRow, localDate, monday, pad, ROLE_TYPES, systemField, weeklyCounts, weeklyRows } from "./list.mjs";
 import { PersonInput } from "./people.jsx";
 import STYLE from "./screen.css";
 
@@ -280,7 +280,8 @@ const ACTION_TEXT = {
     roles:{ title:"제목", status:"상태", owner:"담당자", planStart:"시작일", planEnd:"마감일", actualStart:"실제 시작", actualEnd:"실제 종료" },
     groups:["","담당 및 일정","설명 및 비고","추가 정보","기록"], width:"상세 너비", basis:"기준", range:"표시 기간",
     needsBoth:"일정에는 시작일과 마감일이 필요합니다.", needsEnd:"주차별 보기에는 마감일이 필요합니다.",
-    chooseWeek:"막대를 누르면 그 주만 봅니다.", rest:"남은 일", count:"건수", columns:"열 필터", before:"주 전", after:"주 뒤",
+    chooseWeek:"막대를 누르면 그 주만 봅니다.", choosePart:"색을 누르면 해당 구분만, 합계나 주 이름을 누르면 그 주 전체를 봅니다.",
+    rest:"남은 일", count:"건수", columns:"열 필터", before:"주 전", after:"주 뒤",
     past:(n,d) => "마감이 지난 "+n+"건 중 "+d+"건 완료", summary:n => "항목 "+n+"건", closed:"완료만", group:"묶음",
   },
   en: {
@@ -296,7 +297,8 @@ const ACTION_TEXT = {
     roles:{ title:"Title", status:"Status", owner:"Owner", planStart:"Start date", planEnd:"Due date", actualStart:"Actual start", actualEnd:"Actual end" },
     groups:["","Assignment and dates","Description and notes","Additional details","History"], width:"Details width", basis:"Group weeks by", range:"Time span",
     needsBoth:"Schedule requires start and due dates.", needsEnd:"Weekly view requires a due date.",
-    chooseWeek:"Select a bar to see that week.", rest:"Remaining", count:"Count", columns:"Column filters", before:"w ago", after:"w ahead",
+    chooseWeek:"Select a bar to see that week.", choosePart:"Select a color to filter by status, or the total or week label for the whole week.",
+    rest:"Remaining", count:"Count", columns:"Column filters", before:"w ago", after:"w ahead",
     past:(n,d) => d+" of "+n+" past-due items completed", summary:n => n+" items", closed:"Closed only", group:"Group",
   },
 };
@@ -464,10 +466,15 @@ function Timeline({ React, ui, g, chunk, rowProps, roles, group, now, first, wee
   </div>;
 }
 
-function Weekly({ g, t, roles, basis, base, first, weeks, selected, choose, today }) {
+const weekRange = week => isoDay(week)+" ~ "+isoDay(week+6);
+const weekNames = (g,t) => ({total:t.total, done:g.labels.OnTrack_Comp, overdue:g.overdue, rest:g.rest});
+const weekLabel = ({week,part}, g, t) => weekRange(week)+" · "+weekNames(g,t)[part];
+
+function Weekly({ React, g, t, roles, basis, base, first, weeks, selected, count, choose, today }) {
   const {bars,missing} = weeklyCounts(base,basis,first,weeks);
+  const names = weekNames(g,t);
   const parts = roles.hasStatus
-    ? [["done",g.labels.OnTrack_Comp,"success"],["overdue",g.overdue,"danger"],["rest",g.rest,"accent-blue"]]
+    ? [["done",names.done,"success"],["overdue",names.overdue,"danger"],["rest",names.rest,"accent-blue"]]
     : [["total",g.count,"accent-blue"]];
   const peak = Math.max(1,...bars.map(b => b.total));
   const step = Math.ceil(peak/5), max = step*Math.ceil(peak/step);
@@ -478,25 +485,39 @@ function Weekly({ g, t, roles, basis, base, first, weeks, selected, choose, toda
       {parts.map(([k,label,tone]) => <span key={k} className="spg-legend"><i style={{background:"var(--id-color-"+tone+")"}}/>{label}</span>)}
       {roles.hasStatus && <small className="spg-push">{g.past(past.length,past.filter(r => r.done).length)}</small>}
     </div>
-    <div className="spg-plot">
+    <div className="spg-plot" data-filtered={!!selected}>
       {Array.from({length:max/step+1},(_,i) => <span key={i} className="spg-gridline" style={{bottom:i*step/max*100+"%"}}>{i*step}</span>)}
       {bars.map(b => {
         const offset=(b.week-monday(today))/7;
         const counts=parts.map(([k,name]) => name+" "+t.count(b[k]));
         if (roles.hasStatus) counts.unshift(t.total+" "+t.count(b.total));
-        const label=isoDay(b.week)+" ~ "+isoDay(b.week+6)+" · "+counts.join(" · ");
-        return <button type="button" className="spg-col" key={b.week} aria-label={label} aria-pressed={selected===b.week}
-          aria-current={offset===0 ? "date":undefined} onClick={() => choose(selected===b.week ? null:b.week)}>
-          {parts.map(([k,name,tone]) => b[k]>0 && <span key={k} style={{height:b[k]/max*100+"%",background:"var(--id-color-"+tone+")"}}>
-            {roles.hasStatus && b[k]/max>=.13 && b[k]}</span>)}
-          {b.total>0 && <b>{b.total}</b>}
-          <small>{actionShort(isoDay(b.week))}<br/>{!offset ? g.thisWeek:Math.abs(offset)+(offset<0 ? g.before:g.after)}</small>
-          <span className="spg-tip" role="tooltip">{label}</span>
-        </button>;
+        const week=b.week;
+        const active=selected?.week===week;
+        const height=k => b[k]/max*100+"%";
+        function button(part, label, style, children) {
+          const pressed=active && selected.part===part;
+          return <React.Fragment key={part}>
+            <button type="button" className={part==="total" ? "spg-week":"spg-part"} style={style}
+              aria-label={label} aria-pressed={pressed} aria-current={!offset && part==="total" ? "date":undefined}
+              onClick={() => choose(pressed ? null : {week,part})}>{children}</button>
+            <span className="spg-tip" role="tooltip">{label}</span>
+          </React.Fragment>;
+        }
+        return <div className="spg-col" key={week}>
+          {button("total",weekRange(week)+" · "+counts.join(" · "),{"--total":height("total")},<>
+            {!roles.hasStatus && b.total>0 && <span className="spg-bar"/>}
+            {b.total>0 && <b>{b.total}</b>}
+            <small>{actionShort(isoDay(week))}<span>{!offset ? g.thisWeek:Math.abs(offset)+(offset<0 ? g.before:g.after)}</span></small>
+          </>)}
+          {roles.hasStatus && parts.map(([k,name,tone]) => b[k]>0 && button(k,weekRange(week)+" · "+name+" "+t.count(b[k]),
+            {height:height(k),"--tone":"var(--id-color-"+tone+")"},<>
+              {b[k]/max>=.13 && b[k]}<span className="spg-hit" aria-hidden="true"/>
+            </>))}
+        </div>;
       })}
     </div>
-    <div className="spg-line"><strong>{selected===null ? t.total+" "+t.count(base.length):isoDay(selected)+" ~ "+isoDay(selected+6)}</strong>
-      <small>{g.chooseWeek} {missing>0 && " · "+g.noPlan+" "+t.count(missing)}</small></div>
+    <div className="spg-line"><strong aria-live="polite">{selected ? weekLabel(selected,g,t)+" "+t.count(count):t.total+" "+t.count(base.length)}</strong>
+      <small>{roles.hasStatus ? g.choosePart:g.chooseWeek} {missing>0 && " · "+g.noPlan+" "+t.count(missing)}</small></div>
   </section>;
 }
 
@@ -682,7 +703,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   const base=React.useMemo(() => scope.filter(r => (!f.status.length || f.status.includes(r.status)) &&
     (f.tab==="late" ? r.delay>0 : f.tab==="pending" ? !r.done : f.tab==="closed" ? r.done : true)),[scope,f]);
   const visible=React.useMemo(() => weekly && f.selected!==null
-    ? base.filter(r => monday(r[basis])===f.selected) : base,[weekly,f.selected,base,basis]);
+    ? weeklyRows(base,basis,f.selected) : base,[weekly,f.selected,base,basis]);
   const sorted=React.useMemo(() => {
     const {direction}=sort;
     const key=sort.key==="default" ? roles.defaultSort : sort.key;
@@ -833,7 +854,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
         </ui.Popover>
         {group && <GroupMenu {...common} groups={groups} group={group} rows={scope} filters={f.filters} setFilter={setFilter}
           change={v => {savePrefs({group:v}).catch(report);jump(0);}}/>}
-        {filtered && <ui.Button variant="ghost" size="sm" onClick={resetFilters}>{g.reset}</ui.Button>}
+        {(filtered || weekly) && <ui.Button variant="ghost" size="sm" style={filtered ? undefined:{visibility:"hidden"}} onClick={resetFilters}>{g.reset}</ui.Button>}
         {(timeline || weekly) && <div className="spg-line spg-push">
           {weekly && roles.created && <ui.Select compact hideLabel label={g.basis} value={basis}
             options={[{value:"end",label:g.basis+" · "+roles.planEnd.title},{value:"created",label:g.basis+" · "+roles.created.title}]}
@@ -849,13 +870,15 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
       {problem && !current && <div role="alert" className="spi-error">{problem}</div>}
       {f.from && f.to && f.from>f.to && <span className="spi-error" role="alert">{g.invalid}</span>}
       <div className="spg-line spg-tags">
+        {weekly && f.selected && <ui.Button variant="ghost" size="sm" onClick={() => update({selected:null})}>
+          {weekLabel(f.selected,g,t)} ×</ui.Button>}
         {activeFilters.flatMap(x => f.filters[x.key].map(v => <ui.Button variant="ghost" key={x.key+":"+v} size="sm" onClick={() => setFilter(x,actionToggle(f.filters[x.key],v))}>
           <span className="spg-clip">{x.title} · {v || t.none}</span> ×</ui.Button>))}
         {f.status.length>1 && f.status.map(v => <ui.Button variant="ghost" key={v} size="sm" onClick={() => changeStatus(actionToggle(f.status,v))}>{label(v)} ×</ui.Button>)}
         {(f.from || f.to) && <ui.Button variant="ghost" size="sm" onClick={() => update({from:"",to:""})}>{f.from} ~ {f.to} ×</ui.Button>}
         {roles.canDelay && f.overdue && <ui.Button variant="ghost" size="sm" onClick={() => update({overdue:false})}>{g.overdue} ×</ui.Button>}
       </div>
-      {weekly && <Weekly {...common} roles={roles} basis={basis} base={base} first={first} weeks={weeks} selected={f.selected}
+      {weekly && <Weekly {...common} roles={roles} basis={basis} base={base} first={first} weeks={weeks} selected={f.selected} count={n}
         choose={selected => update({selected})} today={today}/>}
       <div className="spg-scroll" ref={scroll} tabIndex={-1}>
         {!n ? <ui.EmptyState title={rows.length ? g.none:g.empty} action={filtered ? <ui.Button variant="ghost" onClick={resetFilters}>{g.reset}</ui.Button>:null}/> :

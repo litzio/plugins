@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { completionValue, day, isClosed, isoDay, listRoles, listRow, localDate, monday, weeklyCounts } from "../list.mjs";
+import { completionValue, day, isClosed, isoDay, listRoles, listRow, localDate, monday, weeklyCounts, weeklyRows } from "../list.mjs";
 
 const field = (key, type="DateTime", title=key) => ({ key, type, title });
 const title = field("Title","Text","행사");
@@ -101,6 +101,37 @@ test("일요일과 월요일, 연말과 연초, 누락 날짜 및 만든 날짜 
   assert.equal(bars[1].rest,1);
   assert.equal(weeklyCounts(rows,"created",first,13).bars[0].total,1);
   assert.equal(weeklyCounts([],"end",first,13).bars.length,13);
+});
+
+test("주 전체와 색 영역별 건수는 같은 조건으로 거른 표의 행 수와 일치한다", () => {
+  const created = field("Created");
+  const first = monday(today)-7;
+  const items = [
+    { _id:1, DueDate:"2026-12-27", Status:"완료", "실제 종료일":today },
+    { _id:2, DueDate:"2026-12-27", Status:"접수" },
+    { _id:3, DueDate:today, 시작일:"2026-12-22" },
+    { _id:4, DueDate:null },
+    { _id:5, DueDate:today, Created:null, Status:"완료" },
+  ];
+  for (const fields of [full, [title,status,due], [title,due]]) {
+    const roles = listRoles([...fields,created]);
+    const rows = items.map(item => listRow({Created:"2026-12-21",...item},roles,today));
+    for (const base of [rows,rows.filter(r => !r.done),rows.slice(1,3),[]]) {
+      for (const basis of ["end","created"]) {
+        const {bars} = weeklyCounts(base,basis,first,9);
+        for (const {week,...counts} of bars) {
+          for (const [part,count] of Object.entries(counts)) {
+            assert.equal(weeklyRows(base,basis,{week,part}).length,count);
+          }
+        }
+      }
+    }
+    const ids = part => weeklyRows(rows,"created",{week:first,part}).map(r => r.key);
+    assert.deepEqual(ids("total"),[1,2,3,4]);
+    assert.deepEqual(ids("done"),roles.hasStatus ? [1] : []);
+    assert.deepEqual(ids("overdue"),roles.hasStatus ? [2] : []);
+    assert.deepEqual(ids("rest"),roles.hasStatus ? [3,4] : []);
+  }
 });
 
 test("날짜만 있는 값과 현지 자정, 일광 절약 시간 전환에서 주차가 밀리지 않는다", () => {

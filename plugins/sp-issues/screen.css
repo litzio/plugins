@@ -163,19 +163,45 @@
 .spg-track .spg-lag {--tone:var(--id-color-danger)}
 .spg-track .spg-single.spg-lag {top:calc(50% - var(--space-1))}
 .spg-weekly {padding-block:var(--space-2);font-size:var(--font-size-xs)}
-.spg-plot {display:flex;position:relative;height:clamp(8rem,19vh,14rem);margin:2rem var(--space-1) 3.6rem 2rem}
+/* Keep the bars under the pointer when a weekly filter is toggled. */
+.spg-main .spg-tags:has(+ .spg-weekly) {display:flex;min-height:var(--size-control-compact)}
+.spg-plot {display:flex;position:relative;height:clamp(8rem,19vh,14rem);margin:2rem var(--space-1) 4rem 2rem}
 .spg-gridline {position:absolute;inset-inline:0;border-top:var(--border-width) solid var(--id-color-border-subtle);text-indent:-2rem;line-height:0;color:var(--id-color-text-muted)}
-.spg-plot .spg-col {background:transparent;cursor:pointer;position:relative;flex:1;min-width:0;height:100%;border:0;padding:0;display:flex;flex-direction:column-reverse;align-items:center;font:inherit;color:inherit}
-.spg-col>span:not(.spg-tip) {display:grid;place-items:center;flex:none;min-height:1px;width:min(58%,3.35rem);color:var(--id-color-surface);font-weight:650;box-shadow:inset 0 1px var(--id-color-surface)}
-.spg-col>b {height:0;line-height:0;position:relative;bottom:var(--space-2)}
-.spg-col small {position:absolute;top:calc(100% + var(--space-1));white-space:nowrap}
-.spg-col[aria-current] small {color:var(--id-color-accent);font-weight:700}
-.spg-plot .spg-col:is(:hover,:focus-visible,[aria-pressed=true],[aria-current]) {background:color-mix(in srgb,var(--id-color-surface-selected) 52%,transparent)}
-.spg-plot .spg-col:is(:focus-visible,[aria-pressed=true]) {outline:2px solid var(--id-color-accent);outline-offset:-2px}
-.spg-tip {display:none;position:absolute;top:30%;width:13rem;z-index:3;background:var(--id-color-surface);padding:var(--space-2);border:var(--border-width) solid var(--id-color-border);border-radius:var(--id-radius-md);pointer-events:none}
-.spg-col:is(:hover,:focus-visible) .spg-tip {display:block}
-.spg-col:nth-of-type(-n+4) .spg-tip {left:0}
-.spg-col:nth-last-of-type(-n+4) .spg-tip {right:0}
+.spg-col {position:relative;flex:1;min-width:0;display:flex;flex-direction:column-reverse;align-items:center;--bar:min(58%,3.35rem)}
+.spg-plot button {background:transparent;cursor:pointer;min-width:0;min-height:0;border:0;padding:0;font:inherit;color:inherit;display:grid;place-items:center}
+.spg-col .spg-week {position:absolute;inset:0;width:100%;height:100%;container-type:inline-size}
+.spg-week>b {position:absolute;bottom:calc(var(--total) + 6px);line-height:1.25}
+.spg-week small {position:absolute;top:calc(100% + 12px);white-space:nowrap}
+.spg-week small span {display:block}
+@container (width < 3.8rem) {
+ .spg-week small span {display:none}
+}
+.spg-week[aria-current] small {color:var(--id-color-accent);font-weight:700}
+.spg-col .spg-week:is(:hover,:focus-visible,[aria-pressed=true],[aria-current]) {background:color-mix(in srgb,var(--id-color-surface-selected) 52%,transparent)}
+.spg-col .spg-bar {position:absolute;bottom:0;height:var(--total);--tone:var(--id-color-accent-blue)}
+.spg-col .spg-part {position:relative;flex:none;container-type:size;font-weight:650}
+.spg-col :is(.spg-part,.spg-bar) {width:var(--bar);background:var(--tone);color:var(--id-color-surface)}
+.spg-plot[data-filtered=true] .spg-week[aria-pressed=false] .spg-bar,
+.spg-plot[data-filtered=true] .spg-week[aria-pressed=false] ~ .spg-part[aria-pressed=false] {
+ --fill:color-mix(in srgb,var(--tone) 25%,var(--id-color-surface));background:var(--fill);color:var(--id-color-text)
+}
+.spg-col .spg-part[aria-pressed=true] {box-shadow:0 0 0 1px var(--id-color-surface),0 0 0 3px var(--id-color-text);z-index:1}
+.spg-col .spg-week[aria-pressed=true] {box-shadow:inset 0 0 0 2px var(--id-color-text)}
+.spg-col button:focus-visible {outline:2px solid var(--id-color-accent);outline-offset:4px;z-index:2}
+.spg-col .spg-week:focus-visible {outline-offset:-5px;z-index:auto}
+/* Thin bars keep their scale. Alternate handles on either side of the stack. */
+.spg-hit {display:none}
+@container (height < 16px) {
+ .spg-part .spg-hit {position:absolute;left:100%;top:calc(50% - 7px);width:min(35%,16px);height:14px;display:grid;place-items:center}
+ .spg-part:nth-of-type(2):has(~ button:nth-of-type(4)) .spg-hit {top:0}
+ .spg-part:nth-of-type(3) .spg-hit {left:auto;right:100%}
+ .spg-part:nth-of-type(4) .spg-hit {top:auto;bottom:0}
+ .spg-hit::before {content:"";width:8px;height:8px;border-radius:50%;background:var(--fill,var(--tone))}
+ .spg-part:is(:hover,:focus-visible,[aria-pressed=true]) .spg-hit::before {outline:1px solid var(--id-color-text)}
+}
+.spg-tip {display:none;position:absolute;left:0;bottom:calc(100% + 1.5rem);width:max-content;max-width:30cqw;word-break:keep-all;z-index:3;background:var(--id-color-surface);padding:var(--space-2);border:var(--border-width) solid var(--id-color-border);border-radius:var(--id-radius-md);pointer-events:none}
+.spg-col:nth-last-of-type(-n+5) .spg-tip {left:auto;right:0}
+.spg-col button:hover + .spg-tip,.spg-plot:not(:has(button:hover)) button:focus-visible + .spg-tip {display:block}
 .spg-dock {position:relative;display:flex;width:var(--panel);background:var(--id-color-surface);z-index:2}
 .spg-root[data-overlay=true] .spg-dock,.spg-dock[aria-hidden=true] {position:absolute;inset:0 0 0 auto}
 .spg-dock[aria-hidden=true] {pointer-events:none}
