@@ -3,7 +3,7 @@ export const MY = "https://contoso-my.sharepoint.com/personal/haneul_contoso_com
 const json = (value, status = 200) => new Response(status === 204 ? null : JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 const refuse = (status, message, code = "-2147024891, System.UnauthorizedAccessException") => json({ "odata.error": { code, message: { value: message } } }, status);
 
-export function fakeSharePoint({ override } = {}) {
+export function fakeSharePoint({ override, siteDriveError } = {}) {
   const log = [], files = new Map(), folders = new Set(), lists = new Map(), uploads = new Map();
   const documents = "/personal/haneul_contoso_com/Documents";
   files.set(`${documents}/설계 검토.docx`, Buffer.alloc(2048, 1)); files.set(`${documents}/효율 측정.xlsx`, Buffer.alloc(4096, 2));
@@ -19,11 +19,12 @@ export function fakeSharePoint({ override } = {}) {
     if (api === "contextinfo") return json({ FormDigestValue: `digest-${site ? "site" : "my"}`, FormDigestTimeoutSeconds: 1800 });
     if (method === "POST" && api !== "$batch" && init.headers["X-RequestDigest"] !== `digest-${site ? "site" : "my"}`) return refuse(403, "이 페이지의 보안 유효성 검사가 잘못되었습니다.");
     if (api === "$batch") return new Response("--r\r\nHTTP/1.1 200 OK\r\n\r\n{}\r\n--r\r\nHTTP/1.1 200 OK\r\n\r\n{}\r\n--r--", { headers: { "content-type": "multipart/mixed" } });
-    const root = site ? "/sites/power/Shared Documents" : documents;
+    const root = site ? path.split("/_api/")[0] + "/Shared Documents" : documents;
     const target = api.match(/^web\/Get(File|Folder)ByServerRelativePath\(decodedurl='((?:[^']|'')*)'\)(.*)$/);
     if (target) {
       const [, kind, raw, rest] = target, name = raw.replace(/''/g, "'");
       if (kind === "Folder") {
+        if (!rest && name !== root) return folders.has(name) ? json({ ServerRelativeUrl: name }) : refuse(404, "폴더가 없습니다.");
         const add = rest.match(/^\/Files\/AddUsingPath\(decodedurl='(.*)',overwrite=true\)$/);
         if (add) { files.set(`${name}/${add[1]}`, body); return json({}); }
         if (rest === "/recycle()") { folders.delete(name); for (const key of files.keys()) if (key.startsWith(name + "/")) files.delete(key); return json({ value: "id" }); }
@@ -45,7 +46,7 @@ export function fakeSharePoint({ override } = {}) {
       return json({ Length: String(files.get(name).length) });
     }
     const folder = api.match(/^web\/Folders\/AddUsingPath\(decodedurl='(.*)'\)$/);
-    if (folder) { folders.add(folder[1]); return json({}); }
+    if (folder) { folders.add(folder[1].replace(/''/g, "'")); return json({}); }
     if (api === "web") return json({ Title: site ? "전원 설계팀" : "김하늘", Url: site ? SITE : MY });
     if (api === "web/currentuser") return json({ Id: 7, Title: "김하늘", Email: "haneul@contoso.com" });
     if (api === "site/usage") return json({ Storage: "5368709120", StoragePercentageUsed: 0.005 });
@@ -53,6 +54,11 @@ export function fakeSharePoint({ override } = {}) {
     if (api === "web/EffectiveBasePermissions") return json({ High: "176", Low: "138612833" });
     if (api === "web/siteusers") return json({ value: [{ Title: "김하늘" }, { Title: "이바다" }] });
     if (api === "web/lists" && method === "POST") { const id = `temp-${lists.size + 1}`; lists.set(id, { name: data().Title }); return json({ Id: id }, 201); }
+    const title = api.match(/^web\/lists\/GetByTitle\('([^']+)'\)$/i);
+    if (title) {
+      for (const [Id, entry] of lists) if (entry.name === title[1]) return json({ Id, Title: entry.name });
+      return refuse(404, "목록이 없습니다.");
+    }
     if (api === "web/lists") return json({ value: url.search.includes("BaseType%20eq%201") ? [{ Id: "docs", Title: "문서", ItemCount: 2, RootFolder: { ServerRelativeUrl: root } }]
       : [{ Id: "issues", Title: "조치 목록", ItemCount: 12, RootFolder: { ServerRelativeUrl: "/x/Lists/List" } }] });
     const list = api.match(/^web\/lists\((?:guid)?'([^']+)'\)(.*)$/);
@@ -68,6 +74,7 @@ export function fakeSharePoint({ override } = {}) {
       return json({ value: [{ Title: "제목" }] });
     }
     if (/^v2\.0\/drive\/root:.*format=pdf/.test(api + url.search)) return new Response(null, { status: 302, headers: { location: "https://media.example.net/out.pdf?tempauth=x" } });
+    if (site && siteDriveError && api === "v2.0/drive/root/children") return json({ error: { code: siteDriveError, message: "액세스가 거부되었습니다." } }, 403);
     if (api.startsWith("v2.0/")) return json({ value: [{ name: "설계 검토.docx" }] });
     if (api === "search/query") return json({ PrimaryQueryResult: { RelevantResults: { TotalRows: 1284, Table: { Rows: [{ Cells: [{ Key: "Title", Value: "전원 규격" }, { Key: "Filename", Value: "전원 규격.pdf" }, { Key: "PreferredName", Value: "이바다" }] }] } } } });
     if (api.endsWith("GetMyProperties")) return json({ DisplayName: "김하늘", ExtendedManagers: ["i:0#.f|membership|bada@contoso.com"], DirectReports: [], UserProfileProperties: [{}, {}] });

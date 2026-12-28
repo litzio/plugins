@@ -1,18 +1,19 @@
 import { join } from "node:path";
 import { PluginPublicError } from "@litzio/plugin-sdk";
-import { READ, Skip, WRITE } from "./checks.mjs";
+import { READ, SITE_WRITE, Skip, WRITE } from "./checks.mjs";
 import { createClient, ProbeError, sameTenant, targets, verify, webOf } from "./client.mjs";
 import { findAccounts } from "./accounts.mjs";
 import { createLogin } from "./login.mjs";
+import manifest from "./litzio-plugin.json" with { type: "json" };
 
 const SAMPLE = 6000, CALL_LIMIT = 200_000;
 const publicMessage = error => error instanceof PluginPublicError || error instanceof ProbeError ? error.message : "예상하지 못한 응답이라 처리하지 못했습니다.";
 
 export function activate(context, { login = createLogin(join(context.dataDirectory, "edge-profile"), verify), find = findAccounts } = {}) {
   const client = createClient(login);
-  let target = null, loaded, run = { kind: null, running: false, startedAt: null, finishedAt: null, leftover: [] }, disposed = false;
+  let target = null, loaded, work, run = { kind: null, running: false, startedAt: null, finishedAt: null, leftover: [] }, disposed = false;
   let signing = { running: false, message: "" }, call = { id: null, state: "not_found", message: "호출 기록이 없습니다." }, sequence = 0;
-  const results = new Map();
+  const results = new Map(), leftovers = new Map();
 
   let multiple = false;
   async function discover() {
@@ -29,8 +30,8 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
   const blank = check => ({ id: check.id, group: check.group, title: check.title, unlisted: !!check.unlisted, state: "waiting", summary: "", method: "GET", url: null, http: null, ms: null, code: null, sample: null });
   const view = () => ({
     target: target && { myUrl: target.myUrl, siteUrl: target.siteUrl, my: target.my, site: target.site },
-    multiple, run, signing, signedIn: !!target && client.signedIn(target.my),
-    results: [...READ, ...WRITE].map(check => results.get(check.id) ?? blank(check)),
+    version: manifest.version, multiple, run, signing, signedIn: !!target && client.signedIn(target.my), leftovers: [...leftovers],
+    results: [...READ, ...WRITE, ...(target?.site ? SITE_WRITE : [])].map(check => results.get(check.id) ?? blank(check)),
   });
 
   async function perform(check, web, found, stamp) {
@@ -38,6 +39,7 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
     results.set(check.id, entry);
     if (!web) return Object.assign(entry, { state: "skipped", summary: "사이트 주소를 넣으면 확인합니다." });
     const request = async (base, path, options = {}) => {
+      if (disposed && !check.cleanup) throw new Skip("진단이 중단되었습니다.");
       Object.assign(entry, { url: `${base}/${path}`, method: options.method ?? "GET" });
       const answer = await client.request(base, path, options);
       entry.http = answer.http;
@@ -56,31 +58,54 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
     entry.ms = Math.round(performance.now() - begin);
   }
 
-  async function sequenceOf(checks, webFor, stamp) {
-    const found = {};
-    for (const check of checks) if (!disposed) await perform(check, webFor(check), found, stamp);
-    return found;
-  }
-
-  function start(kind) {
-    const { my, site } = required();
+  function start(kind, input = {}) {
+    const { my, site } = required(), diagnose = kind === "diagnose";
     if (run.running) throw new PluginPublicError("busy", "확인이 끝난 뒤 다시 시도하세요.");
     if (signing.running) throw new PluginPublicError("busy", "로그인이 끝난 뒤 다시 시도하세요.");
+    if (diagnose && (input.my !== my || input.site !== site)) throw new PluginPublicError("target", "주소가 바뀌었습니다. 주소를 다시 확인하세요.");
     client.retry();
-    const checks = kind === "read" ? READ : WRITE, current = { kind, running: true, startedAt: new Date().toISOString(), finishedAt: null, leftover: [] };
+    const read = kind !== "write", writeMy = kind === "write" || (diagnose && input.writeMy === true), writeSite = diagnose && site && input.writeSite === true;
+    const total = (read ? READ.length : 0) + (writeMy ? WRITE.length : 0) + (writeSite ? SITE_WRITE.length : 0);
+    const current = { kind, total, running: true, startedAt: new Date().toISOString(), finishedAt: null, leftover: [] };
     run = current;
-    for (const check of checks) results.set(check.id, blank(check));
+    if (diagnose) { results.clear(); leftovers.clear(); }
+    else for (const check of read ? READ : WRITE) results.delete(check.id);
+    const stamp = current.startedAt.replace(/\D/g, ""), blocked = new Set();
     const webFor = check => check.web === "site" ? site : check.web === "any" ? site ?? my : my;
-    const groups = Object.values(Object.groupBy(checks, check => check.group));
-    const stamp = current.startedAt.replace(/\D/g, "").slice(0, 14);
-    // 읽기는 묶음끼리 함께 돌리고, 쓰기는 하나씩 한다.
-    const work = kind === "read" ? Promise.all(groups.map(group => sequenceOf(group, webFor))) : (async () => {
-      const all = [];
-      for (const group of groups) all.push(await sequenceOf(group, webFor, stamp));
-      return all;
-    })();
-    void work.then(all => { current.leftover = all.flatMap(found => [found.folder, found.temp && found.tempName]).filter(Boolean); })
-      .finally(() => Object.assign(current, { running: false, finishedAt: new Date().toISOString() }));
+
+    async function sequenceOf(checks) {
+      const found = {};
+      for (const check of checks) {
+        if (disposed && !(check.cleanup && found.leftover)) continue;
+        const web = webFor(check);
+        if (blocked.has(web)) results.set(check.id, { ...blank(check), state: "skipped", summary: "사이트를 열지 못했습니다." });
+        else await perform(check, web, found, stamp);
+      }
+      return found.leftover;
+    }
+
+    work = (async () => {
+      let reads = read ? READ : [];
+      if (diagnose) {
+        const first = reads.filter(check => check.id === "base-web" || check.id === "site-web");
+        await Promise.all(first.map(check => sequenceOf([check])));
+        for (const check of first) if (webFor(check) && results.get(check.id)?.state !== "ok") blocked.add(webFor(check));
+        reads = reads.filter(check => !first.includes(check));
+      }
+      // 읽기는 묶음끼리 함께 돌리고, 쓰기는 장소별로 한 묶음씩 정리까지 마친다.
+      await Promise.all(Object.values(Object.groupBy(reads, check => check.group)).map(sequenceOf));
+      for (const [place, checks] of [["내 OneDrive", writeMy && WRITE], ["팀 사이트", writeSite && SITE_WRITE]]) {
+        if (!checks || disposed) continue;
+        const left = [];
+        for (const group of Object.values(Object.groupBy(checks, check => check.group))) {
+          const name = await sequenceOf(group);
+          if (name) left.push(name);
+        }
+        current.leftover.push(...left);
+        if (left.length) leftovers.set(place, left);
+        else leftovers.delete(place);
+      }
+    })().finally(() => Object.assign(current, { running: false, finishedAt: new Date().toISOString() }));
     return view();
   }
 
@@ -110,7 +135,7 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
     if (run.running) throw new PluginPublicError("busy", "확인이 끝난 뒤 주소를 바꾸세요.");
     const saved = { myUrl: String(input?.myUrl ?? "").trim(), siteUrl: String(input?.siteUrl ?? "").trim() };
     const next = targets(saved);
-    if (target && (next.my !== target.my || next.site !== target.site)) results.clear();
+    if (target && (next.my !== target.my || next.site !== target.site)) { results.clear(); leftovers.clear(); run = { kind: null, running: false, leftover: [] }; }
     target = { ...next, ...saved };
     await context.storage.set("target", saved);
     return view();
@@ -125,19 +150,20 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
     return view();
   }
 
-  // 리치오가 실행하지 않고 읽을 수 있도록 작업 이름을 그대로 적는다. login과 accounts는 화면 전용이라 신분증에 선언하지 않는다.
+  // 리치오가 실행하지 않고 읽을 수 있도록 작업 이름을 그대로 적는다. 화면 전용 작업은 신분증에 선언하지 않는다.
   return {
     operations: {
       results: async () => { await ready(); return view(); },
       configure: async input => { await ready(); return configure(input); },
       run: async () => { await ready(); return start("read"); },
       "run-write": async () => { await ready(); return start("write"); },
+      diagnose: async input => { await ready(); return start("diagnose", input); },
       call: async input => { await ready(); return startCall(input); },
       "call-status": input => input?.id === call.id ? call : { id: String(input?.id ?? ""), state: "not_found", message: "호출 기록이 없습니다." },
       accounts: async () => discover(),
       login: async () => { await ready(); return openLogin(); },
     },
     status: () => ({ available: true, message: "준비됨" }),
-    dispose() { disposed = true; login.dispose(); client.clear(); },
+    async dispose() { disposed = true; login.dispose(); try { await work; } finally { client.clear(); } },
   };
 }

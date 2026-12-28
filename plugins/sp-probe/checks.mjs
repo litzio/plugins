@@ -146,12 +146,17 @@ const merge = { "X-HTTP-Method": "MERGE", "IF-MATCH": "*" };
 
 /** 임시 폴더와 임시 목록 안에서만 쓰고, 끝나면 휴지통으로 보낸다. */
 export const WRITE = [
-  { id: "write-folder", group: "파일 쓰기", title: "폴더 만들기", async run({ get, call, found, stamp }) {
-    const lists = values(await get("_api/web/lists?$filter=BaseType eq 1 and Hidden eq false&$select=RootFolder/ServerRelativeUrl&$expand=RootFolder")).map(list => list.RootFolder.ServerRelativeUrl);
-    const root = need(lists.find(path => /\/Documents$/i.test(path)), "OneDrive 문서함을 찾지 못했습니다.");
+  { id: "write-folder", group: "파일 쓰기", title: "폴더 만들기", async run({ web, get, call, found, stamp }) {
+    const lists = values(await get("_api/web/lists?$filter=BaseType eq 1 and Hidden eq false&$select=RootFolder/ServerRelativeUrl&$expand=RootFolder")).map(list => list.RootFolder?.ServerRelativeUrl);
+    const base = pathOf(web).toLowerCase(), roots = [`${base}/documents`, `${base}/shared documents`];
+    const root = need(lists.find(path => roots.includes(path?.toLowerCase())), "기본 문서함을 찾지 못했습니다.");
     const folder = `${root}/litzio-sp-probe-${stamp}`;
-    await call(`_api/web/Folders/AddUsingPath${at(folder)}`);
-    found.folder = folder;
+    try { await call(`_api/web/Folders/AddUsingPath${at(folder)}`); }
+    catch (error) {
+      if (error.uncertain || !(error instanceof ProbeError)) found.leftover = folder;
+      throw error;
+    }
+    found.folder = found.leftover = folder;
     return folder.split("/").at(-1);
   } },
   { id: "write-upload", group: "파일 쓰기", title: "파일 올리기", unlisted: true, async run({ call, found }) {
@@ -188,13 +193,35 @@ export const WRITE = [
   } },
   { id: "write-copy", group: "파일 쓰기", title: "파일 복사", async run({ call, found }) { await call(`${file(found)}/copyTo(strNewUrl='${quote(`${found.folder}/copy.txt`)}',bOverWrite=true)`); return "copy.txt"; } },
   { id: "write-move", group: "파일 쓰기", title: "이름 바꾸기와 이동", async run({ call, found }) { await call(`${file(found)}/moveTo(newUrl='${quote(`${found.folder}/moved.txt`)}',flags=1)`); found.file = `${found.folder}/moved.txt`; return "moved.txt"; } },
-  { id: "write-clean-files", group: "파일 쓰기", title: "임시 폴더를 휴지통으로 보내기", async run({ call, found }) {
-    await call(`_api/web/GetFolderByServerRelativePath${at(need(found.folder, "만든 폴더가 없습니다."))}/recycle()`); found.folder = undefined; return "정리함";
+  { id: "write-clean-files", cleanup: true, group: "파일 쓰기", title: "임시 폴더를 휴지통으로 보내기", async run({ get, call, found }) {
+    const path = need(found.leftover, "만든 폴더가 없습니다.");
+    const folder = `_api/web/GetFolderByServerRelativePath${at(path)}`;
+    if (!found.folder) {
+      let data;
+      try { data = await get(`${folder}?$select=ServerRelativeUrl,Exists`); }
+      catch (error) {
+        if (error.http !== 404) throw error;
+        data = { Exists: false };
+      }
+      if (data?.Exists === false) {
+        found.leftover = undefined;
+        return "남은 폴더 없음";
+      }
+      if (data?.ServerRelativeUrl !== path) throw new ProbeError("failed", "임시 폴더의 경로를 확인하지 못했습니다.");
+    }
+    await call(`${folder}/recycle()`);
+    found.leftover = undefined;
+    return "정리함";
   } },
   { id: "write-list", group: "목록 쓰기", title: "목록 만들기", async run({ call, found, stamp }) {
     const name = `litzio-sp-probe-${stamp}`;
-    found.temp = (await call("_api/web/lists", { json: { Title: name, BaseTemplate: 100 } })).Id;
-    found.tempName = name;
+    try { found.temp = (await call("_api/web/lists", { json: { Title: name, BaseTemplate: 100 } }))?.Id; }
+    catch (error) {
+      if (error.uncertain || !(error instanceof ProbeError)) found.leftover = name;
+      throw error;
+    }
+    found.leftover = name;
+    if (!found.temp) throw new ProbeError("failed", "임시 목록의 ID를 받지 못했습니다.");
     return name;
   } },
   { id: "write-column", group: "목록 쓰기", title: "열 추가하기", unlisted: true, async run({ call, found }) {
@@ -212,7 +239,24 @@ export const WRITE = [
   } },
   { id: "write-comment", group: "목록 쓰기", title: "댓글 달기", unlisted: true, async run({ call, found }) { await call(`${item(found)}/Comments`, { json: { text: "확인용 댓글" } }); return "댓글 1개"; } },
   { id: "write-attachment", group: "목록 쓰기", title: "첨부 파일 붙이기", async run({ call, found }) { await call(`${item(found)}/AttachmentFiles/add(FileName='probe.txt')`, { bytes: Buffer.from(text) }); return "probe.txt"; } },
-  { id: "write-clean-list", group: "목록 쓰기", title: "임시 목록을 휴지통으로 보내기", async run({ call, found }) {
-    await call(`_api/web/lists(guid'${need(found.temp, "만든 목록이 없습니다.")}')/recycle()`); found.temp = undefined; return "정리함";
+  { id: "write-clean-list", cleanup: true, group: "목록 쓰기", title: "임시 목록을 휴지통으로 보내기", async run({ get, call, found }) {
+    const name = need(found.leftover, "만든 목록이 없습니다.");
+    let id = found.temp;
+    if (!id) {
+      let data;
+      try { data = await get(`_api/web/lists/GetByTitle('${quote(name)}')?$select=Id,Title`); }
+      catch (error) {
+        if (error.http !== 404) throw error;
+        found.leftover = undefined;
+        return "남은 목록 없음";
+      }
+      if (data?.Title !== name || !data.Id) throw new ProbeError("failed", "임시 목록의 이름을 확인하지 못했습니다.");
+      id = data.Id;
+    }
+    await call(`_api/web/lists(guid'${id}')/recycle()`);
+    found.leftover = undefined;
+    return "정리함";
   } },
 ];
+
+export const SITE_WRITE = WRITE.map(check => ({ ...check, id: check.id.replace("write-", "write-site-"), group: `팀 사이트 ${check.group}`, web: "site" }));
