@@ -1,4 +1,5 @@
 import { PluginPublicError } from "@litzio/plugin-sdk";
+import { comment, commentRows } from "./comments.mjs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { execFile, spawn } from "node:child_process";
@@ -844,6 +845,52 @@ export function activate(context) {
     return digest.value;
   }
 
+  // Keep continuation URLs inside the Host. Only accept a cursor issued for this item.
+  const commentPages = new Map();
+  async function itemComments({ endpoint: expected, id, cursor, text } = {}, write = false) {
+    if (!Number.isSafeInteger(id) || id < 1) return { error: "invalid_id" };
+    if (write && (typeof text !== "string" || !text.trim())) return { error: "empty" };
+    const stats = { requests: 0, ms: 0, lastStatus: null, timeout: 6000 };
+    let posting = false;
+    try {
+      const cfg = cfgOf();
+      const endpoint = parseEndpoint(cfg.itemsUrl);
+      if (endpoint.display !== expected) return { error: "changed" };
+      const url = `${endpoint.itemsApi}(${id})/Comments`;
+      const page = commentPages.get(cursor);
+      if (!write && cursor != null && page?.item !== url) return { error: "invalid_page" };
+      const headers = await writeAuth(cfg, endpoint);
+      if (write) {
+        const digest = await formDigest(endpoint, headers, stats);
+        posting = true;
+        const result = await sp(url, { ...headers, "Content-Type": "application/json;odata=nometadata",
+          "X-RequestDigest": digest }, stats, { method: "POST", body: JSON.stringify({ text }) });
+        return { comment: comment(result?.d ?? result, text) };
+      }
+      const data = await sp(page?.url || url, headers, stats);
+      const body = data?.d ?? data;
+      const comments = commentRows(body);
+      if (!comments) return { error: "failed" };
+      const next = nextPage({ "odata.nextLink": body["odata.nextLink"] || body["@odata.nextLink"] || body.__next },
+        { ...endpoint, itemsApi: url });
+      if (!next) return { comments };
+      const token = randomUUID();
+      if (commentPages.size >= 100) commentPages.delete(commentPages.keys().next().value);
+      commentPages.set(token, { item: url, url: next });
+      return { comments, cursor: token };
+    } catch (err) {
+      // Never relay SharePoint error bodies, JSON parse errors or submitted text.
+      const status = stats.lastStatus;
+      if (status === 403 || err?.code === "no_permission") return { error: "forbidden" };
+      if (status === 404 || status === 405 || status === 501) return { error: "unavailable" };
+      if (["auth_rejected", "auth_required", "login_required", "secret_origin"].includes(err?.code)) return { error: "auth" };
+      if (posting && !(status >= 400 && status < 500 && status !== 408)) return { error: "uncertain" };
+      if (err?.code === "invalid_page") return { error: "invalid_page" };
+      if (!write && (status === 408 || err?.code === "timeout")) return { error: "timeout" };
+      return { error: write ? "rejected" : "failed" };
+    }
+  }
+
   async function searchPeople(input = {}) {
     const query = String(input?.query || "").trim();
     if (query.length < 2) return { people: [] };
@@ -1271,6 +1318,8 @@ export function activate(context) {
         return loadView();
       },
       refresh: async input => { await ready(); return refresh(input); },
+      comments: async input => { await ready(); return itemComments(input); },
+      "add-comment": async input => { await ready(); return itemComments(input, true); },
       "update-item": async input => { await ready(); return startUpdate(input); },
       "update-status": input => updateStatus(input),
       "search-people": async input => { await ready(); return searchPeople(input); },
