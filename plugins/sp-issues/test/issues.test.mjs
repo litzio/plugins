@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { assignments } from "../my-work.mjs";
 import { mergeComments } from "../comments.mjs";
 
 // 리치오 없이 실행한다. 시험 중에는 로그인 창도 실제로 열 수 없다.
@@ -315,8 +316,128 @@ test("사람 열에서 ID와 연락처를 구분하고 추가 속성을 지원�
   fallback = true;
   await op.refresh();
   const restored = await finish(() => op.items());
-  assert.equal(queries.length,3);
+  assert.equal(queries.length,4);
+  assert.match(queries[1],/AssignedTo\/Name/);
+  assert.doesNotMatch(queries[2],/\/Name/);
+  assert.match(queries[2],/AssignedTo\/EMail,AssignedTo\/Department/);
+  assert.doesNotMatch(queries[3],/\/(Name|EMail|Department)/);
   assert.equal(restored.items[0].AssignedTo,"행사 운영");
   assert.equal(restored.diagnostics.expanded,true);
   assert.equal(restored.diagnostics.contacts,false);
+});
+
+test("그룹 허용 열에서 사람 정보 확장이 거절돼도 내 ID로 배정을 찾고 종류 미상도 고를 수 있다", async t => {
+  const {op,calls}=setup(t,{failure:()=>{
+    const url=calls.at(-1).url;
+    if (url.includes("/fields?")) return Response.json({value:[
+      {InternalName:"AssignedTo",TypeAsString:"User",SelectionMode:1},
+    ]});
+    if (url.includes("/currentuser?")) return Response.json({Id:7});
+    if (/AssignedTo\/(Name|EMail|Department)/.test(url)) return new Response(null,{status:400});
+    if (url.includes("/items?")) return Response.json({value:[
+      {Id:1,AssignedToId:7,AssignedTo:{Title:"행사 운영"}},
+      {Id:2,AssignedToId:8,AssignedTo:{Title:"행사 안내"}},
+    ]});
+    return Response.json({Title:"행사",ItemCount:2});
+  }});
+  await op["add-list"]({url:page});
+  const {items,fields}=await finish(()=>op.items());
+  const {id}=await op["current-user"]({endpoint:api});
+  const owner=fields.find(f=>f.key==="AssignedTo");
+  const rows=items.map(raw=>({raw}));
+  assert.equal(owner.allowGroups,true);
+  assert.equal(items[0]._members.AssignedTo[0].group,null);
+  assert.deepEqual([...assignments(rows,owner,id).mine],[rows[0]]);
+  assert.deepEqual([...assignments(rows,owner,id,"id:8").mine],[rows[1]]);
+});
+
+test("Name만 거절되면 연락처를 유지하고 저장 후에도 같은 속성으로 다시 읽는다", async t => {
+  const {op,calls}=setup(t,{failure:()=>{
+    const {url,method}=calls.at(-1);
+    if (url.includes("/fields?")) return Response.json({value:[
+      {InternalName:"Title",TypeAsString:"Text"},
+      {InternalName:"AssignedTo",TypeAsString:"User",SelectionMode:1},
+    ]});
+    if (url.includes("/Name")) return new Response(null,{status:400});
+    if (url.endsWith("/contextinfo")) return Response.json({FormDigestValue:"digest"});
+    if (method==="POST") return new Response(null,{status:204});
+    const item={Id:1,AssignedToId:7,AssignedTo:{Title:"행사 운영",EMail:"team@contoso.sharepoint.com",Department:"접수"}};
+    if (url.includes("/items?")) return Response.json({value:[item]});
+    if (url.includes("/items(1)?")) return Response.json(item);
+    return Response.json({Title:"행사",ItemCount:1});
+  }});
+  await op["add-list"]({url:page});
+  const result=await finish(()=>op.items());
+  const job=await op["update-item"]({...target,etag:'"1"',values:{Title:"행사장 확인"}});
+  const saved=await finish(()=>op["update-status"](job));
+  for (const row of [result.items[0],saved.result.item]) {
+    assert.deepEqual(row._contacts.AssignedTo,{email:"team@contoso.sharepoint.com",department:"접수"});
+  }
+  const queries=calls.filter(c=>c.method==="GET" && c.url.includes("/items"));
+  assert.equal(queries.length,3);
+  assert.match(queries[0].url,/AssignedTo\/Name/);
+  for (const {url} of queries.slice(1)) {
+    assert.doesNotMatch(url,/AssignedTo\/Name/);
+    assert.match(url,/AssignedTo\/EMail,AssignedTo\/Department/);
+  }
+});
+
+test("화면 전용 사용자·댓글 수 조회는 목록과 분리하고 400이나 값 누락 시 목록을 유지한다", async t => {
+  const manifest = JSON.parse(await readFile(new URL("../litzio-plugin.json",import.meta.url)));
+  for (const name of ["current-user","comment-counts"]) {
+    assert.equal(manifest.operations.find(o=>o.id===name).assistant,false);
+  }
+  let mode="ok";
+  const {op,calls}=setup(t,{failure:()=>{
+    const url=calls.at(-1).url;
+    if (url.includes("/currentuser?")) return Response.json({Id:7});
+    if (url.includes("/fields?")) return Response.json({value:[{InternalName:"AssignedTo",TypeAsString:"UserMulti"}]});
+    if (url.includes("OData__CommentCount")) {
+      if (mode==="400") return new Response(null,{status:400});
+      return Response.json({value:[{Id:1,OData__CommentCount:mode==="ok"?4:null},{Id:9,OData__CommentCount:10}]});
+    }
+    if (url.includes("/items?")) return Response.json({value:[
+      {Id:1,AssignedToId:{results:[5,7]},AssignedTo:{results:[{Title:"행사 안내",PrincipalType:8},{Title:"행사 운영"}]}},
+      {Id:2,AssignedToId:[7],AssignedTo:[{Title:"행사 운영"}]},
+    ]});
+    return Response.json({Title:"행사"});
+  }});
+  await op["add-list"]({url:page});
+  const result=await finish(()=>op.items());
+  assert.match(calls.at(-1).url,/AssignedToId/);
+  assert.ok(!calls.some(c=>c.url.includes("CommentCount")));
+  assert.deepEqual(result.items[0]._members.AssignedTo.map(p=>[p.id,p.group]),[[5,true],[7,false]]);
+  assert.equal((await op["current-user"](target)).id,7);
+  assert.deepEqual(await op["comment-counts"](target),{counts:{1:4}});
+  assert.match(calls.at(-1).url,/\$select=Id,OData__CommentCount.*\$top=2/);
+  mode="400";
+  assert.deepEqual(await op["comment-counts"](target),{});
+  mode="missing";
+  assert.deepEqual(await op["comment-counts"](target),{counts:{}});
+  assert.deepEqual(await op.items(),result);
+});
+
+test("화면 저장·되돌리기의 목록 주소는 선택 사항이며 전환 전후의 다른 목록에 쓰지 않는다", async t => {
+  const manifest=JSON.parse(await readFile(new URL("../litzio-plugin.json",import.meta.url)));
+  const schema=manifest.operations.find(o=>o.id==="update-item").inputSchema;
+  assert.equal(schema.properties.endpoint.type,"string");
+  assert.ok(!schema.required.includes("endpoint"));
+  const started=Promise.withResolvers(), digest=Promise.withResolvers();
+  const {op,calls}=setup(t,{failure:()=>{
+    const url=calls.at(-1).url;
+    if (url.endsWith("/contextinfo")) { started.resolve(); return digest.promise; }
+    if (url.includes("/fields?")) return Response.json({value:[{InternalName:"Title",TypeAsString:"Text"}]});
+    return Response.json({value:[]});
+  }});
+  await op["add-list"]({url:page});
+  await finish(()=>op.items());
+  const input={...target,etag:'"1"',values:{Title:"행사 준비"}};
+  const job=await op["update-item"](input);
+  await started.promise;
+  await op["add-list"]({url:page.replace("Tasks","Notes"),select:true});
+  digest.resolve(Response.json({FormDigestValue:"digest"}));
+  assert.equal((await finish(()=>op["update-status"](job))).code,"changed");
+  const retry=await op["update-item"](input);
+  assert.equal((await finish(()=>op["update-status"](retry))).code,"changed");
+  assert.ok(!calls.some(c=>c.headers.get("x-http-method")==="MERGE"));
 });
