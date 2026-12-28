@@ -47,6 +47,8 @@ export function listRoles(fields, overrides = {}) {
   roles.created = fields.find(f => f.type === "DateTime" && matches(f, /^(created|만든날짜|생성일)$/));
   roles.dated = !!(roles.actualStart && roles.actualEnd);
   roles.hasStatus = roles.dated || !!roles.status;
+  roles.canDelay = roles.hasStatus && !!roles.planEnd;
+  roles.defaultSort = roles.canDelay ? "late" : roles.planEnd ? "end" : "original";
   return roles;
 }
 
@@ -91,8 +93,8 @@ export function listRow(raw, roles, today) {
     start: cell(raw, roles.planStart), end: cell(raw, roles.planEnd), created: cell(raw, roles.created),
     actualStart: cell(raw, roles.actualStart), actualEnd: cell(raw, roles.actualEnd) };
   r.status = roles.dated ? dateStatus(r, today) : cell(raw, roles.status);
-  r.done = roles.dated ? !!r.actualEnd : isClosed(r.status);
-  r.overdue = !!r.end && r.end < today && !r.done;
+  r.done = roles.dated ? !!r.actualEnd : roles.status ? isClosed(r.status) : null;
+  r.overdue = r.done === false && !!r.end && r.end < today;
   const lateStart = roles.dated && r.status === "Delay_Start";
   r.delay = lateStart || r.overdue ? day(today) - day(lateStart ? r.start : r.end) : 0;
   r.icon = roles.dated ? r.status : r.done ? "OnTrack_Comp" :
@@ -110,7 +112,7 @@ export function weeklyCounts(rows, basis, first, size) {
     const bar = bars[(week - first) / 7];
     if (bar) {
       bar.total++;
-      bar[r.done ? "done" : r.overdue ? "overdue" : "rest"]++;
+      if (r.done !== null) bar[r.done ? "done" : r.overdue ? "overdue" : "rest"]++;
     }
   }
   return { bars, missing };

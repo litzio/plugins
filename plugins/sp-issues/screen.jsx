@@ -202,6 +202,8 @@ function IssueEditor({ React, ui, t, g, roles, row, fields, invoke, onSaved, onC
 
   return <div className="spi-edit">
     <FieldGroups React={React} g={g} fields={editable} roles={roles} render={control} editing/>
+    <ui.FieldError id={errorId}>{error || null}</ui.FieldError>
+    {!row._etag && <span className="spi-muted">{t.noEtag}</span>}
     <div className="spi-edit-actions">
       <ui.Button variant="default" onClick={save} disabled={unpicked || !changed.length || Boolean(saving) || !row._etag}
         aria-invalid={error ? true : undefined} aria-describedby={error ? errorId : undefined}>{t.save}</ui.Button>
@@ -209,12 +211,10 @@ function IssueEditor({ React, ui, t, g, roles, row, fields, invoke, onSaved, onC
       {saving && <ui.Status variant="plain" tone="progress" label={saving} />}
       {!saving && changed.length > 0 && <span className="spi-muted">{t.changedCount(changed.length)}</span>}
     </div>
-    <ui.FieldError id={errorId}>{error || null}</ui.FieldError>
-    {!row._etag && <span className="spi-muted">{t.noEtag}</span>}
   </div>;
 }
 
-const ACTION_COLORS = { OnTrack_Comp:"success", OnTrack_Start:"info", Delay_Start:"warning", Delay_End:"danger",
+const ACTION_COLORS = { OnTrack_Comp:"success", OnTrack_Start:"accent-blue", Delay_Start:"warning", Delay_End:"danger",
   OnTrack_Wait:"text-muted", Delay_Expect:"accent", "No Plan":"text-muted" };
 const actionColor = s => "var(--id-color-" + ACTION_COLORS[s] + ")";
 const actionShort = d => d ? d.slice(5).replace("-", ".") : "—";
@@ -280,7 +280,7 @@ const ACTION_TEXT = {
     roles:{ title:"제목", status:"상태", owner:"담당자", planStart:"시작일", planEnd:"마감일", actualStart:"실제 시작", actualEnd:"실제 종료" },
     groups:["","담당 및 일정","설명 및 비고","추가 정보","기록"], width:"상세 너비", basis:"기준", range:"표시 기간",
     needsBoth:"일정에는 시작일과 마감일이 필요합니다.", needsEnd:"주차별 보기에는 마감일이 필요합니다.",
-    chooseWeek:"막대를 누르면 그 주만 봅니다.", rest:"남은 일", columns:"열 필터", before:"주 전", after:"주 뒤",
+    chooseWeek:"막대를 누르면 그 주만 봅니다.", rest:"남은 일", count:"건수", columns:"열 필터", before:"주 전", after:"주 뒤",
     past:(n,d) => "마감이 지난 "+n+"건 중 "+d+"건 완료", summary:n => "항목 "+n+"건", closed:"완료만", group:"묶음",
   },
   en: {
@@ -296,7 +296,7 @@ const ACTION_TEXT = {
     roles:{ title:"Title", status:"Status", owner:"Owner", planStart:"Start date", planEnd:"Due date", actualStart:"Actual start", actualEnd:"Actual end" },
     groups:["","Assignment and dates","Description and notes","Additional details","History"], width:"Details width", basis:"Group weeks by", range:"Time span",
     needsBoth:"Schedule requires start and due dates.", needsEnd:"Weekly view requires a due date.",
-    chooseWeek:"Select a bar to see that week.", rest:"Remaining", columns:"Column filters", before:"w ago", after:"w ahead",
+    chooseWeek:"Select a bar to see that week.", rest:"Remaining", count:"Count", columns:"Column filters", before:"w ago", after:"w ahead",
     past:(n,d) => d+" of "+n+" past-due items completed", summary:n => n+" items", closed:"Closed only", group:"Group",
   },
 };
@@ -379,7 +379,7 @@ function Ledger({ React, ui, g, chunk, rowProps, roles, fields, width, sort, reo
     add(":status",roles.dated ? g.roles.status : roles.status.title,110,r => <Badge r={r} g={g}/>);
     if (!roles.dated) used.add(roles.status);
   }
-  if (roles.planEnd) add(":delay",g.delay,74,r => r.delay ? <b style={{color:actionColor(r.overdue?"Delay_End":"Delay_Start")}}>{r.delay}{g.days}</b> : "—");
+  if (roles.canDelay) add(":delay",g.delay,74,r => r.delay ? <b style={{color:actionColor(r.overdue?"Delay_End":"Delay_Start")}}>{r.delay}{g.days}</b> : "—");
   const title = roles.title || fields.find(f => f.key==="ID");
   single(title,195,r => <strong className="spg-wrap" title={r.action}>{r.action}</strong>);
   single(roles.owner,126,r => <Owner r={r} g={g}/>);
@@ -438,7 +438,7 @@ function Timeline({ React, ui, g, chunk, rowProps, roles, group, now, first, wee
           {group && <Glyph name={folded.length ? "right":"down"}/>}<span className="spg-clip">{[group?.title,roles.title?.title].filter(Boolean).join(" · ") || "ID"}</span></ui.Button>
         <small className="spg-push"><i className="spg-plan"/>{g.plan}</small>
         {roles.dated && <small><i className="spg-actual"/>{g.actual}</small>}
-        <small><i className="spg-lag"/>{g.delay}</small>
+        {roles.canDelay && <small><i className="spg-lag"/>{g.delay}</small>}
       </div>
       <div className="spg-ruler">{Array.from({length:weeks},(_,i) => {
         const d=first+i*7, iso=isoDay(d);
@@ -466,8 +466,9 @@ function Timeline({ React, ui, g, chunk, rowProps, roles, group, now, first, wee
 
 function Weekly({ g, t, roles, basis, base, first, weeks, selected, choose, today }) {
   const {bars,missing} = weeklyCounts(base,basis,first,weeks);
-  const parts = [...(roles.hasStatus ? [["done",g.labels.OnTrack_Comp,"success"]] : []),
-    ["overdue",g.overdue,"danger"],["rest",g.rest,"info"]];
+  const parts = roles.hasStatus
+    ? [["done",g.labels.OnTrack_Comp,"success"],["overdue",g.overdue,"danger"],["rest",g.rest,"accent-blue"]]
+    : [["total",g.count,"accent-blue"]];
   const peak = Math.max(1,...bars.map(b => b.total));
   const step = Math.ceil(peak/5), max = step*Math.ceil(peak/step);
   const past = base.filter(r => r.end && r.end<today);
@@ -481,12 +482,13 @@ function Weekly({ g, t, roles, basis, base, first, weeks, selected, choose, toda
       {Array.from({length:max/step+1},(_,i) => <span key={i} className="spg-gridline" style={{bottom:i*step/max*100+"%"}}>{i*step}</span>)}
       {bars.map(b => {
         const offset=(b.week-monday(today))/7;
-        const label=isoDay(b.week)+" ~ "+isoDay(b.week+6)+" · "+t.total+" "+t.count(b.total)+" · "+
-          parts.map(([k,name]) => name+" "+t.count(b[k])).join(" · ");
+        const counts=parts.map(([k,name]) => name+" "+t.count(b[k]));
+        if (roles.hasStatus) counts.unshift(t.total+" "+t.count(b.total));
+        const label=isoDay(b.week)+" ~ "+isoDay(b.week+6)+" · "+counts.join(" · ");
         return <button type="button" className="spg-col" key={b.week} aria-label={label} aria-pressed={selected===b.week}
           aria-current={offset===0 ? "date":undefined} onClick={() => choose(selected===b.week ? null:b.week)}>
           {parts.map(([k,name,tone]) => b[k]>0 && <span key={k} style={{height:b[k]/max*100+"%",background:"var(--id-color-"+tone+")"}}>
-            {b[k]/max>=.13 && b[k]}</span>)}
+            {roles.hasStatus && b[k]/max>=.13 && b[k]}</span>)}
           {b.total>0 && <b>{b.total}</b>}
           <small>{actionShort(isoDay(b.week))}<br/>{!offset ? g.thisWeek:Math.abs(offset)+(offset<0 ? g.before:g.after)}</small>
           <span className="spg-tip" role="tooltip">{label}</span>
@@ -671,7 +673,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
     [...new Set([...(roles.status?.choices || []),...statuses])];
   const label=v => roles.dated ? g.labels[v] : v || t.none;
   const tabs=[["all",t.total,scope.length]];
-  if (roles.planEnd) tabs.push(["late",g.delay,scope.filter(r => r.delay).length]);
+  if (roles.canDelay) tabs.push(["late",g.delay,scope.filter(r => r.delay).length]);
   if (roles.hasStatus) {
     tabs.push(["pending",g.pending,scope.length-done]);
     if (!roles.dated && new Set(rows.filter(r => r.done).map(r => r.status)).size>1) tabs.push(["closed",g.closed,done]);
@@ -683,7 +685,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
     ? base.filter(r => monday(r[basis])===f.selected) : base,[weekly,f.selected,base,basis]);
   const sorted=React.useMemo(() => {
     const {direction}=sort;
-    const key=sort.key==="default" ? (roles.planEnd ? "late":"original") : sort.key;
+    const key=sort.key==="default" ? roles.defaultSort : sort.key;
     const value=r => key===":status" ? r.label : key===":delay" ? r.delay : r.raw[key];
     const ordered=[...visible].sort((a,b) => {
       if (direction) return direction*String(value(a)??"").localeCompare(String(value(b)??""),undefined,{numeric:true});
@@ -784,7 +786,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   const first=monday(today)+(shift-Math.floor(span*.55))*7;
   const move=offset => {setShift(offset);update({selected:null});};
   const sortOptions=Object.entries(g.sorts).filter(([k]) => k==="original" || k==="owner" && roles.owner || k==="status" && roles.hasStatus ||
-    ["late","end","desc"].includes(k) && roles.planEnd).map(([value,label]) => ({value,label}));
+    k==="late" && roles.canDelay || ["end","desc"].includes(k) && roles.planEnd).map(([value,label]) => ({value,label}));
   if (!prefs) return <div className="spg-root" ref={dock.root}><ui.Progress label={t.loading}/></div>;
   return <div className="spg-root" ref={dock.root} data-motion={dock.motion} data-overlay={dock.overlay}
     style={{"--panel":dock.width+"px"}} onKeyDown={e => {
@@ -821,7 +823,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
             <strong>{roles.planEnd?.title}</strong>
             <div className="spg-line"><input type="date" aria-label={g.from} value={f.from} onChange={e => update({from:e.target.value})}/> ~
               <input type="date" aria-label={g.to} value={f.to} onChange={e => update({to:e.target.value})}/></div>
-            <ui.Checkbox label={g.overdue+" · "+today} checked={f.overdue} onCheckedChange={overdue => update({overdue})}/>
+            {roles.canDelay && <ui.Checkbox label={g.overdue+" · "+today} checked={f.overdue} onCheckedChange={overdue => update({overdue})}/>}
             <ui.Button variant="ghost" size="sm" onClick={() => update({from:"",to:"",overdue:false})}>{g.clear}</ui.Button>
           </div>
         </ui.Popover>
@@ -851,7 +853,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
           <span className="spg-clip">{x.title} · {v || t.none}</span> ×</ui.Button>))}
         {f.status.length>1 && f.status.map(v => <ui.Button variant="ghost" key={v} size="sm" onClick={() => changeStatus(actionToggle(f.status,v))}>{label(v)} ×</ui.Button>)}
         {(f.from || f.to) && <ui.Button variant="ghost" size="sm" onClick={() => update({from:"",to:""})}>{f.from} ~ {f.to} ×</ui.Button>}
-        {f.overdue && <ui.Button variant="ghost" size="sm" onClick={() => update({overdue:false})}>{g.overdue} ×</ui.Button>}
+        {roles.canDelay && f.overdue && <ui.Button variant="ghost" size="sm" onClick={() => update({overdue:false})}>{g.overdue} ×</ui.Button>}
       </div>
       {weekly && <Weekly {...common} roles={roles} basis={basis} base={base} first={first} weeks={weeks} selected={f.selected}
         choose={selected => update({selected})} today={today}/>}
@@ -865,7 +867,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
         <span>{g.summary(n)}{group && " · "+group.title+" "+new Set(visible.map(r => r.group)).size}</span>
         {snap.diagnostics?.fetchedAt && <small>{t.fetched} · {new Date(snap.diagnostics.fetchedAt).toLocaleTimeString(g===ACTION_TEXT.en ? "en":"ko")}</small>}
         <div className="spg-push spg-line">
-          <ui.Select compact hideLabel label={g.sort} value={sort.direction ? ":custom":sort.key==="default" ? (roles.planEnd ? "late":"original") : sort.key}
+          <ui.Select compact hideLabel label={g.sort} value={sort.direction ? ":custom":sort.key==="default" ? roles.defaultSort : sort.key}
             options={sort.direction ? [{value:":custom",label:(byKey(sort.key)?.title || (sort.key===":delay" ? g.delay:g.roles.status))+(sort.direction===1?" ↑":" ↓")},...sortOptions]:sortOptions}
             onValueChange={key => {if (key!==":custom") reorder({key});}}/>
           {nav("left",g.prev,() => jump(at-1),!at)}{n ? at+1:0} / {pages}{nav("right",g.next,() => jump(at+1),at+1>=pages)}
@@ -896,8 +898,8 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
           </div>
         </div>
         <div className="spg-title">{selected.action}</div>
-        {(roles.hasStatus || selected.delay>0) && <div className="spg-line">
-          {roles.hasStatus && <Badge r={selected} g={g}/>}
+        {roles.hasStatus && <div className="spg-line">
+          <Badge r={selected} g={g}/>
           {selected.delay>0 && <span className="spi-error">{g.delay} {selected.delay}{g.days}</span>}
         </div>}
         {editing && current ? <IssueEditor key={current.key+":"+current.raw._etag} {...common} roles={roles} row={current.raw} fields={fields} invoke={invoke}

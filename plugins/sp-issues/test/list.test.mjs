@@ -63,6 +63,23 @@ test("원래 상태 값을 유지하고 오늘 마감, 미완료, 완료, 미지
   for (const name of ["Closed","Resolved","Done","반려","종료"]) assert.equal(isClosed(name),true);
 });
 
+test("완료 여부를 모르면 지난 마감도 지연으로 보지 않고 주차별 건수만 센다", () => {
+  const week = monday(today)-7;
+  for (const fields of [[title,due], [title,due,field("StartDate"),field("ActualStart")]]) {
+    const roles = listRoles(fields);
+    assert.equal(roles.hasStatus,false);
+    assert.equal(roles.canDelay,false);
+    assert.equal(roles.defaultSort,"end");
+    const row = listRow({DueDate:"2026-12-26",StartDate:"2026-12-21"},roles,today);
+    assert.equal(row.done,null);
+    assert.equal(row.overdue,false);
+    assert.equal(row.delay,0);
+    assert.deepEqual(weeklyCounts([row],"end",week,1).bars[0],{week,total:1,done:0,overdue:0,rest:0});
+  }
+  assert.equal(listRoles([title,status,due]).defaultSort,"late");
+  assert.equal(listRoles([title]).defaultSort,"original");
+});
+
 test("수정할 수 있는 선택 열에서 완료 값이 분명히 하나일 때만 바로 저장한다", () => {
   assert.equal(completionValue(status),"완료");
   for (const patch of [{editable:false},{type:"Text"},{choices:["접수"]},{choices:["접수","완료 예정"]},

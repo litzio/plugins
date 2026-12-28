@@ -80,13 +80,15 @@
 .spg-footer {color:var(--id-color-text-muted);padding-bottom:var(--space-2);gap:var(--space-4)}
 .spg-detail { flex:1;container-type:inline-size;min-width:0;display:flex;flex-direction:column;gap:var(--space-3);overflow:auto;outline:none;border-left:var(--border-width) solid var(--id-color-border);padding:0 var(--space-1) var(--space-4) var(--space-4); overflow-wrap:anywhere; }
 .spg-detail>* {flex:none}
+.spg-detail:has(>.spi-edit) {padding-bottom:0}
+.spg-detail>.spi-edit {flex-grow:1}
 .spg-dhead {position:sticky;top:0;z-index:2;background:var(--id-color-surface);padding-bottom:var(--space-2);border-bottom:var(--border-width) solid var(--id-color-border-subtle)}
 .spg-dhead button {padding-inline:var(--space-1)}
 .spg-title {font-size:var(--font-size-lg);font-weight:680;line-height:1.4}
 .spg-related {border-top:var(--border-width) solid var(--id-color-border-subtle);padding-top:var(--space-3)}
 .spg-related button {width:100%;margin-top:var(--space-1)}
 .spg-related small {flex-shrink:0;max-width:26%}
-.spg-detail .spi-edit-actions {position:sticky;bottom:0;background:var(--id-color-surface);padding-block:var(--space-2);border-top:var(--border-width) solid var(--id-color-border)}
+.spg-detail .spi-edit-actions {position:sticky;bottom:0;margin-top:auto;background:var(--id-color-surface);padding-block:var(--space-2);border-top:var(--border-width) solid var(--id-color-border)}
 .spg-detail {scroll-padding-block:3rem 4rem}
 .spg-detail .spi-edit-field input {width:100%;min-width:0}
 .spg-detail .spi-edit-field textarea {min-height:4rem;height:5rem}
