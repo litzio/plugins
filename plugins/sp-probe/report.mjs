@@ -7,8 +7,9 @@ export function report({ results, run, version, leftovers }) {
   const rows = results.filter(r => r.state !== "waiting" && r.state !== "running");
   const ok = rows.filter(r => r.state === "ok").length, skipped = rows.filter(r => r.state === "skipped").length;
   const blocked = rows.filter(r => r.state !== "ok" && r.state !== "skipped");
-  const when = run.startedAt.replace("T", " ").replace(/\.\d+Z$/, " UTC");
-  const code = r => /^-?\d+(?:,\s*(?:System|Microsoft)\.[\w.]+)?$/.test(r.code) ? r.code : "";
+  const start = new Date(run.startedAt), two = n => String(n).padStart(2, "0");
+  const when = `${start.getFullYear()}-${two(start.getMonth() + 1)}-${two(start.getDate())} ${two(start.getHours())}:${two(start.getMinutes())}`;
+  const code = r => /^(?:-?\d+|(?:-?\d+, *)?[a-z_][\w.-]*)$/i.test(r.code ?? "") ? r.code : "";
   const left = leftovers.flatMap(([place, names]) => names.map(name =>
     `- ${place} · ${name.startsWith("/") ? "폴더" : "목록"} \`${name.split("/").at(-1)}\``));
   const counts = Object.entries(Object.groupBy(rows, r => r.group)).map(([group, items]) => {

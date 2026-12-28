@@ -3,7 +3,7 @@ export const MY = "https://contoso-my.sharepoint.com/personal/haneul_contoso_com
 const json = (value, status = 200) => new Response(status === 204 ? null : JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 const refuse = (status, message, code = "-2147024891, System.UnauthorizedAccessException") => json({ "odata.error": { code, message: { value: message } } }, status);
 
-export function fakeSharePoint({ override } = {}) {
+export function fakeSharePoint({ override, siteDriveError } = {}) {
   const log = [], files = new Map(), folders = new Set(), lists = new Map(), uploads = new Map();
   const documents = "/personal/haneul_contoso_com/Documents";
   files.set(`${documents}/설계 검토.docx`, Buffer.alloc(2048, 1)); files.set(`${documents}/효율 측정.xlsx`, Buffer.alloc(4096, 2));
@@ -74,6 +74,7 @@ export function fakeSharePoint({ override } = {}) {
       return json({ value: [{ Title: "제목" }] });
     }
     if (/^v2\.0\/drive\/root:.*format=pdf/.test(api + url.search)) return new Response(null, { status: 302, headers: { location: "https://media.example.net/out.pdf?tempauth=x" } });
+    if (site && siteDriveError && api === "v2.0/drive/root/children") return json({ error: { code: siteDriveError, message: "액세스가 거부되었습니다." } }, 403);
     if (api.startsWith("v2.0/")) return json({ value: [{ name: "설계 검토.docx" }] });
     if (api === "search/query") return json({ PrimaryQueryResult: { RelevantResults: { TotalRows: 1284, Table: { Rows: [{ Cells: [{ Key: "Title", Value: "전원 규격" }, { Key: "Filename", Value: "전원 규격.pdf" }, { Key: "PreferredName", Value: "이바다" }] }] } } } });
     if (api.endsWith("GetMyProperties")) return json({ DisplayName: "김하늘", ExtendedManagers: ["i:0#.f|membership|bada@contoso.com"], DirectReports: [], UserProfileProperties: [{}, {}] });

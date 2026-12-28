@@ -360,8 +360,9 @@ test("팀 사이트 주소가 없으면 팀 쓰기 묶음 없이 진단하고 �
 test("결과 복사는 진단 시각, 버전, 안 되는 기능과 전체 표를 담고 이름, 파일명, 주소는 싣지 않는다", async t => {
   const run = setup(t);
   await run.operations.configure({ myUrl: MY, siteUrl: SITE });
-  const view = await run.finish("diagnose", both), text = report(view);
-  assert.ok(text.startsWith(`# SharePoint 진단 · ${view.run.startedAt.slice(0, 19).replace("T", " ")} UTC · 플러그인 0.3.0\n\n가능 70 · 안 됨 2 · 건너뜀 3`));
+  const view = await run.finish("diagnose", both);
+  const text = report({ ...view, run: { startedAt: new Date(2026, 11, 28, 11, 43, 59).toISOString() } });
+  assert.ok(text.startsWith("# SharePoint 진단 · 2026-12-28 11:43 · 플러그인 0.3.0\n\n가능 70 · 안 됨 2 · 건너뜀 3"));
   const failures = text.split("## 안 되는 기능\n\n")[1].split("\n\n## 전체 결과")[0];
   assert.equal(failures.split("\n").length, 2);
   assert.match(failures, /팀 사이트 · 사이트 페이지 목록 · 없음 · HTTP 404/);
@@ -372,6 +373,29 @@ test("결과 복사는 진단 시각, 버전, 안 되는 기능과 전체 표를
   assert.equal(text.split("\n").filter(line => line.startsWith("| ")).length, 77);
   assert.doesNotMatch(text, /김하늘|이바다|contoso|https:|_api|전원 설계팀|설계 검토|효율 측정|\.txt|litzio-sp-probe-/);
   assert.match(report({ ...view, results: [by(view, "base-web")] }), /## 안 되는 기능\n\n없음/);
+});
+
+test("v2.0 거절 코드와 SharePoint 오류 식별자를 안 되는 기능 목록과 전체 표에 모두 복사한다", async t => {
+  const run = setup(t, { siteDriveError: "accessDenied" });
+  await run.operations.configure({ myUrl: MY, siteUrl: SITE });
+  const view = await run.finish("diagnose", { ...both, writeMy: false, writeSite: false });
+  const drive = by(view, "site-drive");
+  assert.equal(drive.code, "accessDenied");
+  for (const code of [drive.code, "notAllowed", "-2147024891, System.UnauthorizedAccessException", "SPQueryThrottledException",
+    "Error_2.read-only", "403, Contoso.Error_Code-3", "-1"]) {
+    const [list, table] = report({ ...view, results: [{ ...drive, code }] }).split("## 전체 결과");
+    assert.ok(list.trimEnd().endsWith(`권한 없음 · HTTP 403 · ${code}`), code);
+    assert.ok(table.includes(`| ${code} |\n`), code);
+  }
+});
+
+test("오류 코드에 주소, 이메일 또는 문장이 있으면 목록과 표에서 비운다", () => {
+  for (const code of [SITE, "haneul@contoso.com", "Access denied", "403, " + MY, "403, haneul@contoso.com", null]) {
+    const result = { group: "팀 사이트", title: "사이트 열기", state: "denied", http: 403, ms: 5, code };
+    const [list, table] = report({ results: [result], run: { startedAt: new Date(0).toISOString() }, version: "0.3.0", leftovers: [] }).split("## 전체 결과");
+    assert.ok(list.trimEnd().endsWith("권한 없음 · HTTP 403"));
+    assert.ok(table.includes("| 팀 사이트 | 사이트 열기 | 권한 없음 | 403 | 5 |  |\n"));
+  }
 });
 
 test("만들기가 403으로 거절되면 뒤 항목과 정리를 건너뛰고 남았다고 하지 않는다", async t => {
