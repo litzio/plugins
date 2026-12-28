@@ -160,8 +160,7 @@
 .spg-badge svg {flex:none}
 .spg-info,.spg-info>* {min-width:0}
 .spg-single:not(.spg-lag) {background:var(--tone);top:calc(50% - var(--space-1))}
-.spg-track .spg-lag {--tone:var(--id-color-danger)}
-.spg-track .spg-single.spg-lag {top:calc(50% - var(--space-1))}
+.spg-track .spg-single.spg-lag {--tone:var(--id-color-danger);top:calc(50% - var(--space-1))}
 .spg-weekly {padding-block:var(--space-2);font-size:var(--font-size-xs)}
 /* Keep the bars under the pointer when a weekly filter is toggled. */
 .spg-main .spg-tags:has(+ .spg-weekly) {display:flex;min-height:var(--size-control-compact)}
