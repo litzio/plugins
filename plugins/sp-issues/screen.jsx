@@ -1,5 +1,6 @@
 import { accepts, cell, completionValue, day, groupable, isoDay, listRoles, listRow, localDate, monday, pad, ROLE_TYPES, systemField, weeklyCounts, weeklyRows } from "./list.mjs";
 import { PersonInput } from "./people.jsx";
+import { Comments, COMMENT_TEXT } from "./comments.jsx";
 import STYLE from "./screen.css";
 
 const TEXT = {
@@ -606,7 +607,12 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   const [shift,setShift] = React.useState(0);
   const [preferredBasis,setBasis] = React.useState("end");
   const [page,setPage] = React.useState(0);
-  const [openKey,setOpenKey] = React.useState(null);
+  const [opened,setOpened] = React.useState(null);
+  const openKey = opened?.key ?? null;
+  const commentSection = React.useRef(null);
+  const [commentCount,setCommentCount] = React.useState("");
+  const comments = t === TEXT.ko ? COMMENT_TEXT.ko : COMMENT_TEXT.en;
+  const commentTitle = comments.title + commentCount;
   const [editing,setEditing] = React.useState(false);
   const [saving,setSaving] = React.useState("");
   const [undo,setUndo] = React.useState({});
@@ -640,7 +646,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
     return save;
   }
   React.useEffect(() => {
-    setOpenKey(null); setEditing(false); setUndo({}); dock.stop();
+    setOpened(null); setEditing(false); setUndo({}); dock.stop();
   }, [reset]);
   const roles=React.useMemo(() => listRoles(fields,prefs?.roles),[fields,prefs?.roles]);
   const basis=roles.created ? preferredBasis:"end";
@@ -720,7 +726,8 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   const size=30,n=sorted.length,pages=Math.ceil(n/size),at=Math.max(0,Math.min(page,pages-1));
   const chunk=sorted.slice(at*size,(at+1)*size);
   const index=sorted.findIndex(r => r.key===openKey);
-  const current=sorted[index] || rows.find(r => r.key===openKey);
+  // A refresh may move the item beyond the list limit. Keep the open draft accessible.
+  const current=sorted[index] || rows.find(r => r.key===openKey) || opened;
   const selected=current || dock.closing;
   const finish=completionValue(roles.status);
   const stage=!current || current.done ? null
@@ -756,10 +763,11 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   }
 
   async function open(r,node) {
+    if (r && !editing && r.key === openKey) return;
     if (locked || !(await discardOk())) return;
     if (node) opener.current=node;
     dock.slide(current,r);
-    setProblem(""); setEditing(false); setOpenKey(r?.key ?? null);
+    setProblem(""); setEditing(false); setCommentCount(""); setOpened(r);
     if (r) {
       const pos=sorted.indexOf(r);
       if (pos>=0 && Math.floor(pos/size)!==at) jump(Math.floor(pos/size));
@@ -921,9 +929,13 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
           </div>
         </div>
         <div className="spg-title">{selected.action}</div>
-        {roles.hasStatus && <div className="spg-line">
-          <Badge r={selected} g={g}/>
+        {(roles.hasStatus || !editing) && <div className="spg-line">
+          {roles.hasStatus && <Badge r={selected} g={g}/>}
           {selected.delay>0 && <span className="spi-error">{g.delay} {selected.delay}{g.days}</span>}
+          {!editing && <ui.Button variant="ghost" size="sm" onClick={() => {
+            commentSection.current?.focus({preventScroll:true});
+            commentSection.current?.scrollIntoView({block:"start"});
+          }}>{commentTitle}</ui.Button>}
         </div>}
         {editing && current ? <IssueEditor key={current.key+":"+current.raw._etag} {...common} roles={roles} row={current.raw} fields={fields} invoke={invoke}
           cache={searchCache} local={local} lock={lock} onDirty={markDirty}
@@ -931,7 +943,9 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
           onSaved={(item,message) => {markDirty(false);setEditing(false);onSaved(item,message);}}/> : <>
           <div className="spg-line">
             {stage?.editable && selected.raw._etag && <ui.Button variant="default" disabled={blocked} onClick={() => changeStage(false)}>{stage===roles.actualStart ? g.begin:g.finish}</ui.Button>}
-            {fields.some(x => x.editable) && <ui.Button variant="ghost" disabled={blocked} onClick={() => {setProblem("");setEditing(true);}}>{t.edit}</ui.Button>}
+            {fields.some(x => x.editable) && <ui.Button variant="ghost" disabled={blocked} onClick={async () => {
+              if (await discardOk()) {setProblem("");setCommentCount("");setEditing(true);}
+            }}>{t.edit}</ui.Button>}
             {!!last?.length && <ui.Button variant="ghost" disabled={blocked} onClick={() => changeStage(true)}>{g.undo}</ui.Button>}
           </div>
           {problem && <div role="alert" className="spi-error">{problem}</div>}
@@ -945,6 +959,9 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
             {siblings.slice(0,8).map(r => <ui.Button variant="ghost" key={r.key} disabled={locked} onClick={() => open(r)}>
               <span className="spg-clip">{r.action}</span><small className="spg-push spg-clip">{r.owner}</small></ui.Button>)}
           </div>}
+          {current && <Comments key={current.key} React={React} ui={ui} t={comments} today={today} invoke={invoke}
+            endpoint={listKey} id={current.key} section={commentSection} title={commentTitle}
+            markDirty={markDirty} onCount={(n,more) => setCommentCount(" "+n+(more ? "+":""))}/>}
         </>}
       </aside>
     </div>}
@@ -1128,17 +1145,17 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
   const [locked,lock] = React.useState(false);
   const [reset,setReset] = React.useState(0);
   const dirty = React.useRef(false);
-  const markDirty = React.useCallback(value => {
-    if (dirty.current === value) return;
-    dirty.current = value;
+  const markDirty = React.useCallback((value, kind = "edit") => {
+    if (!!dirty.current === value) return;
+    dirty.current = value && kind;
     setUnsaved?.(value);
   }, [setUnsaved]);
-  const discardOk = async () => {
+  const discardOk = async (clear = true) => {
     if (locked) return false;
     if (!dirty.current) return true;
     try {
       const ok = await confirm({ title: t.discardTitle, message: t.discardMessage, confirmLabel: t.discard });
-      if (ok) markDirty(false);
+      if (ok && clear) markDirty(false);
       return ok;
     } catch { return false; }
   };
@@ -1197,9 +1214,10 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
   }, []);
 
   async function refresh() {
-    if (!(await discardOk())) return;
-
-    setReset(n=>n+1);
+    if (dirty.current !== "comment") {
+      if (!(await discardOk())) return;
+      setReset(n=>n+1);
+    }
     await loadConfig();
     await poll("refresh");
   }
@@ -1265,11 +1283,11 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
 
   async function switchList(id) {
     if (!id || id === registry?.current) return;
-    if (!(await discardOk())) return;
+    if (!(await discardOk(false))) return;
     clearTimeout(timer.current);
     try {
       setRegistry(await invoke("select-list", { id }));
-
+      markDirty(false);
       setSnap(null);
       setError(null);
       setProbe(null);
@@ -1325,11 +1343,12 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
     </ui.Popover>
   </>;
   const details = snap?.list?.title ? `${snap.list.title} · ${t.count(rows.length)}` : undefined;
+  const keepDetail = rows.length || (snap?.fields && dirty.current === "comment");
 
   function body() {
-    if (!rows.length && running) return <ui.Progress label={snap?.message || t.loading} />;
+    if (!keepDetail && running) return <ui.Progress label={snap?.message || t.loading} />;
     if (!rows.length && busy === "signin") return <ui.Progress label={t.browserWaiting} />;
-    if (!rows.length && error) {
+    if (!keepDetail && error) {
       return <ui.InPlaceStatus tone={authProblem ? "info" : "error"}>
         <div>
           <div>{error.message}</div>
@@ -1365,7 +1384,7 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
           else { setManaging(false); setNotes([]); }
         }
       }} onSelect={switchList} />
-      {error && !!rows.length && <div role="alert" className="spi-error">{error.message}</div>}
+      {error && !!keepDetail && <div role="alert" className="spi-error">{error.message}</div>}
       {diag?.truncated && <div className="spi-error">{t.truncated}</div>}
       {!first && body()}
       {diagnosing && <ui.Dialog open title={t.probe} onOpenChange={setDiagnosing} actions={<ui.Button variant="ghost" onClick={() => setDiagnosing(false)}>{t.close}</ui.Button>}>

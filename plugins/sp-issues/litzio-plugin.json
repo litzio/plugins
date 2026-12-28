@@ -1,8 +1,8 @@
 {
   "id": "local.sp-issues",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "name": "SharePoint 이슈",
-  "description": "SharePoint 목록을 REST API로 읽어 목록·일정·주차별로 보여 주고 기존 이슈를 수정합니다. 기본값은 Windows 회사 계정으로 Edge 전용 프로필에서 자동 로그인하며, 쿠키·Bearer 토큰·Entra 앱 로그인도 고를 수 있습니다. Litzio SDK 0.63.0+",
+  "description": "SharePoint 목록을 REST API로 읽어 목록·일정·주차별로 보여 주고 이슈 수정과 댓글 읽기·쓰기를 지원합니다. 기본값은 Windows 회사 계정으로 Edge 전용 프로필에서 자동 로그인하며, 쿠키·Bearer 토큰·Entra 앱 로그인도 고를 수 있습니다. Litzio SDK 0.63.0+",
   "icon": "ListTodo",
   "entry": "host.mjs",
   "screen": "screen.jsx",
@@ -242,6 +242,69 @@
           "state",
           "message"
         ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "comments",
+      "version": 1,
+      "title": "이슈 댓글 읽기",
+      "effect": "read",
+      "scope": "host",
+      "assistant": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "endpoint": { "type": "string", "minLength": 1 },
+          "id": { "type": "integer", "minimum": 1 },
+          "cursor": { "type": "string", "minLength": 1 }
+        },
+        "required": [
+          "endpoint",
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "comments": {
+            "type": "array",
+            "items": { "type": "object" }
+          },
+          "cursor": { "type": "string" },
+          "error": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "add-comment",
+      "version": 1,
+      "title": "이슈에 댓글 달기",
+      "effect": "write",
+      "scope": "host",
+      "assistant": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "endpoint": { "type": "string", "minLength": 1 },
+          "id": { "type": "integer", "minimum": 1 },
+          "text": { "type": "string", "minLength": 1 }
+        },
+        "required": [
+          "endpoint",
+          "id",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "comment": { "type": "object" },
+          "error": { "type": "string" }
+        },
         "additionalProperties": false
       }
     },

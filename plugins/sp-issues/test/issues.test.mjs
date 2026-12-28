@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { mergeComments } from "../comments.mjs";
 
 // 리치오 없이 실행한다. 시험 중에는 로그인 창도 실제로 열 수 없다.
 registerHooks({ resolve(name, context, next) {
@@ -22,7 +23,7 @@ function setup(t, { settings = { authMode: "cookie" }, next, failure } = {}) {
   const row = { Id: 1, Title: "일정 확인", "odata.etag": '"1"' };
   t.mock.method(globalThis, "fetch", async (url, init) => {
     const headers = new Headers(init.headers);
-    calls.push({ url, headers, redirect: init.redirect });
+    calls.push({ url, headers, redirect: init.redirect, method: init.method, body: init.body });
     if (failure) return failure();
     if (url.includes("/fields?")) return Response.json({ value: [{ InternalName: "Title", TypeAsString: "Text" }] });
     if (url.endsWith("/contextinfo")) return Response.json({ FormDigestValue: "digest" });
@@ -148,6 +149,141 @@ test("서버가 오류에 쿠키를 포함해도 진단 결과로 전달하지 �
   const result = await op.probe();
   assert.equal(result.httpStatus, 500);
   assert.ok(!JSON.stringify(result).includes(cookie));
+});
+
+const target = { endpoint:api, id:1 };
+const commentsUrl = api + "(1)/Comments";
+const expandedUrl = commentsUrl + "?$expand=replies";
+
+test("상세에서만 댓글을 읽고, 멘션·답글과 한 번만 푼 이스케이프를 글자로 돌려준다", async t => {
+  const { op, calls } = setup(t, { failure: () => {
+    if (!calls.at(-1).url.includes("/Comments")) return Response.json({value:[]});
+    if (calls.at(-1).url === expandedUrl) return Response.json({ value:[
+      { id:1, createdDate:"2026-12-27T00:00:00Z", text:"첫 글" },
+      { id:"2", createdDate:"2026-12-28T00:00:00Z", author:{name:"행사 운영",email:"hidden"},
+        text:"@mention{1} @mention{0} @mention{2}\n&lt;script&gt; &amp;lt; &#39; &#x22; &#99999999;",
+        mentions:[{name:"접수"},{name:"안내"}], replies:{results:[{text:"<script>확인</script>"}]} },
+    ], "odata.nextLink":"?start=2" });
+    return Response.json({ d:{results:[{id:1},{id:3,createdDate:"?",mentions:{}}]} });
+  } });
+  await op["add-list"]({url:page});
+  await finish(() => op.items());
+  assert.ok(calls.every(c => !c.url.includes("/Comments")));
+  const first = await op.comments(target);
+  assert.equal(calls.at(-1).url,expandedUrl);
+  assert.equal(calls.at(-1).method,"GET");
+  assert.equal(calls.at(-1).headers.get("cookie"),cookie);
+  assert.equal(first.comments[1].author,"행사 운영");
+  assert.equal(first.comments[1].text,"@안내 @접수 @mention{2}\n<script> &lt; ' \" &#99999999;");
+  assert.equal(first.comments[1].replies[0].text,"<script>확인</script>");
+  assert.ok(!JSON.stringify(first).includes("hidden"));
+  const second = await op.comments({...target,cursor:first.cursor});
+  assert.equal(calls.at(-1).url,commentsUrl+"?start=2");
+  assert.deepEqual(mergeComments(first.comments,second.comments).map(r => r.id),["2","1","3"]);
+  assert.equal(second.comments[1].created,null);
+  assert.equal((await op.comments({...target,id:2,cursor:first.cursor})).error,"invalid_page");
+});
+
+test("첫 쪽의 답글 확장만 400에서 한 번 되돌리고 다음 쪽 주소는 그대로 쓴다", async t => {
+  const next = commentsUrl + "?start=3";
+  const { op, calls } = setup(t,{failure:() => {
+    if (calls.length === 2) return Response.json({value:[{id:1,replyCount:2}],"@odata.nextLink":next});
+    return new Response(null,{status:400});
+  }});
+  await op["add-list"]({url:page});
+  const first = await op.comments(target);
+  assert.equal(first.comments[0].missingReplies,2);
+  assert.deepEqual(calls.map(c => c.url),[expandedUrl,commentsUrl]);
+  assert.deepEqual(await op.comments({...target,cursor:first.cursor}),{error:"failed"});
+  assert.deepEqual(calls.map(c => c.url),[expandedUrl,commentsUrl,next]);
+  assert.deepEqual(await op.comments(target),{error:"failed"});
+  assert.deepEqual(calls.slice(3).map(c => c.url),[expandedUrl,commentsUrl]);
+  assert.ok(calls.every(c => c.method==="GET"));
+});
+
+test("답글 수가 정수이고 받은 답글보다 많을 때만 차이를 안내한다", async t => {
+  const replies = [{text:"입구 오른쪽입니다."}];
+  const { op } = setup(t,{failure:() => Response.json({value:[
+    {replyCount:3,replies:{results:replies}}, {replyCount:1,replies}, {replyCount:0,replies},
+    {replies}, {replyCount:null}, {replyCount:"3",replies}, {replyCount:1.5}, {replyCount:2,replies:[]},
+  ]})});
+  await op["add-list"]({url:page});
+  const { comments } = await op.comments(target);
+  assert.deepEqual(comments.map(c => c.missingReplies),[2,0,0,0,0,0,0,2]);
+  assert.equal(comments[0].replies[0].text,replies[0].text);
+});
+
+test("댓글은 서버가 반환한 같은 출처의 다음 페이지만 허용한다", async t => {
+  const other = commentsUrl.replace(".com/",".com:8443/");
+  const { op, calls } = setup(t,{failure:() => Response.json({value:[], "@odata.nextLink":other})});
+  await op["add-list"]({url:page});
+  assert.deepEqual(await op.comments(target),{error:"invalid_page"});
+  assert.deepEqual(await op.comments({...target,cursor:other}),{error:"invalid_page"});
+  assert.deepEqual(calls.map(c => c.url),[expandedUrl]);
+});
+
+test("빈 댓글을 거절하고 digest를 기다리는 동안 목록이 바뀌어도 처음 항목에 한 번만 쓴다", async t => {
+  const text = "행사장 확인\n완료";
+  const started = Promise.withResolvers(), digest = Promise.withResolvers();
+  const { op, calls } = setup(t,{failure:() => {
+    if (calls.at(-1).url.endsWith("/contextinfo")) { started.resolve(); return digest.promise; }
+    return Response.json({id:3,text,author:{name:"행사 안내"}},{status:201});
+  }});
+  await op["add-list"]({url:page});
+  const post = text => op["add-comment"]({...target,text});
+  for (const input of [""," \n\t",null]) assert.equal((await post(input)).error,"empty");
+  assert.equal(calls.length,0);
+  const pending = post(text);
+  await started.promise;
+  await op["add-list"]({url:page.replace("Tasks","Notes"),select:true});
+  digest.resolve(Response.json({FormDigestValue:"digest"}));
+  assert.equal((await pending).comment.text,text);
+  assert.equal((await post(text)).error,"changed");
+  assert.deepEqual(calls.map(c => c.url),[site+"/_api/contextinfo",commentsUrl]);
+  assert.ok(calls.every(c => c.method==="POST" && c.headers.get("cookie")===cookie && c.redirect==="manual"));
+  assert.equal(calls[1].headers.get("x-requestdigest"),"digest");
+  assert.deepEqual(JSON.parse(calls[1].body),{text});
+});
+
+test("권한·미지원·시간 초과를 구별하고 불확실한 쓰기를 재시도하거나 오류에 내용을 싣지 않는다", async t => {
+  let status;
+  const { op, calls } = setup(t,{failure:() => {
+    if (calls.at(-1).url.endsWith("/contextinfo")) return Response.json({FormDigestValue:"digest"});
+    if (!status) throw new DOMException("행사 안내","TimeoutError");
+    return Response.json({text:"행사 안내",author:{name:"행사 운영"}},{status});
+  }});
+  await op["add-list"]({url:page});
+  for (const [code,error] of [[401,"auth"],[403,"forbidden"],[404,"unavailable"],[0,"timeout"],[500,"failed"]]) {
+    status = code;
+    const readStart = calls.length;
+    assert.deepEqual(await op.comments(target),{error});
+    assert.deepEqual(calls.slice(readStart).map(c => c.url),[expandedUrl]);
+    const before = calls.length;
+    assert.deepEqual(await op["add-comment"]({...target,text:"행사 안내"}),{error:!status || status===500 ? "uncertain" : error});
+    assert.equal(calls.slice(before).filter(c => c.url===commentsUrl).length,1);
+  }
+});
+
+test("댓글 쓰기에서 400을 받아도 확장이나 재시도 없이 한 번만 보낸다", async t => {
+  const { op, calls } = setup(t,{failure:() => calls.at(-1).url.endsWith("/contextinfo")
+    ? Response.json({FormDigestValue:"digest"}) : new Response(null,{status:400})});
+  await op["add-list"]({url:page});
+  assert.deepEqual(await op["add-comment"]({...target,text:"접수대 확인"}),{error:"rejected"});
+  assert.deepEqual(calls.map(c => c.url),[site+"/_api/contextinfo",commentsUrl]);
+});
+
+test("digest 시간 초과는 미전송이며 POST 응답을 해석할 수 없으면 저장 여부를 단정하지 않는다", async t => {
+  const { op, calls } = setup(t,{failure:() => {
+    if (calls.length === 1) throw new DOMException("행사 안내","TimeoutError");
+    if (calls.at(-1).url.endsWith("/contextinfo")) return Response.json({FormDigestValue:"digest"});
+    return new Response("행사 안내",{status:201,headers:{"content-type":"application/json"}});
+  }});
+  await op["add-list"]({url:page});
+  const post = () => op["add-comment"]({...target,text:"행사 안내"});
+  assert.deepEqual(await post(),{error:"rejected"});
+  assert.equal(calls.length,1);
+  assert.deepEqual(await post(),{error:"uncertain"});
+  assert.equal(calls.filter(c => c.url===commentsUrl).length,1);
 });
 
 test("사람 열에서 ID와 연락처를 구분하고 추가 속성을 지원하지 않으면 기존 표시 이름 조회로 돌아간다", async t => {
