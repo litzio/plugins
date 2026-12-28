@@ -218,7 +218,7 @@ function IssueEditor({ React, ui, t, g, roles, row, fields, invoke, onSaved, onC
 }
 
 const ACTION_COLORS = { OnTrack_Comp:"success", OnTrack_Start:"accent-blue", Delay_Start:"warning", Delay_End:"danger",
-  OnTrack_Wait:"text-muted", Delay_Expect:"accent", "No Plan":"text-muted" };
+  OnTrack_Wait:"text-muted", "No Plan":"text-muted" };
 const actionColor = s => "var(--id-color-" + ACTION_COLORS[s] + ")";
 const actionShort = d => d ? d.slice(5).replace("-", ".") : "—";
 const actionToggle = (a, v) => a.includes(v) ? a.filter(x => x !== v) : [...a, v];
@@ -277,7 +277,7 @@ const ACTION_TEXT = {
     delay:"지연", pending:"미완료", rate:"완료율", plan:"계획", actual:"실제", from:"마감일 하한", to:"마감일 상한",
     overdue:"마감 넘김", invalid:"시작일이 종료일보다 늦습니다.", reset:"전체 초기화", hint:"전체 열 검색", clear:"선택 해제",
     sort:"정렬", prev:"이전", next:"다음", sorts:{late:"지연 우선",end:"마감일 빠른 순",desc:"마감일 늦은 순",owner:"담당자순",status:"상태순",original:"기본 순서"},
-    labels:{ Delay_End:"마감 지남", Delay_Start:"시작 늦음", OnTrack_Start:"진행", OnTrack_Wait:"예정", OnTrack_Comp:"완료", Delay_Expect:"지연 예상", "No Plan":"계획 없음" },
+    labels:{ Delay_End:"마감 지남", Delay_Start:"시작 늦음", OnTrack_Start:"진행", OnTrack_Wait:"예정", OnTrack_Comp:"완료", "No Plan":"계획 없음" },
     check:"데이터 확인", noWarnings:"확인할 항목이 없습니다.", noPlan:"날짜 없음", noGroup:"구분 미지정", today:"오늘", week:"주", thisWeek:"이번 주",
     more:"더 보기", none:"조건에 맞는 항목이 없습니다.", empty:"등록된 항목이 없습니다.", outside:"현재 조건 밖", days:"일", other:"같은 과제의 항목",
     begin:"시작 처리", finish:"완료 처리", undo:"되돌리기", previous:"이전 항목", following:"다음 항목", info:"목록 정보", fold:"묶음 모두 접기 또는 펼치기",
@@ -294,7 +294,7 @@ const ACTION_TEXT = {
     delay:"Delayed", pending:"Open", rate:"Completion", plan:"Plan", actual:"Actual", from:"Due from", to:"Due through",
     overdue:"Past due", invalid:"The start date is after the end date.", reset:"Reset all", hint:"Search all columns", clear:"Clear selection",
     sort:"Sort", prev:"Previous", next:"Next", sorts:{late:"Delays first",end:"Due first",desc:"Due last",owner:"Owner",status:"Status",original:"Default order"},
-    labels:{ Delay_End:"Past due", Delay_Start:"Late start", OnTrack_Start:"Active", OnTrack_Wait:"Planned", OnTrack_Comp:"Done", Delay_Expect:"At risk", "No Plan":"No plan" },
+    labels:{ Delay_End:"Past due", Delay_Start:"Late start", OnTrack_Start:"Active", OnTrack_Wait:"Planned", OnTrack_Comp:"Done", "No Plan":"No plan" },
     check:"Check data", noWarnings:"No issues found.", noPlan:"Missing dates", noGroup:"Missing group", today:"Today", week:"w", thisWeek:"This week",
     more:"More", none:"No matching items.", empty:"No items yet.", outside:"Outside current filters", days:"d", other:"Same task",
     begin:"Start", finish:"Complete", undo:"Undo", previous:"Previous item", following:"Next item", info:"List information", fold:"Collapse or expand groups",

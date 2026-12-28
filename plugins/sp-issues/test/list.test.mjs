@@ -47,7 +47,6 @@ test("실제 날짜 쌍은 상태 열보다 우선하고 시작 지연과 마감
   assert.equal(row({DueDate:"2026-12-27"}).overdue,true);
   assert.equal(row({"실제 종료일":today}).done,true);
   assert.equal(row({시작일:null}).status,"No Plan");
-  assert.equal(row({DueDate:"2029-01-01"}).status,"Delay_Expect");
 });
 
 test("원래 상태 값을 유지하고 오늘 마감, 미완료, 완료, 미지정을 구분한다", () => {

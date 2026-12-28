@@ -83,7 +83,6 @@ export const cell = (row, f) => f?.type === "DateTime" ? localDate(row[f.key], f
 function dateStatus(r, today) {
   if (r.actualEnd) return "OnTrack_Comp";
   if (!r.start || !r.end) return "No Plan";
-  if (r.end > "2028-12-31") return "Delay_Expect";
   if (!r.actualStart) return r.start < today ? "Delay_Start" : "OnTrack_Wait";
   return r.end < today ? "Delay_End" : "OnTrack_Start";
 }
