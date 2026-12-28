@@ -112,7 +112,7 @@ export function Comments({ React, ui, invoke, endpoint, id, t, today, title, sec
     }
     const updated = [result.comment, ...rows];
     setRows(updated);
-    onCount(updated.length, cursor);
+    onCount(updated.length, cursor, true);
     change("");
   }
 

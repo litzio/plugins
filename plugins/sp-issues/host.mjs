@@ -602,6 +602,7 @@ export function activate(context) {
       const choices = Array.isArray(f.Choices) ? f.Choices : Array.isArray(f.Choices?.results) ? f.Choices.results : null;
       out.push({ name, key: f.EntityPropertyName || name, title: f.Title || name, type,
         editable: !f.ReadOnlyField && !SYSTEM_FIELDS.has(name) && EDITABLE.has(type),
+        ...(type.startsWith("User") && { allowGroups: f.SelectionMode === 1 }),
         required: Boolean(f.Required), choices, fillIn: Boolean(f.FillInChoice),
         dateOnly: type === "DateTime" ? f.DisplayFormat === 0 : undefined, richText: type === "Note" ? Boolean(f.RichText) : undefined });
     }
@@ -617,7 +618,8 @@ export function activate(context) {
       if (PEOPLE.test(f.type) && expand) {
         select.push(`${f.key}/Title`);
         expansions.push(f.key);
-        if (f.type === "User") select.push(`${f.key}Id`);
+        if (f.type.startsWith("User")) select.push(`${f.key}Id`);
+        if (contacts && f.type.startsWith("User")) select.push(f.key + "/Name");
         if (contacts && f.type === "User" && f.editable) select.push(`${f.key}/EMail`, `${f.key}/Department`);
       } else if (PEOPLE.test(f.type)) {
         select.push(`${f.key}Id`);
@@ -637,7 +639,23 @@ export function activate(context) {
       const raw = f.name === "ID" ? (item.Id ?? item.ID)
         : PEOPLE.test(f.type) && !expanded ? item[`${f.key}Id`] : item[f.key];
       row[f.key] = display(f, raw, expanded);
-      if (f.type === "User") row._users[f.key] = item[`${f.key}Id`] ?? null;
+      if (f.type.startsWith("User")) {
+        const many = f.type === "UserMulti";
+        const array = v => Array.isArray(v) ? v : v?.results || (v == null ? [] : [v]);
+        const ids = array(item[f.key + "Id"]);
+        const people = expanded ? array(raw) : [];
+        const members = Array.from({length:Math.max(ids.length, people.length)}, (_, i) => {
+          const person = people[i];
+          const id = person?.Id ?? ids[i];
+          const login = person?.Name;
+          const group = person?.IsGroup || (person?.PrincipalType != null && ![1,"User"].includes(person.PrincipalType))
+            || /^c:/i.test(login) || (f.allowGroups && !login && !person?.EMail && person?.PrincipalType == null);
+          return { id:Number.isSafeInteger(id) && id > 0 ? id : null, name:person?.Title || "", group:!!group };
+        });
+        row._members ??= {};
+        row._members[f.key] = members;
+        if (!many) row._users[f.key] = members[0]?.id ?? null;
+      }
       if (f.type === "User" && f.editable && expanded && raw?.Title) {
         row._contacts ??= {};
         row._contacts[f.key] = { email: raw.EMail || "", department: raw.Department || "" };
@@ -671,7 +689,7 @@ export function activate(context) {
 
   async function readItems(endpoint, headers, fields, max, stats, warnings) {
     let expanded = true;
-    let contacts = fields.some(f => f.type === "User" && f.editable);
+    let contacts = fields.some(f => f.type.startsWith("User"));
     let next = `${endpoint.itemsApi}?${itemQuery(fields, true, false, contacts)}`;
     const rows = [];
     let pages = 0;
@@ -757,6 +775,7 @@ export function activate(context) {
     const cfg = cfgOf();
     const endpoint = parseEndpoint(cfg.itemsUrl);
     const headers = await authHeaders(cfg, endpoint);
+    if (cfgOf().itemsUrl !== cfg.itemsUrl) return loadView();
     const browserMode = cfg.authMode === "browser";
     if (!headers && !(browserMode && !browserJob)) throw authMissing(cfg);
     const run = load.run + 1;
@@ -843,6 +862,37 @@ export function activate(context) {
     digest = { web: endpoint.web, value: info?.FormDigestValue, expiresAt: Date.now() + (seconds - 120) * 1000, cookie: marker };
     if (!digest.value) throw new PluginPublicError("sharepoint_error", "SharePoint 쓰기 확인 값(Request Digest)을 받지 못했습니다.");
     return digest.value;
+  }
+
+  // These optional reads never affect the list snapshot or its load status.
+  async function workInfo({ endpoint: expected }, counts) {
+    const cfg = cfgOf();
+    const endpoint = parseEndpoint(cfg.itemsUrl);
+    const source = snapshot;
+    if (endpoint.display !== expected || source?.list.endpoint !== expected) return {};
+    const headers = await authHeaders(cfg, endpoint);
+    if (!headers) return {};
+    const stats = { requests: 0, ms: 0, timeout: 6000 };
+    if (!counts) {
+      const user = await sp(endpoint.web + "/_api/web/currentuser?$select=Id", headers, stats);
+      return Number.isSafeInteger(user?.Id) && user.Id > 0 ? { id:user.Id } : {};
+    }
+    const ids = new Set(source.items.map(r => r._id));
+    const result = {};
+    let left = ids.size;
+    let url = endpoint.itemsApi + "?$select=Id,OData__CommentCount&$orderby=Id desc&$top=" + left;
+    while (left && url) {
+      const data = await sp(url, headers, stats);
+      if (!data?.value?.length) break;
+      for (const item of data.value.slice(0,left)) {
+        const raw = item.OData__CommentCount;
+        const n = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : raw;
+        if (ids.has(item.Id) && Number.isSafeInteger(n) && n >= 0) result[item.Id] = n;
+      }
+      left = Math.max(0, left - data.value.length);
+      url = nextPage(data, endpoint);
+    }
+    return { counts:result };
   }
 
   // Keep continuation URLs inside the Host. Only accept a cursor issued for this item.
@@ -967,27 +1017,36 @@ export function activate(context) {
   async function runUpdate(job, input) {
     const cfg = cfgOf();
     const endpoint = parseEndpoint(cfg.itemsUrl);
+    const source = snapshot?.list.endpoint === endpoint.display ? snapshot : null;
+    const checkTarget = () => {
+      if (input.endpoint !== undefined && (input.endpoint !== endpoint.display || cfgOf().itemsUrl !== cfg.itemsUrl)) {
+        throw new PluginPublicError("changed", "목록이 바뀌었습니다. 이슈를 다시 여세요.");
+      }
+    };
+    checkTarget();
     const headers = await writeAuth(cfg, endpoint);
     const stats = { requests: 0, ms: 0, lastStatus: null, timeout: 6000 };
-    const fields = snapshot?.fields || await readFields(endpoint, headers, stats);
+    const fields = source?.fields || await readFields(endpoint, headers, stats);
     const { payload, users } = toPayload(fields, input.values);
     const requestDigest = await formDigest(endpoint, headers, stats);
     const json = { ...headers, "Content-Type": "application/json;odata=nometadata", "X-RequestDigest": requestDigest };
     for (const user of users) {
+      checkTarget();
       const ensured = await sp(`${endpoint.web}/_api/web/ensureuser`, json, stats,
         { method: "POST", body: JSON.stringify({ logonName: user.login }) });
       if (!Number.isInteger(ensured?.Id)) throw new PluginPublicError("unknown_user", "할당할 사람을 SharePoint에서 찾지 못했습니다.");
       payload[`${user.key}Id`] = ensured.Id;
     }
+    checkTarget();
     job.message = "SharePoint에 저장 중";
     await sp(`${endpoint.listApi}/items(${input.id})`, { ...json, "X-HTTP-Method": "MERGE", "IF-MATCH": input.etag }, stats,
       { method: "POST", body: JSON.stringify(payload) });
     job.saved = true;
-    const expanded = snapshot?.diagnostics?.expanded !== false;
-    const item = await sp(`${endpoint.listApi}/items(${input.id})?${itemQuery(fields, expanded, true, snapshot?.diagnostics?.contacts)}`,
+    const expanded = source?.diagnostics?.expanded !== false;
+    const item = await sp(`${endpoint.listApi}/items(${input.id})?${itemQuery(fields, expanded, true, source?.diagnostics?.contacts)}`,
       { ...headers, Accept: "application/json;odata=minimalmetadata" }, stats);
     const row = toRow(item, fields, expanded);
-    if (snapshot) snapshot = { ...snapshot, items: snapshot.items.map(r => (r._id === row._id ? row : r)) };
+    if (snapshot?.list.endpoint === endpoint.display) snapshot = { ...snapshot, items: snapshot.items.map(r => (r._id === row._id ? row : r)) };
     return row;
   }
 
@@ -998,11 +1057,12 @@ export function activate(context) {
       throw new PluginPublicError("no_changes", "values에 바꿀 필드를 하나 이상 넣으세요.");
     }
     for (const [id, job] of updates) if (job.state !== "running" && Date.now() - job.at > 600000) updates.delete(id);
-    if ([...updates.values()].some(job => job.state === "running" && job.itemId === input.id)) {
+    const target = cfgOf().itemsUrl;
+    if ([...updates.values()].some(job => job.state === "running" && job.target === target && job.itemId === input.id)) {
       throw new PluginPublicError("busy", "이 이슈를 저장하는 중입니다. 끝난 뒤 다시 시도하세요.");
     }
     const id = `u${Date.now().toString(36)}${++updateSeq}`;
-    const job = { id, itemId: input.id, state: "running", message: "저장 준비 중", at: Date.now(), saved: false };
+    const job = { id, target, itemId: input.id, state: "running", message: "저장 준비 중", at: Date.now(), saved: false };
     updates.set(id, job);
     runUpdate(job, input).then(row => {
       Object.assign(job, { state: "succeeded", message: `#${input.id} 이슈를 저장했습니다.`, result: { item: row } });
@@ -1324,6 +1384,8 @@ export function activate(context) {
         return loadView();
       },
       refresh: async input => { await ready(); return refresh(input); },
+      "current-user": async input => { await ready(); return workInfo(input, false).catch(() => ({})); },
+      "comment-counts": async input => { await ready(); return workInfo(input, true).catch(() => ({})); },
       comments: async input => { await ready(); return itemComments(input); },
       "add-comment": async input => { await ready(); return itemComments(input, true); },
       "update-item": async input => { await ready(); return startUpdate(input); },
