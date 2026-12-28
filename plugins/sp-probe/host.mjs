@@ -2,25 +2,34 @@ import { join } from "node:path";
 import { PluginPublicError } from "@litzio/plugin-sdk";
 import { READ, Skip, WRITE } from "./checks.mjs";
 import { createClient, ProbeError, sameTenant, targets, verify, webOf } from "./client.mjs";
+import { findAccounts } from "./accounts.mjs";
 import { createLogin } from "./login.mjs";
 
 const SAMPLE = 6000, CALL_LIMIT = 200_000;
 const publicMessage = error => error instanceof PluginPublicError || error instanceof ProbeError ? error.message : "예상하지 못한 응답이라 처리하지 못했습니다.";
 
-export function activate(context, { login = createLogin(join(context.dataDirectory, "edge-profile"), verify) } = {}) {
+export function activate(context, { login = createLogin(join(context.dataDirectory, "edge-profile"), verify), find = findAccounts } = {}) {
   const client = createClient(login);
   let target = null, loaded, run = { kind: null, running: false, startedAt: null, finishedAt: null, leftover: [] }, disposed = false;
   let signing = { running: false, message: "" }, call = { id: null, state: "not_found", message: "호출 기록이 없습니다." }, sequence = 0;
   const results = new Map();
 
-  const ready = () => loaded ??= Promise.resolve(context.storage.get("target")).then(saved => {
+  let multiple = false;
+  async function discover() {
+    try { return await find(); } catch { return { my: [], sites: [] }; }
+  }
+  const ready = () => loaded ??= Promise.resolve(context.storage.get("target")).then(async saved => {
     try { if (saved) target = { ...targets(saved), ...saved }; } catch {}
+    if (target) return;
+    const { my } = await discover();
+    multiple = my.length > 1;
+    if (my.length === 1) await configure({ myUrl: my[0] });
   });
   const required = () => { if (!target) throw new PluginPublicError("target", "먼저 내 OneDrive 주소를 넣으세요."); return target; };
   const blank = check => ({ id: check.id, group: check.group, title: check.title, unlisted: !!check.unlisted, state: "waiting", summary: "", method: "GET", url: null, http: null, ms: null, code: null, sample: null });
   const view = () => ({
     target: target && { myUrl: target.myUrl, siteUrl: target.siteUrl, my: target.my, site: target.site },
-    run, signing, signedIn: !!target && client.signedIn(target.my),
+    multiple, run, signing, signedIn: !!target && client.signedIn(target.my),
     results: [...READ, ...WRITE].map(check => results.get(check.id) ?? blank(check)),
   });
 
@@ -116,7 +125,7 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
     return view();
   }
 
-  // 리치오가 실행하지 않고 읽을 수 있도록 작업 이름을 그대로 적는다. login은 화면 전용이라 신분증에 선언하지 않는다.
+  // 리치오가 실행하지 않고 읽을 수 있도록 작업 이름을 그대로 적는다. login과 accounts는 화면 전용이라 신분증에 선언하지 않는다.
   return {
     operations: {
       results: async () => { await ready(); return view(); },
@@ -125,6 +134,7 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
       "run-write": async () => { await ready(); return start("write"); },
       call: async input => { await ready(); return startCall(input); },
       "call-status": input => input?.id === call.id ? call : { id: String(input?.id ?? ""), state: "not_found", message: "호출 기록이 없습니다." },
+      accounts: async () => discover(),
       login: async () => { await ready(); return openLogin(); },
     },
     status: () => ({ available: true, message: "준비됨" }),

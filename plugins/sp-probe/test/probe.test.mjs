@@ -14,7 +14,7 @@ function setup(t, options = {}, signIn = async () => "FedAuth=a") {
   const server = fakeSharePoint(options), signed = [], kept = new Map();
   t.mock.method(globalThis, "fetch", server.fetch);
   const login = { signIn: (...args) => { signed.push(args); return signIn(...args); }, dispose() {} };
-  const plugin = activate({ dataDirectory: ".", storage: { get: async key => kept.get(key), set: async (key, value) => { kept.set(key, value); } } }, { login });
+  const plugin = activate({ dataDirectory: ".", storage: { get: async key => kept.get(key), set: async (key, value) => { kept.set(key, value); } } }, { login, find: options.find ?? (() => ({ my: [], sites: [] })) });
   const { operations } = plugin;
   const finish = async name => { await operations[name]({}); for (;;) { const view = await operations.results({}); if (!view.run.running) return view; await new Promise(done => setTimeout(done, 5)); } };
   return { ...server, signed, kept, operations, finish };
@@ -123,4 +123,64 @@ test("주소만 저장하고 쿠키는 저장하지 않는다", async t => {
   await run.finish("run");
   assert.deepEqual([...run.kept.keys()], ["target"]);
   assert.doesNotMatch(JSON.stringify([...run.kept]), /FedAuth/);
+});
+
+const { addresses } = await import("../accounts.mjs");
+const second = MY.replace("haneul", "bada");
+const account = url => ({ ServiceEndpointUri: url + "/_api" });
+const library = (url, LibraryType) => ({ UrlNamespace: url + "/Documents/", LibraryType });
+
+test("업무 계정 주소를 우선하고 중복과 공유받은 OneDrive를 제외한다", () => {
+  assert.deepEqual(addresses([account(MY), account(MY), library(second, "mysite")]).my, [MY]);
+  assert.deepEqual(addresses([library(second), library(second, "shared")]).my, []);
+});
+
+test("빈 Business1이면 mysite만 쓰고 개인용 계정은 제외한다", () => {
+  assert.deepEqual(addresses([{}, { ServiceEndpointUri: "" }, library(MY, "mysite")]).my, [MY]);
+  assert.deepEqual(addresses([library("https://d.docs.live.net", "personal")]), { my: [], sites: [] });
+});
+
+test("깨진 값은 건너뛰고 팀 사이트는 경로로 골라 조직을 구분한다", () => {
+  const team = SITE.replace("sites", "teams"), other = SITE.replace("contoso", "contoso2");
+  const found = addresses([null, account("bad"), account(MY + "/%"), account(SITE), library(MY, "mysite"),
+    library(SITE), library(SITE + "/docs"), library(team, "mysite"), library(other)]);
+  assert.deepEqual(found, { my: [MY], sites: [SITE, team, other] });
+  assert.deepEqual(found.sites.filter(site => sameTenant(MY, site)), [SITE, team]);
+});
+
+test("업무 계정 하나면 run이 바로 읽고 팀 사이트는 저장하지 않는다", async t => {
+  let calls = 0;
+  const run = setup(t, { find: () => { calls++; return addresses([account(MY), library(SITE)]); } });
+  const view = await run.finish("run");
+  assert.equal(by(view, "base-web").state, "ok");
+  assert.equal(view.target.site, null);
+  assert.deepEqual(run.kept.get("target"), { myUrl: MY, siteUrl: "" });
+  assert.equal(calls, 1);
+});
+
+test("업무 계정이 여럿이면 고르지 않고 주소 창에서 다시 찾는다", async t => {
+  let rows = [account(MY), account(second)];
+  const run = setup(t, { find: () => addresses(rows) });
+  const view = await run.operations.results({});
+  assert.equal(view.multiple, true);
+  assert.equal(view.target, null);
+  await assert.rejects(run.operations.run({}), { code: "target" });
+  rows = [account(second)];
+  assert.deepEqual((await run.operations.accounts({})).my, [second]);
+  assert.equal(run.kept.size, 0);
+});
+
+test("저장된 주소가 자동으로 찾은 주소보다 우선한다", async t => {
+  const run = setup(t, { find: () => addresses([account(second)]) });
+  run.kept.set("target", { myUrl: MY, siteUrl: SITE });
+  assert.equal((await run.operations.results({})).target.my, MY);
+  assert.deepEqual((await run.operations.accounts({})).my, [second]);
+  assert.equal((await run.operations.results({})).target.site, SITE);
+});
+
+test("찾기에 실패해도 주소를 직접 넣을 수 있다", async t => {
+  const run = setup(t, { find: async () => { throw new Error("찾기 실패"); } });
+  assert.equal((await run.operations.results({})).target, null);
+  assert.deepEqual(await run.operations.accounts({}), { my: [], sites: [] });
+  assert.equal((await run.operations.configure({ myUrl: MY })).target.my, MY);
 });

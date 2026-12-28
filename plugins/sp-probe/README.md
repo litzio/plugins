@@ -8,7 +8,7 @@ Windows와 Microsoft Edge, 플러그인 SDK 0.58.0 이상을 포함한 리치오
 
 1. 리치오의 **설정 → 플러그인 → 기타 배포처 → 다른 방식으로 추가 → GitHub에서 추가…**를 연다.
 2. `https://github.com/litzio/plugins/tree/main/plugins/sp-probe`를 넣고 등록·신뢰·활성화한다. CLI에서는 `litzio plugins install <주소>`를 쓴다.
-3. 작업 막대에서 **SharePoint API 확인**을 열고 **주소 넣기**에 브라우저에서 연 OneDrive 주소를 붙여 넣는다. 팀 사이트 주소는 선택이다.
+3. 작업 막대에서 **SharePoint API 확인**을 연다. 업무용 OneDrive를 하나 찾으면 바로 **읽기 확인**을 누른다. 여러 개이거나 찾지 못하면 **주소 넣기**에서 고르거나 브라우저 주소를 붙여 넣는다. 팀 사이트는 **주소**에서 같은 조직의 사이트를 선택하거나 직접 넣을 수 있다.
 
 ## 화면에서 할 수 있는 일
 
@@ -23,7 +23,8 @@ Windows와 Microsoft Edge, 플러그인 SDK 0.58.0 이상을 포함한 리치오
 
 - 플러그인 전용 Edge 프로필로 Windows 계정에 자동 로그인하고, SharePoint 로그인 쿠키를 읽어 요청에 쓴다. 자동 로그인이 안 되면 **로그인 창 열기**로 직접 로그인한다. 조직의 정책이 Edge 원격 제어나 이런 로그인 방식을 막을 수 있으니 조직의 규정을 먼저 확인한다.
 - 쿠키는 메모리에만 두고 같은 조직의 `sharepoint.com`에만 보낸다. 전용 프로필에는 Edge의 로그인 상태가 남으며, 플러그인을 제거하면 함께 지워진다.
-- 저장하는 값은 입력한 주소 두 개뿐이다. 확인 결과는 리치오를 끄면 사라진다.
+- Windows에서 `HKCU\Software\Microsoft\OneDrive\Accounts\Business*`의 `ServiceEndpointUri`로 내 OneDrive를 찾는다. `HKCU\Software\SyncEngines\Providers\OneDrive\*`의 `UrlNamespace`에서 팀 사이트를 찾고, 업무 계정 주소가 없을 때만 `LibraryType`이 `mysite`인 주소를 내 OneDrive 후보로 쓴다. 주소 창을 열 때마다 다시 찾는다.
+- 자동으로 정했거나 직접 저장한 OneDrive 주소와 선택한 팀 사이트 주소만 저장한다. 다음부터는 저장한 주소가 우선이다. 확인 결과는 리치오를 끄면 사라진다.
 - 로그인한 계정의 권한으로만 접근한다. 비서도 확인과 GET 호출을 할 수 있으며, 그때는 응답 내용이 비서에게 전달된다.
 
 ## 검증 범위

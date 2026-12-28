@@ -1,7 +1,8 @@
 import { PluginPublicError } from "@litzio/plugin-sdk";
+import { sameTenant } from "./tenant.mjs";
+export { sameTenant };
 
 const TIMEOUT = 20_000;
-const tenantOf = host => host.split(".")[0].replace(/-(my|admin)$/, "");
 const JSON_TYPE = "application/json;odata=nometadata";
 
 /** 주소창이나 공유 링크에서 복사한 주소를 사이트 주소로 줄인다. */
@@ -22,8 +23,6 @@ export function targets({ myUrl, siteUrl }) {
   if (site && !sameTenant(my, site)) throw new PluginPublicError("url", "OneDrive와 같은 회사의 사이트 주소를 넣으세요.");
   return { my, site };
 }
-
-export const sameTenant = (a, b) => tenantOf(new URL(a).hostname) === tenantOf(new URL(b).hostname);
 
 /** state: denied 권한 없음, missing 없음, login 로그인 필요, failed 그 밖의 실패 */
 export class ProbeError extends Error {
