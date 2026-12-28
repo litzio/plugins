@@ -81,20 +81,21 @@ export const cell = (row, f) => f?.type === "DateTime" ? localDate(row[f.key], f
   : f ? String(row[f.key] ?? "").trim() : "";
 
 function dateStatus(r, today) {
-  if (r.actualEnd) return "OnTrack_Comp";
+  if (r.done) return "OnTrack_Comp";
+  if (r.overdue) return "Delay_End";
   if (!r.start || !r.end) return "No Plan";
-  if (r.end > "2028-12-31") return "Delay_Expect";
   if (!r.actualStart) return r.start < today ? "Delay_Start" : "OnTrack_Wait";
-  return r.end < today ? "Delay_End" : "OnTrack_Start";
+  return "OnTrack_Start";
 }
 
 export function listRow(raw, roles, today) {
   const r = { raw, key: raw._id, action: cell(raw, roles.title), owner: cell(raw, roles.owner),
     start: cell(raw, roles.planStart), end: cell(raw, roles.planEnd), created: cell(raw, roles.created),
     actualStart: cell(raw, roles.actualStart), actualEnd: cell(raw, roles.actualEnd) };
-  r.status = roles.dated ? dateStatus(r, today) : cell(raw, roles.status);
-  r.done = roles.dated ? !!r.actualEnd : roles.status ? isClosed(r.status) : null;
+  const status = cell(raw, roles.status);
+  r.done = roles.dated ? !!r.actualEnd : roles.status ? isClosed(status) : null;
   r.overdue = r.done === false && !!r.end && r.end < today;
+  r.status = roles.dated ? dateStatus(r, today) : status;
   const lateStart = roles.dated && r.status === "Delay_Start";
   r.delay = lateStart || r.overdue ? day(today) - day(lateStart ? r.start : r.end) : 0;
   r.icon = roles.dated ? r.status : r.done ? "OnTrack_Comp" :

@@ -47,7 +47,59 @@ test("실제 날짜 쌍은 상태 열보다 우선하고 시작 지연과 마감
   assert.equal(row({DueDate:"2026-12-27"}).overdue,true);
   assert.equal(row({"실제 종료일":today}).done,true);
   assert.equal(row({시작일:null}).status,"No Plan");
-  assert.equal(row({DueDate:"2029-01-01"}).status,"Delay_Expect");
+});
+
+test("어제·오늘·내일 마감에서 시작 기록과 무관하게 마감 지남을 먼저 판정한다", () => {
+  const roles=listRoles(full);
+  const yesterday="2026-12-27", tomorrow="2026-12-29";
+  const rows=[];
+  for (const ActualStart of [null,"2026-12-26"]) {
+    for (const DueDate of [yesterday,today,tomorrow]) {
+      const r=listRow({시작일:"2026-12-25",ActualStart,DueDate},roles,today);
+      const overdue=DueDate===yesterday;
+      const status=overdue ? "Delay_End" : ActualStart ? "OnTrack_Start" : "Delay_Start";
+      assert.equal(r.status,status);
+      assert.equal(r.icon,status);
+      assert.equal(r.overdue,overdue);
+      assert.equal(r.delay,overdue ? 1 : ActualStart ? 0 : 3);
+      rows.push(r);
+    }
+  }
+  const done=listRow({DueDate:yesterday,"실제 종료일":today},roles,today);
+  assert.equal(done.status,"OnTrack_Comp");
+  assert.equal(done.delay,0);
+  assert.equal(done.overdue,false);
+  rows.push(done);
+  assert.equal(rows.filter(r => r.delay>0).length,4);
+  const first=monday(yesterday);
+  const {bars}=weeklyCounts(rows,"end",first,2);
+  assert.deepEqual(bars.map(b => [b.total,b.overdue,b.rest,b.done]),[[3,2,0,1],[4,0,4,0]]);
+  assert.deepEqual(weeklyRows(rows,"end",{week:first,part:"overdue"}),rows.filter(r => r.overdue));
+});
+
+test("계획 날짜가 하나뿐이면 지난 마감만 지연으로 센다", () => {
+  const roles=listRoles(full);
+  for (const ActualStart of [null,today]) {
+    for (const [시작일,DueDate,late] of [["2026-12-25",null,false],[null,"2026-12-26",true],
+      [null,today,false],[null,"2026-12-29",false]]) {
+      const r=listRow({시작일,DueDate,ActualStart},roles,today);
+      assert.equal(r.status,late ? "Delay_End" : "No Plan");
+      assert.equal(r.overdue,late);
+      assert.equal(r.delay,late ? 2 : 0);
+    }
+  }
+});
+
+test("먼 미래의 계획도 시작과 마감이 지난 일수로 판정한다", () => {
+  const roles=listRoles(full);
+  const raw={시작일:"2029-12-30",DueDate:"2030-01-02"};
+  assert.equal(listRow(raw,roles,today).status,"OnTrack_Wait");
+  assert.equal(listRow(raw,roles,raw.시작일).status,"OnTrack_Wait");
+  assert.equal(listRow(raw,roles,"2030-01-01").status,"Delay_Start");
+  assert.equal(listRow({...raw,ActualStart:raw.시작일},roles,raw.DueDate).status,"OnTrack_Start");
+  const past=listRow(raw,roles,"2030-01-03");
+  assert.equal(past.status,"Delay_End");
+  assert.equal(past.delay,1);
 });
 
 test("원래 상태 값을 유지하고 오늘 마감, 미완료, 완료, 미지정을 구분한다", () => {

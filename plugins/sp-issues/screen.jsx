@@ -1,6 +1,8 @@
 import { accepts, cell, completionValue, day, groupable, isoDay, listRoles, listRow, localDate, monday, pad, ROLE_TYPES, systemField, weeklyCounts, weeklyRows } from "./list.mjs";
 import { PersonInput } from "./people.jsx";
 import { Comments, COMMENT_TEXT } from "./comments.jsx";
+import { columnLayout, headerSort, listColumns, withColumns } from "./columns.mjs";
+import { columnActions, ColumnPicker, COLUMN_TEXT, Ledger } from "./columns.jsx";
 import STYLE from "./screen.css";
 
 const TEXT = {
@@ -216,7 +218,7 @@ function IssueEditor({ React, ui, t, g, roles, row, fields, invoke, onSaved, onC
 }
 
 const ACTION_COLORS = { OnTrack_Comp:"success", OnTrack_Start:"accent-blue", Delay_Start:"warning", Delay_End:"danger",
-  OnTrack_Wait:"text-muted", Delay_Expect:"accent", "No Plan":"text-muted" };
+  OnTrack_Wait:"text-muted", "No Plan":"text-muted" };
 const actionColor = s => "var(--id-color-" + ACTION_COLORS[s] + ")";
 const actionShort = d => d ? d.slice(5).replace("-", ".") : "—";
 const actionToggle = (a, v) => a.includes(v) ? a.filter(x => x !== v) : [...a, v];
@@ -226,9 +228,11 @@ function filterValues(r,field) {
   return field.type.includes("Multi") ? value.split(", ") : [value];
 }
 
-function ActionFilter({ React, ui, title, values, selected, change, display, t, g }) {
-  const [anchor, setAnchor] = React.useState(null);
+function ActionFilter({ React, ui, title, values, selected, change, display, t, g, popup }) {
+  const local = React.useState(null);
+  const [anchor, setAnchor] = popup || local;
   const [q, setQ] = React.useState("");
+  React.useEffect(() => {if (!anchor) setQ("");},[anchor]);
   return <>
     <ui.Button variant="ghost" size="sm" aria-expanded={!!anchor} className={selected.length ? "spg-active" : ""} onClick={e => { setQ(""); setAnchor(e.currentTarget); }}>{title}{selected.length ? ` · ${selected.length}` : ""} ▾</ui.Button>
     <ui.Popover label={title} anchor={anchor} open={!!anchor} onOpenChange={open => { if (!open) setAnchor(null); }}>
@@ -273,7 +277,7 @@ const ACTION_TEXT = {
     delay:"지연", pending:"미완료", rate:"완료율", plan:"계획", actual:"실제", from:"마감일 하한", to:"마감일 상한",
     overdue:"마감 넘김", invalid:"시작일이 종료일보다 늦습니다.", reset:"전체 초기화", hint:"전체 열 검색", clear:"선택 해제",
     sort:"정렬", prev:"이전", next:"다음", sorts:{late:"지연 우선",end:"마감일 빠른 순",desc:"마감일 늦은 순",owner:"담당자순",status:"상태순",original:"기본 순서"},
-    labels:{ Delay_End:"마감 지남", Delay_Start:"시작 늦음", OnTrack_Start:"진행", OnTrack_Wait:"예정", OnTrack_Comp:"완료", Delay_Expect:"지연 예상", "No Plan":"계획 없음" },
+    labels:{ Delay_End:"마감 지남", Delay_Start:"시작 늦음", OnTrack_Start:"진행", OnTrack_Wait:"예정", OnTrack_Comp:"완료", "No Plan":"계획 없음" },
     check:"데이터 확인", noWarnings:"확인할 항목이 없습니다.", noPlan:"날짜 없음", noGroup:"구분 미지정", today:"오늘", week:"주", thisWeek:"이번 주",
     more:"더 보기", none:"조건에 맞는 항목이 없습니다.", empty:"등록된 항목이 없습니다.", outside:"현재 조건 밖", days:"일", other:"같은 과제의 항목",
     begin:"시작 처리", finish:"완료 처리", undo:"되돌리기", previous:"이전 항목", following:"다음 항목", info:"목록 정보", fold:"묶음 모두 접기 또는 펼치기",
@@ -290,7 +294,7 @@ const ACTION_TEXT = {
     delay:"Delayed", pending:"Open", rate:"Completion", plan:"Plan", actual:"Actual", from:"Due from", to:"Due through",
     overdue:"Past due", invalid:"The start date is after the end date.", reset:"Reset all", hint:"Search all columns", clear:"Clear selection",
     sort:"Sort", prev:"Previous", next:"Next", sorts:{late:"Delays first",end:"Due first",desc:"Due last",owner:"Owner",status:"Status",original:"Default order"},
-    labels:{ Delay_End:"Past due", Delay_Start:"Late start", OnTrack_Start:"Active", OnTrack_Wait:"Planned", OnTrack_Comp:"Done", Delay_Expect:"At risk", "No Plan":"No plan" },
+    labels:{ Delay_End:"Past due", Delay_Start:"Late start", OnTrack_Start:"Active", OnTrack_Wait:"Planned", OnTrack_Comp:"Done", "No Plan":"No plan" },
     check:"Check data", noWarnings:"No issues found.", noPlan:"Missing dates", noGroup:"Missing group", today:"Today", week:"w", thisWeek:"This week",
     more:"More", none:"No matching items.", empty:"No items yet.", outside:"Outside current filters", days:"d", other:"Same task",
     begin:"Start", finish:"Complete", undo:"Undo", previous:"Previous item", following:"Next item", info:"List information", fold:"Collapse or expand groups",
@@ -366,64 +370,19 @@ function displayCell(row, field, g) {
   return cell(row,field);
 }
 
-function Ledger({ React, ui, g, chunk, rowProps, roles, fields, width, sort, reorder }) {
-  const columns = [];
-  const add = (key,label,size,render) => columns.push({key,label,size,render});
-  const used = new Set();
-  const single = (field, size, render) => {
-    if (!field || used.has(field)) return;
-    used.add(field);
-    add(field.key,field.title,size, render || (r => {
-      const text = displayCell(r.raw,field,g);
-      return <span className="spg-wrap" title={text}>{text || "—"}</span>;
-    }));
-  };
-  if (roles.hasStatus) {
-    add(":status",roles.dated ? g.roles.status : roles.status.title,110,r => <Badge r={r} g={g}/>);
-    if (!roles.dated) used.add(roles.status);
+function ledgerCell({kind,field,second},r,g) {
+  if (kind==="status") return <Badge r={r} g={g}/>;
+  if (kind==="delay") return r.delay ? <b style={{color:actionColor(r.overdue?"Delay_End":"Delay_Start")}}>{r.delay}{g.days}</b> : "—";
+  if (kind==="title") return <strong className="spg-wrap" title={r.action}>{r.action}</strong>;
+  if (kind==="owner") return <Owner r={r} g={g}/>;
+  if (kind==="task") return <><span className="spg-clip" title={cell(r.raw,field)}>{cell(r.raw,field)}</span>
+    {second && <small className="spg-clip">{cell(r.raw,second)}</small>}</>;
+  if (second) {
+    const start=cell(r.raw,second), end=cell(r.raw,field);
+    return <span className="spg-clip" title={(start || "—")+" ~ "+(end || "—")}>{actionShort(start)} ~ {actionShort(end)}</span>;
   }
-  if (roles.canDelay) add(":delay",g.delay,74,r => r.delay ? <b style={{color:actionColor(r.overdue?"Delay_End":"Delay_Start")}}>{r.delay}{g.days}</b> : "—");
-  const title = roles.title || fields.find(f => f.key==="ID");
-  single(title,195,r => <strong className="spg-wrap" title={r.action}>{r.action}</strong>);
-  single(roles.owner,126,r => <Owner r={r} g={g}/>);
-  if (roles.task) {
-    single(roles.task,176,r => <><span className="spg-clip" title={cell(r.raw,roles.task)}>{cell(r.raw,roles.task)}</span>
-      {roles.kpi && <small className="spg-clip">{cell(r.raw,roles.kpi)}</small>}</>);
-    if (roles.kpi) used.add(roles.kpi);
-  }
-  function dates(a,b,label) {
-    if (!a || !b) {single(a || b,120); return;}
-    used.add(a); used.add(b);
-    add(b.key,label,145,r => {
-      const start=cell(r.raw,a), end=cell(r.raw,b);
-      return <span className="spg-clip" title={(start || "—")+" ~ "+(end || "—")}>{actionShort(start)} ~ {actionShort(end)}</span>;
-    });
-  }
-  dates(roles.planStart,roles.planEnd,g.plan);
-  dates(roles.actualStart,roles.actualEnd,g.actual);
-  for (const f of [...fields].sort((a,b) => Number(systemField(a))-Number(systemField(b)))) {
-    if (f.key!=="ID") single(f, f.type==="Note" ? 230 : 136);
-  }
-  let budget = width-16;
-  const shown = columns.filter(c => {
-    if (c.key!==title?.key && budget < c.size + (c.key===":status" || c.key===":delay" ? 160 : 0)) return false;
-    budget -= c.size; return true;
-  });
-  const weight = c => c.key === title?.key ? 3 : c.size>=170 ? 1 : 0;
-  const spare = Math.max(0,budget) / (shown.reduce((sum,c) => sum + weight(c),0) || 1);
-  return <table className="spg-ledger">
-    <thead><tr>{shown.map(c => {
-      const direction = sort.key===c.key ? sort.direction : 0;
-      return <th key={c.key} aria-sort={direction ? direction===1 ? "ascending":"descending" : "none"}
-        style={{width:c.key===title?.key ? undefined:c.size+weight(c)*spare}}>
-        <ui.Button size="sm" variant="ghost" title={c.label+" · "+g.sort} onClick={() => reorder({key:c.key,direction:direction===1 ? -1:1})}>
-          <span className="spg-clip">{c.label}</span>{direction===1 ? "↑":direction ? "↓":""}</ui.Button>
-      </th>;
-    })}</tr></thead>
-    <tbody>{chunk.map(r => <tr key={r.key} {...rowProps(r)}>
-      {shown.map(c => <td key={c.key}>{c.render(r)}</td>)}
-    </tr>)}</tbody>
-  </table>;
+  const text = displayCell(r.raw,field,g);
+  return <span className="spg-wrap" title={text}>{text || "—"}</span>;
 }
 
 function Timeline({ React, ui, g, chunk, rowProps, roles, group, now, first, weeks, folded, setFolded }) {
@@ -590,11 +549,14 @@ function usePanel(React, storage, report) {
 
 const INITIAL = { query:"", filters:{}, status:[], tab:"all", from:"", to:"", overdue:false, selected:null };
 function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk, review, setReview, storage,
-  lock, locked, reset, muted, mapping, setMapping, caches }) {
+  lock, locked, reset, muted, mapping, setMapping, caches, writes }) {
   const {fields}=snap;
   const listKey = snap.list.endpoint;
   const [prefs,setPrefs] = React.useState(null);
-  const writes=React.useRef(Promise.resolve());
+  const [draftColumns,setDraftColumns]=React.useState(undefined);
+  const [columnError,setColumnError]=React.useState(false);
+  const statusPopup=React.useState(null);
+  const text=g===ACTION_TEXT.en ? COLUMN_TEXT.en : COLUMN_TEXT.ko;
   const [problem,setProblem] = React.useState("");
   const report = err => setProblem(err.message || t.saveFailed);
   const [f,setF] = React.useState(INITIAL);
@@ -629,7 +591,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   React.useEffect(() => {
     alive.current=true;
     const timer=setInterval(() => setToday(localDate(new Date())),60000);
-    storage.get("listViews").then(all => {
+    writes.current.then(() => storage.get("listViews")).then(all => {
       if (alive.current) setPrefs(all?.[listKey] || {});
     }).catch(err => {report(err);setPrefs({});});
 
@@ -638,9 +600,10 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   async function savePrefs(patch) {
     const save = writes.current.then(async () => {
       const all = await storage.get("listViews");
-      const next = {...all?.[listKey], ...patch};
+      const previous = all?.[listKey];
+      const next = typeof patch==="function" ? patch(previous) : {...previous, ...patch};
       await storage.set("listViews",{...all,[listKey]:next});
-      if (alive.current) setPrefs(next);
+      if (alive.current && typeof patch!=="function") setPrefs(next);
     });
     writes.current = save.catch(() => {});
     return save;
@@ -649,6 +612,13 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
     setOpened(null); setEditing(false); setUndo({}); dock.stop();
   }, [reset]);
   const roles=React.useMemo(() => listRoles(fields,prefs?.roles),[fields,prefs?.roles]);
+  const columns=React.useMemo(() => listColumns(fields,roles,g),[fields,roles,g]);
+  const layout=columnLayout(columns,draftColumns===undefined ? prefs?.columns?.list : draftColumns);
+  const actions=columnActions(layout,value => {
+    setDraftColumns(value);
+    savePrefs(previous => withColumns(previous,"list",value))
+      .then(() => setColumnError(false),() => setColumnError(true));
+  });
   const basis=roles.created ? preferredBasis:"end";
   const available={list:true,timeline:!!(roles.planStart && roles.planEnd),weekly:!!roles.planEnd};
   const view=available[prefs?.view] ? prefs.view:"list";
@@ -712,8 +682,8 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
     ? weeklyRows(base,basis,f.selected) : base,[weekly,f.selected,base,basis]);
   const sorted=React.useMemo(() => {
     const {direction}=sort;
-    const key=sort.key==="default" ? roles.defaultSort : sort.key;
-    const value=r => key===":status" ? r.label : key===":delay" ? r.delay : r.raw[key];
+    const key=!direction && sort.key==="default" ? roles.defaultSort : sort.key;
+    const value=r => key===":status" || (!roles.dated && key===roles.status?.key) ? r.label : key===":delay" ? r.delay : r.raw[key];
     const ordered=[...visible].sort((a,b) => {
       if (direction) return direction*String(value(a)??"").localeCompare(String(value(b)??""),undefined,{numeric:true});
       if (key==="original") return 0;
@@ -797,8 +767,17 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   const warnings=review ? rows.filter(r => (roles.planStart && !r.start) || (roles.planEnd && !r.end) || (roles.group && !cell(r.raw,roles.group))) : [];
   const siblings=selected && roles.task && cell(selected.raw,roles.task) ? rows.filter(r => r.key!==openKey &&
     [roles.task,roles.group,roles.kpi].every(x => cell(r.raw,x)===cell(selected.raw,x))) : [];
-  const byKey=k => fields.find(x => x.key===k);
-  const width=dock.space-(current && !dock.overlay ? dock.width:0);
+  function filterFor(c) {
+    const active=[c.field,c.second].some(x => x && f.filters[x.key]?.length);
+    if (c.kind==="status") return {type:"status",active:active || f.status.length || ["pending","closed"].includes(f.tab)};
+    if (c.kind==="plan" && roles.planEnd) return {type:"period",active:active || when};
+    return c.field && {field:c.field,active};
+  }
+  function openFilter(filter,anchor) {
+    if (filter.type==="status") statusPopup[1](anchor);
+    else if (filter.type==="period") setPeriod(anchor);
+    else setColumn({anchor,key:filter.field.key});
+  }
   const common={React,ui,g,t};
   const quick=[...new Set([roles.owner,roles.task,roles.kpi,roles.group,...fields.filter(x => /Choice/.test(x.type) && x!==roles.status && x!==roles.title)])].filter(Boolean).slice(0,4);
   const setFilter=(x,v) => update({filters:{...f.filters,[x.key]:v}});
@@ -820,6 +799,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   return <div className="spg-root" ref={dock.root} data-motion={dock.motion} data-overlay={dock.overlay}
     style={{"--panel":dock.width+"px"}} onKeyDown={e => {
       if (current && e.key==="Escape" && !e.defaultPrevented && !e.nativeEvent.isComposing && !period && !column && !review && !mapping) {
+        if (statusPopup[0] || e.currentTarget.querySelector(':is(.spg-picker,.spg-options)[aria-expanded="true"]')) return;
         e.stopPropagation();open(null);
       }
     }}>
@@ -845,7 +825,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
         <label className="spg-search"><Glyph name="search"/><ui.Input compact aria-label={g.hint} placeholder={g.hint}
           value={f.query} onChange={e => update({query:e.target.value})}/></label>
         {quick.map(filter)}
-        {roles.hasStatus && <ActionFilter {...common} title={g.roles.status} values={labels} selected={f.status} display={label} change={changeStatus}/>}
+        {roles.hasStatus && <ActionFilter {...common} popup={statusPopup} title={g.roles.status} values={labels} selected={f.status} display={label} change={changeStatus}/>}
         {roles.planEnd && <ui.Button variant="ghost" size="sm" className={when ? "spg-active":""} onClick={e => setPeriod(e.currentTarget)}>{roles.planEnd.title} ▾</ui.Button>}
         <ui.Popover label={g.roles.planEnd} anchor={period} open={!!period} onOpenChange={o => {if (!o) setPeriod(null);}}>
           <div className="spg-period">
@@ -856,12 +836,13 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
             <ui.Button variant="ghost" size="sm" onClick={() => update({from:"",to:"",overdue:false})}>{g.clear}</ui.Button>
           </div>
         </ui.Popover>
-        <ui.Button variant="ghost" size="sm" onClick={e => setColumn(e.currentTarget)}>{g.columns} ▾</ui.Button>
-        <ui.Popover label={g.columns} anchor={column} open={!!column} onOpenChange={o => {if (!o) setColumn(null);}}>
-          <ColumnMenu {...common} fields={fields} rows={rows} filters={f.filters} setFilter={setFilter}/>
+        <ui.Button variant="ghost" size="sm" onClick={e => setColumn({anchor:e.currentTarget})}>{g.columns} ▾</ui.Button>
+        <ui.Popover label={g.columns} anchor={column?.anchor || null} open={!!column} onOpenChange={o => {if (!o) setColumn(null);}}>
+          <ColumnMenu {...common} key={column?.key} initial={column?.key} fields={fields} rows={rows} filters={f.filters} setFilter={setFilter}/>
         </ui.Popover>
         {group && <GroupMenu {...common} groups={groups} group={group} rows={scope} filters={f.filters} setFilter={setFilter}
           change={v => {savePrefs({group:v}).catch(report);jump(0);}}/>}
+        {!timeline && <ColumnPicker {...common} text={text} layout={layout} actions={actions}/>}
         {(filtered || weekly) && <ui.Button variant="ghost" size="sm" style={filtered ? undefined:{visibility:"hidden"}} onClick={resetFilters}>{g.reset}</ui.Button>}
         {(timeline || weekly) && <div className="spg-line spg-push">
           {weekly && roles.created && <ui.Select compact hideLabel label={g.basis} value={basis}
@@ -875,6 +856,7 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
           {nav("right",g.next,() => move(shift+1))}
         </div>}
       </div>
+      {columnError && <div role="alert" className="spi-error">{text.failed}</div>}
       {problem && !current && <div role="alert" className="spi-error">{problem}</div>}
       {f.from && f.to && f.from>f.to && <span className="spi-error" role="alert">{g.invalid}</span>}
       <div className="spg-line spg-tags">
@@ -892,14 +874,15 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
         {!n ? <ui.EmptyState title={rows.length ? g.none:g.empty} action={filtered ? <ui.Button variant="ghost" onClick={resetFilters}>{g.reset}</ui.Button>:null}/> :
           timeline ? <Timeline {...common} chunk={chunk} rowProps={rowProps} roles={roles} group={group} now={day(today)} first={first}
             weeks={duration} folded={folded} setFolded={setFolded}/> :
-          <Ledger {...common} chunk={chunk} rowProps={rowProps} roles={roles} fields={fields} width={width} sort={sort} reorder={reorder}/>}
+          <Ledger {...common} text={text} layout={layout} actions={actions} chunk={chunk} rowProps={rowProps}
+            scroll={scroll} sort={headerSort(sort,roles)} reorder={reorder} filterFor={filterFor} openFilter={openFilter} render={(c,r) => ledgerCell(c,r,g)}/>}
       </div>
       <div className="spg-line spg-footer">
         <span>{g.summary(n)}{group && " · "+group.title+" "+new Set(visible.map(r => r.group)).size}</span>
         {snap.diagnostics?.fetchedAt && <small>{t.fetched} · {new Date(snap.diagnostics.fetchedAt).toLocaleTimeString(g===ACTION_TEXT.en ? "en":"ko")}</small>}
         <div className="spg-push spg-line">
           <ui.Select compact hideLabel label={g.sort} value={sort.direction ? ":custom":sort.key==="default" ? roles.defaultSort : sort.key}
-            options={sort.direction ? [{value:":custom",label:(byKey(sort.key)?.title || (sort.key===":delay" ? g.delay:g.roles.status))+(sort.direction===1?" ↑":" ↓")},...sortOptions]:sortOptions}
+            options={sort.direction ? [{value:":custom",label:(sort.direction===1?"↑ ":"↓ ")+(columns.find(c => c.key===sort.key)?.label || g.sort)},...sortOptions]:sortOptions}
             onValueChange={key => {if (key!==":custom") reorder({key});}}/>
           {nav("left",g.prev,() => jump(at-1),!at)}{n ? at+1:0} / {pages}{nav("right",g.next,() => jump(at+1),at+1>=pages)}
         </div>
@@ -968,8 +951,8 @@ function ListView({ React, ui, t, g, snap, invoke, onSaved, markDirty, discardOk
   </div>;
 }
 
-function ColumnMenu({ React, ui, fields, t, g, rows, filters, setFilter }) {
-  const [key,choose]=React.useState(fields[0]?.key);
+function ColumnMenu({ React, ui, fields, t, g, rows, filters, setFilter, initial }) {
+  const [key,choose]=React.useState(initial || fields[0]?.key);
   const [q,search]=React.useState("");
   const field=fields.find(f => f.key===key) || fields[0];
   const selected=filters[key] || [];
@@ -1138,6 +1121,7 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
   const t = TEXT[language] || TEXT.en;
   const [mapping, setMapping] = React.useState(false);
   const cache = React.useRef(new Map());
+  const writes = React.useRef(Promise.resolve());
   const g = ACTION_TEXT[language] || ACTION_TEXT.en;
   const [anchor,setAnchor] = React.useState(null);
   const [review,setReview] = React.useState(false);
@@ -1359,7 +1343,7 @@ export default function Screen({ React, ui, invoke, storage, language, confirm, 
     }
     if (!snap?.fields) return <ui.EmptyState title={t.noData} />;
     return <ListView key={snap.list.endpoint} React={React} ui={ui} t={t} snap={snap} invoke={invoke}
-        mapping={mapping} setMapping={setMapping} caches={cache.current}
+        mapping={mapping} setMapping={setMapping} caches={cache.current} writes={writes}
         storage={storage} g={g} review={review} setReview={setReview} lock={lock} locked={locked} reset={reset} muted={waiting}
         markDirty={markDirty} discardOk={discardOk}
         onSaved={(item, message) => {
