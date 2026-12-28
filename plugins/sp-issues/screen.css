@@ -93,7 +93,7 @@
 .spg-detail .spi-edit-field input {width:100%;min-width:0}
 .spg-detail .spi-edit-field textarea {min-height:4rem;height:5rem}
 .spg-detail .spi-edit-actions {z-index:1}
-.spg-detail .spi-edit-actions [role=alert] {flex-basis:100%;overflow-wrap:anywhere}
+.spg-detail .spi-edit-actions :is([role=alert],.spi-no-etag) {flex-basis:100%;min-width:0;overflow-wrap:anywhere;max-height:min(8rem,20vh);overflow:auto}
 .spg-timeline {--fixed:clamp(29rem,36cqw,37rem)}
 .spg-thead,.spg-time {display:grid;grid-template-columns:var(--fixed) minmax(0,1fr);border-bottom:var(--border-width) solid var(--id-color-border-subtle)}
 .spg-thead {min-height:2.5rem}

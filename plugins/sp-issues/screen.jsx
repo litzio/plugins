@@ -202,11 +202,11 @@ function IssueEditor({ React, ui, t, g, roles, row, fields, invoke, onSaved, onC
 
   return <div className="spi-edit">
     <FieldGroups React={React} g={g} fields={editable} roles={roles} render={control} editing/>
-    <ui.FieldError id={errorId}>{error || null}</ui.FieldError>
-    {!row._etag && <span className="spi-muted">{t.noEtag}</span>}
     <div className="spi-edit-actions">
+      {!row._etag ? <span id={errorId} className="spi-muted spi-no-etag">{t.noEtag}</span>
+        : error && <div id={errorId} role="alert" className="spi-error">{error}</div>}
       <ui.Button variant="default" onClick={save} disabled={unpicked || !changed.length || Boolean(saving) || !row._etag}
-        aria-invalid={error ? true : undefined} aria-describedby={error ? errorId : undefined}>{t.save}</ui.Button>
+        aria-invalid={error ? true : undefined} aria-describedby={error || !row._etag ? errorId : undefined}>{t.save}</ui.Button>
       <ui.Button variant="ghost" onClick={onCancel} disabled={Boolean(saving)}>{t.cancel}</ui.Button>
       {saving && <ui.Status variant="plain" tone="progress" label={saving} />}
       {!saving && changed.length > 0 && <span className="spi-muted">{t.changedCount(changed.length)}</span>}
