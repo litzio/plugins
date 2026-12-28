@@ -1,3 +1,5 @@
+import { sameTenant } from "./tenant.mjs";
+
 const STATES = { ok: ["ok", "가능"], denied: ["warning", "권한 없음"], missing: ["warning", "없음"], login: ["warning", "로그인 필요"],
   failed: ["error", "실패"], skipped: ["neutral", "건너뜀"], running: ["progress", "확인 중"], waiting: ["neutral", "확인 전"] };
 const cell = value => String(value ?? "").replace(/\|/g, "\\|").replace(/\s+/g, " ");
@@ -18,6 +20,7 @@ export default function Screen({ React, ui, invoke, confirm }) {
   const [base, setBase] = useState("my");
   const [url, setUrl] = useState("_api/web/lists");
   const [form, setForm] = useState(null);
+  const [choices, setChoices] = useState(null);
   const [formError, setFormError] = useState("");
   const [callError, setCallError] = useState("");
   const [text, setText] = useState(null);
@@ -40,7 +43,13 @@ export default function Screen({ React, ui, invoke, confirm }) {
   }, [working]);
 
   const act = async (operation, input = {}) => { try { return show(await invoke(operation, input)); } catch (error) { fail(error); } };
-  const editTarget = () => { setFormError(""); setForm({ myUrl: view?.target?.myUrl ?? "", siteUrl: view?.target?.siteUrl ?? "" }); };
+  async function editTarget() {
+    setFormError("");
+    setChoices(null);
+    setForm({ myUrl: view.target?.myUrl ?? "", siteUrl: view.target?.siteUrl ?? "" });
+    try { setChoices(await invoke("accounts", {})); }
+    catch { setChoices({ my: [], sites: [] }); }
+  }
   async function saveTarget(event) {
     event?.preventDefault();
     try { show(await invoke("configure", form)); if (!form.siteUrl.trim()) setBase("my"); setForm(null); }
@@ -72,10 +81,31 @@ export default function Screen({ React, ui, invoke, confirm }) {
     if (result?.url && result.method === "GET") { setUrl(result.url); setCallError(""); }
   }
 
+  const sites = form && choices?.sites.filter(site => {
+    try { return sameTenant(form.myUrl, site); } catch { return false; }
+  });
+  function picker(label, key, urls) {
+    if (!urls?.length) return null;
+    return <ui.Select label={label} value={urls.includes(form[key]) ? form[key] : "manual"}
+      options={[{ value: "manual", label: "직접 입력" }, ...urls.map(value => ({ value, label: value }))]}
+      onValueChange={value => {
+        const next = value === "manual" ? "" : value;
+        setForm(old => {
+          if (key === "myUrl" && next && old.siteUrl) {
+            try { if (!sameTenant(next, old.siteUrl)) return { myUrl: next, siteUrl: "" }; } catch {}
+          }
+          return { ...old, [key]: next };
+        });
+        setFormError("");
+      }} />;
+  }
   const fields = form && <form className="sp-probe-form" onSubmit={saveTarget}>
+    {!choices && <ui.InPlaceStatus>주소를 찾는 중</ui.InPlaceStatus>}
+    {picker("이 PC의 업무용 OneDrive", "myUrl", choices?.my)}
     <label>내 OneDrive 주소
       <ui.Input value={form.myUrl} autoFocus placeholder="https://회사-my.sharepoint.com/personal/계정/…" aria-invalid={formError ? true : undefined} aria-describedby={formError ? formErrorId : undefined}
         onChange={event => { const { value } = event.target; setForm(old => ({ ...old, myUrl: value })); setFormError(""); }} /></label>
+    {picker("같은 조직의 팀 사이트", "siteUrl", sites)}
     <label>팀 사이트 주소 (선택)
       <ui.Input value={form.siteUrl} placeholder="https://회사.sharepoint.com/sites/사이트/…"
         onChange={event => { const { value } = event.target; setForm(old => ({ ...old, siteUrl: value })); setFormError(""); }} /></label>
@@ -85,7 +115,7 @@ export default function Screen({ React, ui, invoke, confirm }) {
   </form>;
   const dialogs = <>
     <ui.Notifications items={notes} />
-    {form && <ui.Dialog open title="확인할 주소" onOpenChange={value => { if (!value) setForm(null); }}
+    {form && <ui.Dialog open size="wide" title="확인할 주소" onOpenChange={value => { if (!value) setForm(null); }}
       actions={<><ui.Button onClick={() => setForm(null)}>취소</ui.Button><ui.Button variant="default" onClick={saveTarget}>저장</ui.Button></>}>{fields}</ui.Dialog>}
     {text !== null && <ui.Dialog open size="wide" title="결과 요약" description="이름, 파일명, 주소는 들어 있지 않습니다." onOpenChange={value => { if (!value) setText(null); }}
       actions={<ui.Button variant="default" onClick={() => navigator.clipboard.writeText(text).then(() => setText(null), () => fail(new Error("클립보드에 복사하지 못했습니다. 글을 골라 직접 복사하세요.")))}>복사</ui.Button>}>
@@ -94,7 +124,8 @@ export default function Screen({ React, ui, invoke, confirm }) {
 
   if (!view) return <ui.ScreenLayout><ui.InPlaceStatus>불러오는 중</ui.InPlaceStatus>{dialogs}</ui.ScreenLayout>;
   if (!view.target) return <ui.ScreenLayout><style>{STYLE}</style>
-    <ui.EmptyState title="확인할 OneDrive 주소가 없습니다" description="브라우저에서 회사 OneDrive를 열고 주소를 복사해 오세요."
+    <ui.EmptyState title="확인할 OneDrive 주소를 정하세요"
+      description={view.multiple ? "업무용 OneDrive가 여러 개입니다. 사용할 주소를 고르세요." : "업무용 OneDrive를 찾지 못했습니다. 브라우저에서 주소를 복사해 넣으세요."}
       action={<ui.Button variant="default" onClick={editTarget}>주소 넣기</ui.Button>} />{dialogs}</ui.ScreenLayout>;
 
   const { results, run, signing } = view;
@@ -177,8 +208,8 @@ const STYLE = `
 .sp-probe-head { display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-2); }
 .sp-probe-url { overflow-wrap:anywhere; font-size:var(--font-size-sm); }
 .sp-probe-body { flex:1; min-height:0; overflow:auto; margin:0; padding:var(--space-3); background:var(--id-color-surface-muted); border-radius:var(--id-radius-md); font-size:var(--font-size-sm); white-space:pre-wrap; overflow-wrap:anywhere; }
-.sp-probe-form { display:grid; gap:var(--space-3); }
-.sp-probe-form label { display:grid; gap:var(--space-1); }
+.sp-probe-form { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-3); }
+.sp-probe-form label { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-1); }
 .sp-probe-report { width:100%; font-family:monospace; }
 @media (max-width:820px) { .sp-probe { grid-template-columns:minmax(0,1fr); overflow:auto; } .sp-probe-list { overflow:visible; } .sp-probe-detail { border-left:0; padding-left:0; } }
 `;
