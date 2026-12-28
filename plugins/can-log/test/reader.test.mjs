@@ -214,7 +214,7 @@ SIG_VALTYPE_ 100 Real : 1;
   }
   const kinds = groups => Object.fromEntries(groups.flatMap(g => g.signals.map(s => [s.name, s.kind])));
   const strip = batches => batches.map(({ groups, ...rest }) => ({ ...rest,
-    groups: groups.map(g => ({ ...g, signals: g.signals.map(({ kind, ...signal }) => signal) })) }));
+    groups: groups.map(g => ({ ...g, signals: g.signals.map(({ kind, valueNames, ...signal }) => signal) })) }));
   const plain = await read(signals + 'SIG_VALTYPE_ 100 Real : 1;');
   for (const text of [signals + values, (signals + values).replaceAll('\n', '\r\n')]) {
     const batches = await read(text);
@@ -227,9 +227,72 @@ SIG_VALTYPE_ 100 Real : 1;
       'A.Shifted': 'analog', 'A.NoZero': 'analog', 'A.NoOne': 'analog', 'A.Special': 'analog',
       'B.Narrow': 'analog',
     });
+    for (const signal of batches[0].groups.flatMap(g => g.signals)) {
+      if (signal.kind === 'analog') assert.equal('valueNames' in signal, false);
+    }
     assert.deepEqual(strip(batches), strip(plain));
     assert.deepEqual(batches[0].rows[0].slice(0, 5), [0, 1, 1, 5, 5]);
   }
+});
+
+test('BLF와 텍스트 모두 부호와 배율을 적용한 행 값에 한 줄 이름을 붙인다', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'can-log-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const definition = join(dir, 'sample.dbc');
+  await writeFile(definition, `BO_ 100 Alpha: 8 Test
+ SG_ Wave : 0|4@1- (0.1,0.2)
+ SG_ Key : 4|1@1+ (2,-1)
+ SG_ Level : 5|3@1+ (1,0)
+VAL_ 100 Wave -9 "Alpha" -8 "Beta" -3 "  Charging\r\n\t  Alpha\v\f\u0085\u2028\u2029Beta "
+  -3 "Beta" 0 "  " 1 "" 7 "Charging" 8 "Alpha";
+VAL_ 100 Key -1 "Alpha" 0 "Beta";
+VAL_ 100 Key 0 "Alpha" 1 "Charging" 2 "Alpha";
+VAL_ 100 Level 0 "\u0085" 8 "Beta";`);
+  const blf = join(dir, 'sample.blf');
+  const csv = join(dir, 'sample.csv');
+  await writeFile(blf, uncompressedLog(2, (data, p, i) => {
+    data.writeUInt32LE(i * 10000, p + 24);
+    data[p + 40] = i ? 0x07 : 0x1d;
+  }));
+  await writeFile(csv, '0.0,0x0064,1D00000000000000\n0.1,0x0064,0700000000000000');
+  const batches = [];
+  for (const path of [blf, csv]) {
+    await convert({
+      appendTimeseries(_, batch) { batches.push(batch); },
+      notify() {},
+    }, { id: 'sample', path, definition });
+  }
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches[0], batches[1]);
+  const { groups, rows } = batches[0];
+  const [wave, key, level] = groups[0].signals;
+  assert.deepEqual(rows, [[0, -3 * 0.1 + 0.2, 1, 0], [0.1, 7 * 0.1 + 0.2, -1, 0]]);
+  assert.deepEqual(wave.valueNames, [
+    { value: -8 * 0.1 + 0.2, name: 'Beta' }, { value: rows[0][1], name: 'Charging Alpha Beta' },
+    { value: rows[1][1], name: 'Charging' },
+  ]);
+  assert.deepEqual(key.valueNames, [{ value: -1, name: 'Beta' }, { value: 1, name: 'Charging' }]);
+  assert.equal(level.kind, 'step');
+  assert.equal('valueNames' in level, false);
+});
+
+test('물리값이 겹치면 첫 이름만 보내고 유한하지 않은 값과 64비트 범위 밖 값은 뺀다', () => {
+  const { groups, messages } = parseDbc(`BO_ 100 Alpha: 8 Test
+ SG_ Wave : 0|4@1+ (0,2)
+ SG_ Level : 0|4@1+ (1e308,0)
+ SG_ Value : 0|64@1+ (1,0)
+VAL_ 100 Wave 0 "Alpha" 1 "Beta";
+VAL_ 100 Level 1 "Alpha" 2 "Beta";
+VAL_ 100 Value 0 "Alpha" 1 "Beta" 18014398509481987 "Charging" 18446744073709551616 "Beta";`);
+  const [wave, level, wide] = groups[0].signals;
+  assert.deepEqual(wave.valueNames, [{ value: 2, name: 'Alpha' }]);
+  assert.deepEqual(level.valueNames, [{ value: 1e308, name: 'Alpha' }]);
+  const data = Buffer.alloc(8);
+  data.writeBigUInt64LE(18014398509481987n);
+  const value = messages.get(100).fields[2].read(data, 0);
+  assert.deepEqual(wide.valueNames, [
+    { value: 0, name: 'Alpha' }, { value: 1, name: 'Beta' }, { value, name: 'Charging' },
+  ]);
 });
 
 test('단위 손상은 값에 영향이 없고 잘못된 정의는 한 알림에 집계한다', async t => {

@@ -33,7 +33,7 @@
 - `docs/platform-gaps.md` — 리치오에 모자란 것의 장부. 플러그인 작업 중 리치오의 한계 때문에 돌아가거나 포기한 것이 생기면 그 PR에서 한 줄을 더한다. 리치오에 올릴지는 소유자가 정한다.
 - `catalog-external.txt` — 외부 묶음 리츠심(`local.litzsim`)의 배포 정보.
 - `plugins/jira-dashboard/` — Jira Data Center 이슈의 기한과 추이를 보는 플러그인.
-- `plugins/can-log/` — BLF 로그를 DBC 정의로 풀어 내장 시계열 뷰어에 보내는 플러그인.
+- `plugins/can-log/` — BLF와 텍스트 CAN 로그를 DBC 정의로 풀어 내장 시계열 뷰어에 보내는 플러그인.
 - `plugins/document-import/` — PDF와 워드 문서(.docx)를 리치오 문서로 옮기는 문서 가져오기 플러그인.
 - `plugins/litzmath/` — 리치오 문서를 계산서로 여는 리츠매스 플러그인.
 - `plugins/sp-probe/` — SharePoint REST API로 어디까지 접근되는지 확인하는 도구. 카탈로그에는 넣지 않는다.
