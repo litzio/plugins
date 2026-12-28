@@ -867,7 +867,13 @@ export function activate(context) {
           "X-RequestDigest": digest }, stats, { method: "POST", body: JSON.stringify({ text }) });
         return { comment: comment(result?.d ?? result, text) };
       }
-      const data = await sp(page?.url || url, headers, stats);
+      let data;
+      try {
+        data = await sp(page?.url || url + "?$expand=replies", headers, stats);
+      } catch (err) {
+        if (page || err?.httpStatus !== 400) throw err;
+        data = await sp(url, headers, stats);
+      }
       const body = data?.d ?? data;
       const comments = commentRows(body);
       if (!comments) return { error: "failed" };

@@ -32,10 +32,12 @@ export function comment(row, fallback = "") {
 }
 
 export function commentRows(data) {
-  return collection(data)?.filter(Boolean).map(row => ({
-    ...comment(row),
-    replies: (collection(row.replies) || []).filter(Boolean).map(reply => comment(reply)),
-  })) ?? null;
+  return collection(data)?.filter(Boolean).map(row => {
+    const replies = (collection(row.replies) || []).filter(Boolean).map(reply => comment(reply));
+    const missingReplies = Number.isSafeInteger(row.replyCount) && row.replyCount > replies.length
+      ? row.replyCount - replies.length : 0;
+    return { ...comment(row), replies, missingReplies };
+  }) ?? null;
 }
 
 export function mergeComments(previous, page) {

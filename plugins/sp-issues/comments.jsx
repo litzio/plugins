@@ -6,6 +6,7 @@ export const COMMENT_TEXT = {
     title:"댓글", empty:"아직 댓글이 없습니다", anonymous:"작성자 미상", yesterday:"어제", today:"오늘",
     hint:"댓글을 달면 다른 사람에게 바로 보입니다.", send:"댓글 달기", sending:"보내는 중",
     loading:"댓글을 읽는 중", retry:"다시 읽기", more:"이전 댓글 더 보기",
+    missingReplies:n => `답글 ${n}개는 SharePoint에서 볼 수 있습니다`,
     failed:"댓글을 읽지 못했습니다.", timeout:"댓글을 읽는 시간이 초과되었습니다.",
     unavailable:"댓글이 꺼져 있거나 이 항목에서 사용할 수 없습니다.",
     forbidden:"댓글을 읽을 권한이 없습니다.", cannotPost:"댓글을 달 권한이 없습니다.",
@@ -17,6 +18,7 @@ export const COMMENT_TEXT = {
     title:"Comments", empty:"No comments yet", anonymous:"Unknown author", yesterday:"Yesterday", today:"Today",
     hint:"Others can see your comment as soon as you post it.", send:"Post comment", sending:"Posting",
     loading:"Loading comments", retry:"Reload comments", more:"Show older comments",
+    missingReplies:n => `View ${n} more ${n === 1 ? "reply" : "replies"} in SharePoint`,
     failed:"Could not load comments.", timeout:"Loading comments timed out.",
     unavailable:"Comments are off or unavailable for this item.",
     forbidden:"You don't have permission to read comments.", cannotPost:"You don't have permission to post comments.",
@@ -42,6 +44,7 @@ function Entry({ React, row, t, today }) {
     </div>
     <div className="spg-fact">{row.text}</div>
     {row.replies?.map((reply,i) => <Entry key={i} React={React} row={reply} t={t} today={today}/>)}
+    {row.missingReplies > 0 && <small>{t.missingReplies(row.missingReplies)}</small>}
   </article>;
 }
 
