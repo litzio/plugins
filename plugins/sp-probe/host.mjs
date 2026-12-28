@@ -4,6 +4,7 @@ import { READ, SITE_WRITE, Skip, WRITE } from "./checks.mjs";
 import { createClient, ProbeError, sameTenant, targets, verify, webOf } from "./client.mjs";
 import { findAccounts } from "./accounts.mjs";
 import { createLogin } from "./login.mjs";
+import manifest from "./litzio-plugin.json" with { type: "json" };
 
 const SAMPLE = 6000, CALL_LIMIT = 200_000;
 const publicMessage = error => error instanceof PluginPublicError || error instanceof ProbeError ? error.message : "예상하지 못한 응답이라 처리하지 못했습니다.";
@@ -29,7 +30,7 @@ export function activate(context, { login = createLogin(join(context.dataDirecto
   const blank = check => ({ id: check.id, group: check.group, title: check.title, unlisted: !!check.unlisted, state: "waiting", summary: "", method: "GET", url: null, http: null, ms: null, code: null, sample: null });
   const view = () => ({
     target: target && { myUrl: target.myUrl, siteUrl: target.siteUrl, my: target.my, site: target.site },
-    multiple, run, signing, signedIn: !!target && client.signedIn(target.my), leftovers: [...leftovers],
+    version: manifest.version, multiple, run, signing, signedIn: !!target && client.signedIn(target.my), leftovers: [...leftovers],
     results: [...READ, ...WRITE, ...(target?.site ? SITE_WRITE : [])].map(check => results.get(check.id) ?? blank(check)),
   });
 

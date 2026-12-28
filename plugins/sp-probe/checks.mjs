@@ -198,9 +198,12 @@ export const WRITE = [
     const folder = `_api/web/GetFolderByServerRelativePath${at(path)}`;
     if (!found.folder) {
       let data;
-      try { data = await get(`${folder}?$select=ServerRelativeUrl`); }
+      try { data = await get(`${folder}?$select=ServerRelativeUrl,Exists`); }
       catch (error) {
         if (error.http !== 404) throw error;
+        data = { Exists: false };
+      }
+      if (data?.Exists === false) {
         found.leftover = undefined;
         return "남은 폴더 없음";
       }

@@ -14,6 +14,8 @@ export default function Screen({ React, ui, invoke }) {
   const [formError, setFormError] = useState("");
   const [callError, setCallError] = useState("");
   const [text, setText] = useState(null);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef(null);
   const [notes, setNotes] = useState([]);
   const formErrorId = useId(), callErrorId = useId();
   const alive = useRef(true), sequence = useRef(0);
@@ -23,7 +25,7 @@ export default function Screen({ React, ui, invoke }) {
   useEffect(() => {
     alive.current = true;
     invoke("results", {}).then(show).catch(fail);
-    return () => { alive.current = false; };
+    return () => { alive.current = false; clearTimeout(copyTimer.current); };
   }, []);
   const working = !!(view?.run.running || view?.signing.running);
   useEffect(() => {
@@ -47,9 +49,23 @@ export default function Screen({ React, ui, invoke }) {
   }
   async function diagnose() {
     setOptions(null);
+    setCopied(false);
     setSelected(null);
     setCall(null);
     await act("diagnose", options);
+  }
+  async function copyResult() {
+    const markdown = report(view);
+    clearTimeout(copyTimer.current);
+    setCopied(false);
+    try { await navigator.clipboard.writeText(markdown); }
+    catch {
+      if (alive.current) setText(markdown);
+      return;
+    }
+    if (!alive.current) return;
+    setCopied(true);
+    copyTimer.current = setTimeout(() => setCopied(false), 2000);
   }
   async function send(event) {
     event.preventDefault();
@@ -130,9 +146,9 @@ export default function Screen({ React, ui, invoke }) {
     </ui.Dialog>}
     {form && <ui.Dialog open size="wide" title="확인할 주소" onOpenChange={value => { if (!value) setForm(null); }}
       actions={<><ui.Button onClick={() => setForm(null)}>취소</ui.Button><ui.Button variant="default" onClick={saveTarget}>저장</ui.Button></>}>{fields}</ui.Dialog>}
-    {text !== null && <ui.Dialog open size="wide" title="결과 요약" description="이름, 파일명, 주소는 들어 있지 않습니다." onOpenChange={value => { if (!value) setText(null); }}
-      actions={<ui.Button variant="default" onClick={() => navigator.clipboard.writeText(text).then(() => setText(null), () => fail(new Error("클립보드에 복사하지 못했습니다. 글을 골라 직접 복사하세요.")))}>복사</ui.Button>}>
-      <ui.Textarea className="sp-probe-report" aria-label="결과 요약" rows={18} readOnly value={text} /></ui.Dialog>}
+    {text !== null && <ui.Dialog open size="wide" title="진단 결과 직접 복사" description="클립보드에 복사하지 못했습니다. 아래 글을 선택해 직접 복사하세요." onOpenChange={value => { if (!value) setText(null); }}
+      actions={<ui.Button variant="default" onClick={() => setText(null)}>확인</ui.Button>}>
+      <ui.Textarea className="sp-probe-report" aria-label="진단 결과" rows={18} readOnly autoFocus onFocus={event => event.target.select()} value={text} /></ui.Dialog>}
   </>;
 
   if (!view) return <ui.ScreenLayout><ui.InPlaceStatus>불러오는 중</ui.InPlaceStatus>{dialogs}</ui.ScreenLayout>;
@@ -165,7 +181,12 @@ export default function Screen({ React, ui, invoke }) {
     </ui.Button>;
   }
   const outcome = finished && !shown && <div className="sp-probe-outcome">
-    <div className="sp-probe-head"><strong>진단 결과</strong>가능 {ok.length} · 안 됨 {blocked.length} · 건너뜀 {skipped.length}</div>
+    <div className="sp-probe-head">
+      <strong>진단 결과</strong>
+      <ui.Button size="sm" onClick={copyResult}>결과 복사</ui.Button>
+      {copied && <span role="status">복사했습니다.</span>}
+      <span>가능 {ok.length} · 안 됨 {blocked.length} · 건너뜀 {skipped.length}</span>
+    </div>
     {left}
     <h3>안 되는 기능</h3>
     {blocked.length ? blocked.map(problem) : <p className="sp-probe-muted">없음</p>}
@@ -184,7 +205,6 @@ export default function Screen({ React, ui, invoke }) {
     actions={<>
       <ui.Button size="sm" disabled={run.running} onClick={editTarget}>주소</ui.Button>
       <ui.Button size="sm" disabled={working} onClick={() => act("login")}>로그인 창 열기</ui.Button>
-      <ui.Button size="sm" disabled={!done.length || run.running} onClick={() => setText(report(results))}>결과 요약</ui.Button>
       <ui.Button size="sm" variant="default" disabled={working} onClick={() => setOptions({ my: view.target.my, site: view.target.site, writeMy: true, writeSite: !!view.target.site })}>진단하기</ui.Button>
     </>}>
     <style>{STYLE}</style>

@@ -224,6 +224,50 @@ for (const created of [true, false]) {
   });
 }
 
+for (const [id, status] of [["folder", 502], ["list", 504]]) {
+  test(`${id === "folder" ? "폴더" : "목록"} 생성 뒤 HTTP ${status}가 오면 이름으로 찾아 정리한다`, async t => {
+    const run = setup(t);
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      const response = await run.fetch(url, init), path = new URL(url).pathname;
+      if (creating(path, init.method) && path.includes("/Folders/") === (id === "folder")) return new Response(null, { status });
+      return response;
+    });
+    await run.operations.configure({ myUrl: MY });
+    const view = await run.finish("run-write");
+    assert.equal(by(view, "write-" + id).http, status);
+    assert.equal(by(view, id === "folder" ? "write-upload" : "write-column").state, "skipped");
+    assert.deepEqual([run.folders.size, run.lists.size], [0, 0]);
+    assert.ok(run.log.some(r => r.method === "GET" && r.path.includes(id === "folder" ? "GetFolderByServerRelativePath" : "GetByTitle")));
+    assert.deepEqual(view.run.leftover, []);
+  });
+}
+
+test("만들기 HTTP 503 뒤 조회도 거절되면 폴더와 목록 이름을 모두 알린다", async t => {
+  const run = setup(t, { override: ({ path, method }) => {
+    if (creating(path, method)) return new Response(null, { status: 503 });
+    if (path.includes("GetFolderByServerRelativePath") || path.includes("GetByTitle")) return new Response(null, { status: 403 });
+  } });
+  await run.operations.configure({ myUrl: MY });
+  const view = await run.finish("run-write");
+  assert.equal(view.run.leftover.length, 2);
+  assert.ok(view.run.leftover[0].endsWith("/" + view.run.leftover[1]));
+  assert.ok(!run.log.some(r => r.path.endsWith("/recycle()")));
+});
+
+test("폴더 확인이 HTTP 200과 Exists false를 돌려주면 남은 폴더가 없다", async t => {
+  const run = setup(t, { override: ({ path }) => {
+    if (path.includes("/Folders/AddUsingPath")) throw new DOMException("", "TimeoutError");
+    if (path.includes("GetFolderByServerRelativePath")) return Response.json({ Exists: false });
+  } });
+  await run.operations.configure({ myUrl: MY });
+  const view = await run.finish("run-write");
+  assert.deepEqual(view.run.leftover, []);
+  assert.equal(by(view, "write-clean-files").summary, "남은 폴더 없음");
+  const lookup = run.log.filter(r => r.path.includes("GetFolderByServerRelativePath"));
+  assert.equal(lookup.length, 1);
+  assert.ok(new URL(lookup[0].url).searchParams.get("$select").split(",").includes("Exists"));
+});
+
 const both = { my: MY, site: SITE, writeMy: true, writeSite: true };
 const writes = view => view.results.filter(r => r.id.startsWith("write-"));
 const mutations = log => log.filter(({ method, path }) => method === "POST" &&
@@ -313,15 +357,21 @@ test("팀 사이트 주소가 없으면 팀 쓰기 묶음 없이 진단하고 �
   assert.ok(!run.log.some(r => r.url.startsWith(SITE)));
 });
 
-test("결과 요약은 묶음별 개수와 기존 표를 담고 이름, 파일명, 주소는 싣지 않는다", async t => {
+test("결과 복사는 진단 시각, 버전, 안 되는 기능과 전체 표를 담고 이름, 파일명, 주소는 싣지 않는다", async t => {
   const run = setup(t);
   await run.operations.configure({ myUrl: MY, siteUrl: SITE });
-  const view = await run.finish("diagnose", both), text = report(view.results);
+  const view = await run.finish("diagnose", both), text = report(view);
+  assert.ok(text.startsWith(`# SharePoint 진단 · ${view.run.startedAt.slice(0, 19).replace("T", " ")} UTC · 플러그인 0.3.0\n\n가능 70 · 안 됨 2 · 건너뜀 3`));
+  const failures = text.split("## 안 되는 기능\n\n")[1].split("\n\n## 전체 결과")[0];
+  assert.equal(failures.split("\n").length, 2);
+  assert.match(failures, /팀 사이트 · 사이트 페이지 목록 · 없음 · HTTP 404/);
+  assert.match(failures, /목록 · 변경 알림\(웹훅\) 구독 보기 · 권한 없음 · HTTP 403 · -2147024891, System.UnauthorizedAccessException/);
   assert.match(text, /팀 사이트 · 가능 8 · 안 됨 1 · 건너뜀 3/);
   assert.match(text, /팀 사이트 파일 쓰기 · 가능 9 · 안 됨 0 · 건너뜀 0/);
   assert.match(text, /\| 구분 \| 항목 \| 결과 \| HTTP \| 시간\(ms\) \| 오류 코드 \|/);
   assert.equal(text.split("\n").filter(line => line.startsWith("| ")).length, 77);
   assert.doesNotMatch(text, /김하늘|이바다|contoso|https:|_api|전원 설계팀|설계 검토|효율 측정|\.txt|litzio-sp-probe-/);
+  assert.match(report({ ...view, results: [by(view, "base-web")] }), /## 안 되는 기능\n\n없음/);
 });
 
 test("만들기가 403으로 거절되면 뒤 항목과 정리를 건너뛰고 남았다고 하지 않는다", async t => {
@@ -360,6 +410,9 @@ test("팀 사이트 정리에 실패하면 그 사이트의 폴더와 목록을 
   assert.deepEqual(view.leftovers, [["팀 사이트", view.run.leftover]]);
   assert.deepEqual(view.run.leftover, [...run.folders, ...[...run.lists.values()].map(list => list.name)]);
   assert.equal(view.run.leftover.length, 2);
+  const text = report(view);
+  for (const kind of ["폴더", "목록"]) assert.ok(text.includes(`팀 사이트 · ${kind} \`${view.run.leftover[1]}\``));
+  assert.doesNotMatch(text, /contoso|\/sites\/|Shared Documents|\/personal\/|김하늘|설계 검토/);
   const my = await run.finish("run-write");
   assert.deepEqual(my.leftovers, [["팀 사이트", view.run.leftover], ["내 OneDrive", my.run.leftover]]);
 });

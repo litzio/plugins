@@ -104,7 +104,11 @@ export function createClient(login) {
         if (!next.ok) throw new ProbeError("failed", `변환된 파일을 내려받지 못했습니다(HTTP ${next.status}).`, next.status);
         return { http: next.status, bytes: Buffer.from(await next.arrayBuffer()) };
       }
-      if (!response.ok) throw await failure(response);
+      if (!response.ok) {
+        const error = await failure(response);
+        error.uncertain = method === "POST" && !plain && http >= 500;
+        throw error;
+      }
       if (binary || redirect) return { http, bytes: Buffer.from(await response.arrayBuffer()) };
       const text = await response.text();
       if (!text) return { http, data: null };
