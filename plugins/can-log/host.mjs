@@ -63,19 +63,23 @@ export async function convert(context, { id, path, definition }) {
   for (const m of messages.values()) if (m.rows?.length) await flush(m);
   if (last && last.time > start) log.group.rows.push(log.row(last));
   if (!first && log?.group?.rows.length) await flush(log.group);
-  const parts = Object.entries(skipped).map(([key, n]) => key + ' ' + n + '건');
-  if (log?.empty) parts.push(log.empty);
+  const count = n => log ? n.toLocaleString('ko-KR') : String(n);
+  const parts = Object.entries(skipped).map(([key, n]) => key + ' ' + count(n) + '건');
   if (skippedSignals || skippedMessages) {
-    parts.push('정의에서 읽지 못한 신호 ' + skippedSignals + '개');
-    if (skippedMessages) parts.push('메시지 ' + skippedMessages + '개');
+    parts.push('정의에서 읽지 못한 신호 ' + count(skippedSignals) + '개');
+    if (skippedMessages) parts.push('메시지 ' + count(skippedMessages) + '개');
   }
   const summary = parts.join(', ');
-  const aliases = log?.aliases;
-  if (log || summary) await context.notify({
-    id, severity: summary || aliases ? 'warning' : 'info',
-    message: basename(path) + (log ? ' ' + log.summary(total, matched) : '') +
-      (aliases ? ', ' + aliases : '') + (summary ? ' 건너뜀 — ' + summary : ''),
-  });
+  if (log) {
+    const warnings = [summary && '건너뜀: ' + summary, log.empty, log.aliases].filter(Boolean);
+    const sentences = [log.summary(total, matched), ...warnings];
+    await context.notify({
+      id, severity: warnings.length ? 'warning' : 'info',
+      message: basename(path) + ' ' + sentences.join('. ') + '.',
+    });
+  } else if (summary) {
+    await context.notify({ id, severity: 'warning', message: basename(path) + ' 건너뜀 — ' + summary });
+  }
   if (!decoded) throw Object.assign(new Error('empty'), { summary });
 }
 

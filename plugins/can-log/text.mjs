@@ -344,10 +344,10 @@ export async function readText(path, messages, groups, skip) {
       return [time, index, ...Array.from(sections.names, label => Number(label === name))];
     },
     empty: emptyCount ? '시작 시각이 없거나 프레임 없는 시험 ' + emptyNames.join(', ') +
-      (emptyCount > 3 ? ' 외 ' + (emptyCount - 3) + '개' : '') : '',
+      (emptyCount > 3 ? ' 외 ' + (emptyCount - 3).toLocaleString('ko-KR') + '개' : '') : '',
     get aliases() {
       const { aliases } = format;
-      return aliases.size ? '이름이 다른 메시지 ' + aliases.size + '개(' +
+      return aliases.size ? '이름이 다른 메시지 ' + aliases.size.toLocaleString('ko-KR') + '개(' +
         [...aliases.values()].slice(0, 3).join(', ') + ')' : '';
     },
     summary(total, matched) {
@@ -355,7 +355,7 @@ export async function readText(path, messages, groups, skip) {
       const column = i => i + 1 + (i > data ? format.extra : 0);
       return 'ID ' + column(id) + '열(' + base + '진수), 데이터 ' + (data + 1) + '열, 시각 ' +
         column(time) + '열(' + unit + ')로 읽음, 프레임 ' + total.toLocaleString('ko-KR') +
-        '개 중 DBC와 맞은 것 ' + matched.toLocaleString('ko-KR') + '개';
+        '개 중 ' + matched.toLocaleString('ko-KR') + '개가 DBC와 맞음';
     },
   };
 }

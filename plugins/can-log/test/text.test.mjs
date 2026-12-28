@@ -50,7 +50,7 @@ test('열 순서, 구분자, 머리 줄, BOM, 바이트 표기가 달라도 벽�
   assert.deepEqual(ref.rows, { Alpha: [[9.077442, 0]], Beta: [[9.07748, 0], [10.002, 0]] });
   assert.equal(ref.groups.length, 5);
   assert.equal(ref.severity, 'info');
-  assert.match(ref.message, /ID 3열.*데이터 5열.*시각 6열\(초\).*3개 중 DBC와 맞은 것 3개/);
+  assert.match(ref.message, /ID 3열.*데이터 5열.*시각 6열\(초\).*3개 중 3개가 DBC와 맞음\.$/);
   for (const [sep, bytes, ext] of [[';', '', 'txt'], ['\t', ' ', 'log'], [' ', ' ', 'csv'], [',', ',', 'CSV']]) {
     const lines = example.map(([wall, dir, id, name, payload, seconds], i) =>
       [i + 1, seconds, name, id.slice(2), dir, wall, payload.replaceAll('-', bytes)].join(sep));
@@ -87,7 +87,19 @@ test('미등록 ID가 먼저 5000개 나와도 판정하고 건너뜀 알림을 
   const result = await read(t, lines.join('\n'));
   assert.equal(result.rows.Alpha.length, 3);
   assert.equal(result.severity, 'warning');
-  assert.match(result.message, /5,003개 중 DBC와 맞은 것 3개.*미등록 5000건/);
+  assert.match(result.message, /5,003개 중 3개가 DBC와 맞음\. 건너뜀: 미등록 5,000건\.$/);
+});
+
+test('판정, 건너뜀, 빈 시험, 이름 차이를 한 알림에서 문장으로 구분한다', async t => {
+  const text = csv.replaceAll('Beta', 'Beta_10ms');
+  const result = await read(t, text + '\n101531.003,Rx,0x0700,Alpha,' + data + ',10.003\n===TEST_001_Idle===', dbc);
+  assert.equal(result.message, 'sample.csv ID 3열(16진수), 데이터 5열, 시각 6열(초)로 읽음, ' +
+    '프레임 4개 중 3개가 DBC와 맞음. 건너뜀: 미등록 1건. 시작 시각이 없거나 프레임 없는 시험 TEST_001_Idle. ' +
+    '이름이 다른 메시지 1개(Beta_10ms → Beta).');
+  const empty = await read(t, csv + '\n===TEST_001_Idle===', dbc);
+  assert.equal(empty.severity, 'warning');
+  assert.doesNotMatch(empty.message, /건너뜀/);
+  assert.match(empty.message, /맞음\. 시작 시각이 없거나 프레임 없는 시험 TEST_001_Idle\.$/);
 });
 
 test('애매한 입력, 잘못된 정의, 이름 불일치, 수치 CSV는 전송 전에 이유를 알리고 실패한다', async t => {
@@ -246,7 +258,7 @@ test('이름에 접미사가 붙으면 메시지마다 한 번 경고하고 읽�
   const result = await read(t, csv.replaceAll('Beta', 'Beta_10ms'), dbc);
   assert.equal(result.rows.Beta.length, 2);
   assert.equal(result.severity, 'warning');
-  assert.match(result.message, /이름이 다른 메시지 1개.*Beta_10ms/);
+  assert.match(result.message, /맞음\. 이름이 다른 메시지 1개\(Beta_10ms → Beta\)\.$/);
 });
 
 test('미등록 ID는 DBC 이름이 있어도 미등록이고 다른 메시지 이름은 그 줄만 건너뛴다', async t => {
