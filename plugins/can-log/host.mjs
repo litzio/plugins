@@ -4,28 +4,73 @@ import { frames } from './blf.mjs';
 import { parseDbc } from './dbc.mjs';
 import { readText, TextLogError } from './text.mjs';
 
+function skipReason(m, frame) {
+  if (!m) return '미등록';
+  if (m.mux) return '멀티플렉스';
+  if (m.group === undefined || frame.length < m.length) return '길이·신호 오류';
+}
+
+// The first batch must declare every group. Count skips only on the second pass.
+async function scanChannels(path, messages, groups) {
+  const channels = new Set();
+  const matches = new Map();
+  for await (const frame of frames(path, (_, channel) => {
+    if (channel !== undefined) channels.add(channel); // Invalid CAN data length.
+  })) {
+    channels.add(frame.channel);
+    const m = messages.get(frame.id);
+    if (skipReason(m, frame)) continue;
+    if (!matches.has(frame.channel)) matches.set(frame.channel, new Set());
+    matches.get(frame.channel).add(m.group);
+  }
+  const sorted = [...channels].sort((a, b) => a - b);
+  const read = sorted.filter(ch => matches.has(ch));
+  const missing = sorted.filter(ch => !matches.has(ch));
+  const sentences = [];
+  if (channels.size > 1) {
+    if (read.length) sentences.push('읽은 채널 CH' + read.join(', CH'));
+    if (missing.length) sentences.push('DBC와 맞는 메시지가 없는 채널 CH' + missing.join(', CH'));
+  }
+  if (read.length < 2) return { groups, sentences };
+
+  const expanded = [];
+  const indices = new Map();
+  for (const ch of read) {
+    const prefix = `CH${ch}.`;
+    const channel = new Map();
+    indices.set(ch, channel);
+    for (const i of [...matches.get(ch)].sort((a, b) => a - b)) {
+      const group = groups[i];
+      channel.set(i, expanded.length);
+      expanded.push({ ...group, name: prefix + group.name,
+        signals: group.signals.map(s => ({ ...s, name: prefix + s.name })) });
+    }
+  }
+  return { groups: expanded, indices, sentences };
+}
+
 export async function convert(context, { id, path, definition }) {
   const bytes = await readFile(definition);
   const text = bytes.toString('utf8');
-  const { messages, groups, skippedMessages, skippedSignals } = parseDbc(text.includes('\uFFFD') ? bytes.toString('latin1') : text);
+  const { messages, groups: definitions, skippedMessages, skippedSignals } = parseDbc(text.includes('\uFFFD') ? bytes.toString('latin1') : text);
   const skipped = {};
   function skip(reason) { skipped[reason] = (skipped[reason] ?? 0) + 1; }
   const log = ['.csv', '.txt', '.log'].includes(extname(path).toLowerCase())
-    ? await readText(path, messages, groups, skip) : undefined;
+    ? await readText(path, messages, definitions, skip) : undefined;
+  const blf = log ? undefined : await scanChannels(path, messages, definitions);
+  const groups = blf?.groups ?? definitions;
+  const messageGroups = log?.group ? groups.slice(0, log.group.group) : groups;
   let first = true;
-  let channel;
-  for (const m of messages.values()) {
-    if (m.group === undefined) continue;
-    m.rows = [];
-    m.last = -Infinity;
+  const buffers = messageGroups.map(({ signals }, group) => {
     // Bound pending rows across all groups, including infrequent messages.
-    m.limit = Math.min(log ? 8192 : 65536, Math.floor(1048576 / m.fields.length),
-      Math.max(1, Math.floor(1000000 / groups.length / (1 + m.fields.length))));
-  }
-  async function flush(m) {
-    await context.appendTimeseries(id, { ...(first ? { groups } : {}), group: m.group, rows: m.rows });
+    const limit = Math.min(log ? 8192 : 65536, Math.floor(1048576 / signals.length),
+      Math.max(1, Math.floor(1000000 / groups.length / (1 + signals.length))));
+    return { group, rows: [], last: -Infinity, limit };
+  });
+  async function flush(buffer) {
+    await context.appendTimeseries(id, { ...(first ? { groups } : {}), group: buffer.group, rows: buffer.rows });
     first = false;
-    m.rows = [];
+    buffer.rows = [];
   }
   let total = 0;
   let matched = 0;
@@ -43,39 +88,37 @@ export async function convert(context, { id, path, definition }) {
       last = frame;
     }
     const m = messages.get(frame.id);
-    if (!m) { skip('미등록'); continue; }
-    matched++;
-    if (m.mux) { skip('멀티플렉스'); continue; }
-    if (!m.rows || frame.length < m.length) { skip('길이·신호 오류'); continue; }
-    channel ??= frame.channel;
-    if (channel !== frame.channel) { skip('다른 채널'); continue; }
-    if (frame.time <= m.last) { skip('중복·역행 시각'); continue; }
+    if (m) matched++;
+    const reason = skipReason(m, frame);
+    if (reason) { skip(reason); continue; }
+    const buffer = buffers[blf?.indices ? blf.indices.get(frame.channel).get(m.group) : m.group];
+    if (frame.time <= buffer.last) { skip('중복·역행 시각'); continue; }
     const row = [frame.time];
     for (const field of m.fields) {
       const value = field.read(frame.data, frame.offset);
       row.push(Number.isFinite(value) ? value : null);
     }
-    m.last = frame.time;
+    buffer.last = frame.time;
     decoded = true;
-    m.rows.push(row);
-    if (m.rows.length >= m.limit || (first && m.rows.length >= 128)) await flush(m);
+    buffer.rows.push(row);
+    if (buffer.rows.length >= buffer.limit || (first && buffer.rows.length >= 128)) await flush(buffer);
   }
-  for (const m of messages.values()) if (m.rows?.length) await flush(m);
+  for (const buffer of buffers) if (buffer.rows.length) await flush(buffer);
   if (last && last.time > start) log.group.rows.push(log.row(last));
   if (!first && log?.group?.rows.length) await flush(log.group);
-  const count = n => log ? n.toLocaleString('ko-KR') : String(n);
+  const count = n => n.toLocaleString('ko-KR');
   const parts = Object.entries(skipped).map(([key, n]) => key + ' ' + count(n) + '건');
   if (skippedSignals || skippedMessages) {
     parts.push('정의에서 읽지 못한 신호 ' + count(skippedSignals) + '개');
     if (skippedMessages) parts.push('메시지 ' + count(skippedMessages) + '개');
   }
   const summary = parts.join(', ');
-  if (log) {
-    const warnings = [summary && '건너뜀: ' + summary, log.empty, log.aliases].filter(Boolean);
-    const sentences = [log.summary(total, matched), ...warnings];
+  if (log || blf.sentences.length) {
+    const warnings = [summary && '건너뜀: ' + summary, log?.empty, log?.aliases].filter(Boolean);
+    const sentences = log ? [log.summary(total, matched)] : blf.sentences;
     await context.notify({
       id, severity: warnings.length ? 'warning' : 'info',
-      message: basename(path) + ' ' + sentences.join('. ') + '.',
+      message: basename(path) + ' ' + [...sentences, ...warnings].join('. ') + '.',
     });
   } else if (summary) {
     await context.notify({ id, severity: 'warning', message: basename(path) + ' 건너뜀 — ' + summary });

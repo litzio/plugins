@@ -88,7 +88,7 @@ export async function* frames(path, skip) {
           const end = extension ? Math.min(i, at + extension) : i;
           length = Math.min(length, end - offset);
         }
-        if (length > (classic ? 8 : 64) || length < 0) { skip('길이·신호 오류'); continue; }
+        if (length > (classic ? 8 : 64) || length < 0) { skip('길이·신호 오류', channel); continue; }
         const scale = data.readUInt32LE(at + 16) & 3;
         check(scale === 1 || scale === 2);
         const ticks = data.readUInt32LE(at + 24) + data.readUInt32LE(at + 28) * 2 ** 32;
