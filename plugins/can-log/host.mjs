@@ -36,13 +36,14 @@ async function scanChannels(path, messages, groups) {
   const expanded = [];
   const indices = new Map();
   for (const ch of read) {
-    const prefix = `CH${ch}.`;
+    const parent = `CH${ch}`;
+    const prefix = parent + '.';
     const channel = new Map();
     indices.set(ch, channel);
     for (const i of [...matches.get(ch)].sort((a, b) => a - b)) {
       const group = groups[i];
       channel.set(i, expanded.length);
-      expanded.push({ ...group, name: prefix + group.name,
+      expanded.push({ ...group, parent, name: prefix + group.name,
         signals: group.signals.map(s => ({ ...s, name: prefix + s.name })) });
     }
   }

@@ -49,6 +49,7 @@ test('열 순서, 구분자, 머리 줄, BOM, 바이트 표기가 달라도 벽�
   const ref = await read(t, csv, dbc);
   assert.deepEqual(ref.rows, { Alpha: [[9.077442, 0]], Beta: [[9.07748, 0], [10.002, 0]] });
   assert.equal(ref.groups.length, 5);
+  assert.equal(ref.groups.some(g => 'parent' in g), false);
   assert.equal(ref.severity, 'info');
   assert.match(ref.message, /ID 3열.*데이터 5열.*시각 6열\(초\).*3개 중 3개가 DBC와 맞음\.$/);
   for (const [sep, bytes, ext] of [[';', '', 'txt'], ['\t', ' ', 'log'], [' ', ' ', 'csv'], [',', ',', 'CSV']]) {
@@ -133,6 +134,7 @@ test('첫 구간 전, 빈 시험, 미등록 프레임, 이름 반복과 충돌, 
     '***TEST_003_Load***', row(3), '###구간 번호###', row(4), '===TEST_002_PowerOn===',
     row(5), row(6, '0x0777'), '===TEST_001_Idle===',
   ].join('\n'));
+  assert.equal(result.groups.some(g => 'parent' in g), false);
   assert.deepEqual(result.groups.at(-1).signals.map(s => [s.name, s.kind]), [
     ['시험 구간.구간 번호', 'step'], ['시험 구간.TEST_002_PowerOn', 'digital'],
     ['시험 구간.TEST_003_Load', 'digital'], ['시험 구간.구간 번호 (2)', 'digital'],
