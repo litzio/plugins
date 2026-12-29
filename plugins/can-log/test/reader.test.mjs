@@ -62,6 +62,94 @@ function uncompressedLog(count, edit, size = 56) {
   return data;
 }
 
+async function channelLog(t, frames) {
+  const dir = await mkdtemp(join(tmpdir(), 'can-log-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'channels.blf');
+  const definition = join(dir, 'channels.dbc');
+  await writeFile(definition, `BO_ 101 Other: 8 Test
+ SG_ Flag : 0|1@1+ (1,0)
+BO_ 100 Status: 8 Test
+ SG_ Vout : 0|16@1+ (1,0) [0|1000] "V" Test
+BO_ 102 Mux: 8 Test
+ SG_ Key M : 0|8@1+ (1,0)
+VAL_ 101 Flag 1 "On";`);
+  await writeFile(path, uncompressedLog(frames.length, (data, p, i) => {
+    const [channel, seconds, value, id = 100, type = 86, length = 8] = frames[i];
+    data.writeUInt32LE(type, p + 12);
+    data.writeUInt32LE(seconds * 100000, p + 24);
+    data.writeUInt16LE(channel, p + 32);
+    if (type === 101) data[p + 33] = 8; // DLC, not the high byte of the channel.
+    data[p + (type === 101 ? 34 : type === 100 ? 46 : 35)] = length;
+    data.writeUInt32LE(id, p + 36);
+    data.writeUInt16LE(value, p + (type === 101 ? 72 : type === 100 ? 52 : 40));
+  }, 136));
+  let groups;
+  const rows = [];
+  const sizes = [];
+  const notes = [];
+  await convert({
+    appendTimeseries(_, batch) {
+      assert.equal('groups' in batch, !groups);
+      groups ??= batch.groups;
+      sizes.push(batch.rows.length);
+      (rows[batch.group] ??= []).push(...batch.rows);
+    },
+    notify(note) { notes.push(note); },
+  }, { ...input, path, definition });
+  return { groups, rows, notes, sizes };
+}
+
+test('뒤늦게 나온 채널까지 첫 전송에 선언하고 전체 묶음 수에 맞춰 대기 행을 제한한다', async t => {
+  const { groups, rows, sizes } = await channelLog(t, [
+    ...Array.from({ length: 630 }, (_, i) => [1, i, 100]),
+    ...Array.from({ length: 999 }, (_, i) => [i + 2, 630, 200]),
+  ]);
+  assert.equal(groups.length, 1000);
+  assert.equal(groups.at(-1).name, 'CH1000.Status');
+  assert.equal(rows[0].length, 630);
+  assert.deepEqual(rows.at(-1), [[630, 200]]);
+  assert.deepEqual(sizes.slice(0, 3), [128, 500, 2]); // 1,000,000 cells / 1,000 groups / 2 columns.
+});
+
+test('네 종류의 BLF 객체를 채널 번호순으로 나누고 첫 프레임 순서와 무관하게 같은 시각의 값을 보존한다', async t => {
+  const channels = [1, 2, 3, 4];
+  for (const first of channels) {
+    const order = [...channels.slice(first - 1), ...channels.slice(0, first - 1)];
+    const frames = [1, 2].flatMap(time => order.map(ch => [ch, time, ch * 100, 100, [1, 86, 100, 101][ch - 1]]));
+    const { groups, rows, notes } = await channelLog(t, frames);
+    assert.deepEqual(groups.map(g => g.name), channels.map(ch => `CH${ch}.Status`));
+    assert.deepEqual(groups.flatMap(g => g.signals), channels.map(ch =>
+      ({ name: `CH${ch}.Status.Vout`, kind: 'analog', unit: 'V' })));
+    assert.deepEqual(rows, channels.map(ch => [[1, ch * 100], [2, ch * 100]]));
+    assert.deepEqual(notes, [{ id: input.id, severity: 'info', message: 'channels.blf 읽은 채널 CH1, CH2, CH3, CH4.' }]);
+  }
+});
+
+test('실제 메시지만 채널 번호와 DBC 순으로 묶고 중복·역행은 채널과 메시지 안에서만 센다', async t => {
+  const { groups, rows, notes } = await channelLog(t, [
+    [10, 5, 100], [2, 2, 20], [2, 2, 1, 101], [10, 5, 101], [2, 3, 21], [10, 4, 102], [10, 6, 103],
+  ]);
+  assert.deepEqual(groups.map(g => g.name), ['CH2.Other', 'CH2.Status', 'CH10.Status']);
+  assert.deepEqual(groups[0].signals[0].valueNames, [{ value: 1, name: 'On' }]);
+  assert.deepEqual(rows, [[[2, 1]], [[2, 20], [3, 21]], [[5, 100], [6, 103]]]);
+  assert.deepEqual(notes, [{ id: input.id, severity: 'warning',
+    message: 'channels.blf 읽은 채널 CH2, CH10. 건너뜀: 중복·역행 시각 2건.' }]);
+});
+
+test('한 채널만 맞으면 빈 묶음과 기존 이름을 유지하고 맞지 않는 채널과 건수를 한 번 알린다', async t => {
+  const { groups, rows, notes } = await channelLog(t, [
+    ...Array(1200).fill([4, 1, 0, 999]), [3, 1, 0, 100, 86, 7], [1, 1, 0, 102], [2, 1, 200],
+    [5, 1, 0, 100, 86, 9],
+  ]);
+  assert.deepEqual(groups.map(g => g.name), ['Other', 'Status']);
+  assert.deepEqual(groups.flatMap(g => g.signals.map(s => s.name)), ['Other.Flag', 'Status.Vout']);
+  assert.equal(rows[0], undefined);
+  assert.deepEqual(rows[1], [[1, 200]]);
+  assert.deepEqual(notes, [{ id: input.id, severity: 'warning',
+    message: 'channels.blf 읽은 채널 CH2. DBC와 맞는 메시지가 없는 채널 CH1, CH3, CH4, CH5. 건너뜀: 미등록 1,200건, 길이·신호 오류 2건, 멀티플렉스 1건.' }]);
+});
+
 test('정상 프레임 사이의 통계·텍스트·환경 변수·메타데이터는 알리지 않는다', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'can-log-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
