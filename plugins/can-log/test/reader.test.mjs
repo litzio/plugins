@@ -26,6 +26,7 @@ test('python-can + cantools 시각과 물리값, 묶음, 누락 알림', async (
   const groups = batches[0].groups;
   assert.equal('groups' in batches[1], false);
   assert.deepEqual(groups.map(g => g.name), ['Alpha', 'Beta', 'Extended', 'Fast', 'Wide']);
+  assert.equal(groups.some(g => 'parent' in g), false);
   assert.deepEqual(groups.flatMap(g => g.signals.map(s => [s.name, s.unit])),
     [['Alpha.Wave', 'V'], ['Alpha.Level', 'A'], ['Alpha.Ratio', '%'], ['Beta.Wave', 's'],
       ['Extended.Value', ''], ['Fast.Current', 'A'], ['Fast.Voltage', 'V'],
@@ -119,6 +120,7 @@ test('네 종류의 BLF 객체를 채널 번호순으로 나누고 첫 프레임
     const frames = [1, 2].flatMap(time => order.map(ch => [ch, time, ch * 100, 100, [1, 86, 100, 101][ch - 1]]));
     const { groups, rows, notes } = await channelLog(t, frames);
     assert.deepEqual(groups.map(g => g.name), channels.map(ch => `CH${ch}.Status`));
+    assert.deepEqual(groups.map(g => g.parent), channels.map(ch => `CH${ch}`));
     assert.deepEqual(groups.flatMap(g => g.signals), channels.map(ch =>
       ({ name: `CH${ch}.Status.Vout`, kind: 'analog', unit: 'V' })));
     assert.deepEqual(rows, channels.map(ch => [[1, ch * 100], [2, ch * 100]]));
@@ -131,6 +133,7 @@ test('실제 메시지만 채널 번호와 DBC 순으로 묶고 중복·역행�
     [10, 5, 100], [2, 2, 20], [2, 2, 1, 101], [10, 5, 101], [2, 3, 21], [10, 4, 102], [10, 6, 103],
   ]);
   assert.deepEqual(groups.map(g => g.name), ['CH2.Other', 'CH2.Status', 'CH10.Status']);
+  assert.deepEqual(groups.map(g => g.parent), ['CH2', 'CH2', 'CH10']);
   assert.deepEqual(groups[0].signals[0].valueNames, [{ value: 1, name: 'On' }]);
   assert.deepEqual(rows, [[[2, 1]], [[2, 20], [3, 21]], [[5, 100], [6, 103]]]);
   assert.deepEqual(notes, [{ id: input.id, severity: 'warning',
@@ -143,6 +146,7 @@ test('한 채널만 맞으면 빈 묶음과 기존 이름을 유지하고 맞지
     [5, 1, 0, 100, 86, 9],
   ]);
   assert.deepEqual(groups.map(g => g.name), ['Other', 'Status']);
+  assert.equal(groups.some(g => 'parent' in g), false);
   assert.deepEqual(groups.flatMap(g => g.signals.map(s => s.name)), ['Other.Flag', 'Status.Vout']);
   assert.equal(rows[0], undefined);
   assert.deepEqual(rows[1], [[1, 200]]);
