@@ -1,10 +1,10 @@
 {
   "formatVersion": 1,
-  "summary": "차량이나 충전기에서 기록한 CAN 로그를 별도 프로그램 없이 리치오에서 파형으로 봅니다.",
+  "summary": "CAN 로그를 별도 프로그램 없이 리치오에서 파형으로 봅니다.",
   "images": [
     {
       "file": "intro/overview.webp",
-      "caption": "충전 로그의 팩 전압과 전류를 겹쳐 보는 화면"
+      "caption": "두 신호를 한 그래프에 겹쳐 보는 화면"
     }
   ],
   "features": [
