@@ -3,24 +3,31 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
-import { JiraClient, JiraError, normalizeBaseUrl } from "../jira.ts";
+import { JiraClient } from "../jira.ts";
 
-function testClient(options = {}) {
-  const origin = "https://jira.example.com";
-  return new JiraClient(origin + "/jira", { origin, token: "synthetic-test-token" }, options);
+import { connector } from "./fixtures/connector.mjs";
+
+function testClient({ send, observe }) {
+  return new JiraClient({
+    async fetch(id, path, init) {
+      assert.equal(id, "jira");
+      assert.match(path, /^\/rest\/api\/2\//);
+      assert.equal(new Headers(init.headers).has("authorization"), false);
+      const response = await send(new URL(path, "https://jira.example.com"), init);
+      return { ok: response.ok, status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() };
+    },
+  }, observe);
 }
 
-test("only authorized origin, verified scheme and context path", async () => {
-  assert.throws(() => normalizeBaseUrl("https://user:pass@jira.example.com/jira"), JiraError);
-  assert.throws(() => normalizeBaseUrl("http://jira.example.com/jira"), JiraError);
-  assert.throws(() => new JiraClient("https://unrelated.example.com", { origin: "https://jira.example.com", token: "token" }), JiraError);
+test("connector receives relative paths and JSON for long JQL", async () => {
+  const jql = "x".repeat(1800);
   const client = testClient({ send: async (url, request) => {
-    assert.equal(url.toString(), "https://jira.example.com/jira/rest/api/2/myself");
-    assert.equal(request.redirect, "manual");
-    assert.equal(request.headers.Authorization, "Bearer synthetic-test-token");
-    return new Response(null, { status: 302, headers: { Location: "https://unrelated.example.com" } });
+    assert.equal(url.pathname, "/rest/api/2/search");
+    assert.equal(request.method, "POST");
+    assert.equal(JSON.parse(request.body).jql, jql);
+    return Response.json({ total: 1 });
   } });
-  await assert.rejects(client.myself(), { status: 302 });
+  assert.equal((await client.search({ jql, fields: ["summary"] })).total, 1);
 });
 
 test("picker threshold, fixed limit, duplicate search and TTL hits", async () => {
@@ -28,7 +35,7 @@ test("picker threshold, fixed limit, duplicate search and TTL hits", async () =>
   const client = testClient({
     observe: metric => metrics.push(metric),
     send: async url => {
-      assert.equal(url.pathname, "/jira/rest/api/2/user/picker");
+      assert.equal(url.pathname, "/rest/api/2/user/picker");
       assert.equal(url.searchParams.get("maxResults"), "15");
       assert.equal(url.searchParams.get("showAvatar"), "false");
       assert.equal(url.searchParams.get("query"), "sam");
@@ -100,7 +107,7 @@ test("a temporary gateway failure gets one bounded retry", async () => {
   assert.equal(calls, 2);
 });
 
-test("the HTTP transport never follows a credential-bearing redirect", async t => {
+test("a connector redirect is rejected without a second request", async t => {
   let visits = 0;
   const server = createServer((request, response) => {
     visits++;
@@ -111,7 +118,7 @@ test("the HTTP transport never follows a credential-bearing redirect", async t =
   await once(server, "listening");
   t.after(() => server.close());
   const origin = "http://127.0.0.1:" + server.address().port;
-  const client = new JiraClient(origin, { origin, token: "fixture-token" }, { loopbackTest: true });
+  const client = new JiraClient(connector(origin, "fixture-token"));
   await assert.rejects(client.myself(), { status: 302 });
   assert.equal(visits, 1);
 });
@@ -120,7 +127,7 @@ test("existing WireMock Jira contract", { skip: !process.env.JIRA_DASHBOARD_MOCK
   const origin = process.env.JIRA_DASHBOARD_MOCK_ORIGIN;
   const token = ["mock", "jira", "token"].join("-");
   const observe = metric => t.diagnostic(JSON.stringify(metric));
-  const client = new JiraClient(origin, { origin, token }, { loopbackTest: true, observe });
+  const client = new JiraClient(connector(origin, token), observe);
   t.after(() => client.dispose());
   assert.equal((await client.myself()).key, "mock-user-a-key");
   const query = {

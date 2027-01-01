@@ -14,15 +14,53 @@ const rows = Array.from({ length: 63 }, (_, index) => ({
 }));
 
 export function fixtureServer(calls, token = "fixture-jira-pat") {
+  const sessions = new Set();
+  const tokens = new Map();
+  let sequence = 0;
   const send = (response, status, value) => response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(value));
-  return createServer((request, response) => {
+  return createServer(async (request, response) => {
     const url = new URL(request.url, "http://localhost");
     if (url.pathname === "/test-requests") return send(response, 200, calls);
     const method = request.method;
+    const cookie = request.headers.cookie?.split(/; */).find(part => part.startsWith("JSESSIONID="));
+    const loggedIn = sessions.has(cookie);
+    if (method === "GET" && url.pathname === "/") {
+      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      return response.end(loggedIn ? "<p>Signed in</p>" :
+        '<form method="post" action="/login"><button>Sign in to mock Jira</button></form>');
+    }
+    if (method === "POST" && url.pathname === "/login") {
+      const session = "JSESSIONID=" + crypto.randomUUID();
+      sessions.add(session);
+      return response.writeHead(303, { Location: "/", "Set-Cookie": session + "; Path=/; HttpOnly; SameSite=Lax" }).end();
+    }
+    if (method === "POST" && url.pathname === "/rest/pat/latest/tokens") {
+      if (!loggedIn) return send(response, 401, {});
+      const id = String(++sequence);
+      const rawToken = crypto.randomUUID();
+      tokens.set(id, rawToken);
+      return send(response, 201, { id, rawToken });
+    }
+    const authorized = request.headers.authorization === "Bearer " + token ||
+      [...tokens.values()].some(value => request.headers.authorization === "Bearer " + value);
+    const revoke = url.pathname.match(/^\/rest\/pat\/latest\/tokens\/(\d+)$/);
+    if (method === "DELETE" && revoke) {
+      if (!loggedIn && !authorized) return send(response, 401, {});
+      if (!tokens.delete(revoke[1])) return send(response, 404, {});
+      return response.writeHead(204).end();
+    }
+    if (method === "GET" && loggedIn && url.pathname === "/rest/api/2/myself") return send(response, 200, author);
+    if (method === "POST" && url.pathname === "/rest/api/2/search" && authorized) {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      try {
+        for (const [key, value] of Object.entries(JSON.parse(body))) url.searchParams.set(key, String(value));
+      } catch { return send(response, 400, {}); }
+    }
     const jql = url.searchParams.get("jql") ?? "";
     const maxResults = Number(url.searchParams.get("maxResults")) || 50;
     calls.push({ method, path: url.pathname, maxResults, jqlPresent: Boolean(jql) });
-    if (request.headers.authorization !== "Bearer " + token) return send(response, 401, {});
+    if (!authorized) return send(response, 401, {});
     const path = url.pathname.replace("/rest/api/2/", "");
     if (path === "myself") return send(response, 200, author);
     if (path === "projects/picker") return send(response, 200, { projects: [project] });

@@ -56,7 +56,11 @@ export default `
 .jd .ticket{display:grid;gap:var(--space-2,8px);padding:var(--space-2,8px);width:100%;text-align:left;color:inherit;margin:var(--space-2,8px) 0;min-height:102px}
 .jd .details{display:grid;gap:var(--space-3,12px);max-height:75vh;overflow:auto;scrollbar-gutter:stable}
 .jd .detail-content{display:grid;align-content:start;gap:var(--space-3,12px);min-block-size:8rem;min-width:0}
-.jd .results{min-block-size:8rem}
+.jd .results{min-block-size:8rem;align-content:start}
+.jd .jd-retrieved{height:1.75rem;line-height:1.75rem;overflow:auto}
+.jd .jd-count{display:grid;grid-template-columns:minmax(0,1fr) auto}
+.jd .jd-count h2{white-space:nowrap;overflow:auto}
+@media(max-width:900px){.jd .jd-count{grid-template-columns:minmax(0,1fr)}}
 .jd .details nav button{padding:6px}.jd .details section{display:grid;gap:var(--space-2,8px);border-top:1px solid var(--j-border);padding-top:var(--space-2,8px)}
 .jd dl{display:grid;grid-template-columns:repeat(2,1fr);gap:var(--space-2,8px);margin:0}.jd dt{color:var(--j-muted)}.jd dd{margin:0}
 @media(max-width:1000px){.jd .dist{grid-template-columns:repeat(2,minmax(0,1fr))}.jd .metrics{grid-template-columns:repeat(4,minmax(0,1fr))}}

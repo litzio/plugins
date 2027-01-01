@@ -1,3 +1,4 @@
+import { connector } from "./fixtures/connector.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import test from "node:test";
@@ -13,9 +14,7 @@ test("scope, six-request Overview, shared pagination, independent lazy detail ta
   await once(server, "listening");
   t.after(() => server.close());
   const origin = "http://127.0.0.1:" + server.address().port;
-  const client = new JiraClient(origin, { origin, token: "fixture-jira-pat" }, {
-    loopbackTest: true, observe: entry => metrics.push(entry),
-  });
+  const client = new JiraClient(connector(origin, "fixture-jira-pat"), entry => metrics.push(entry));
   t.after(() => client.dispose());
   const workflow = createWorkspace(client, origin + "/");
   const filters = { project: ["AT"] };

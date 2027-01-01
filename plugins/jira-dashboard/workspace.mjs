@@ -102,7 +102,6 @@ export function createWorkspace(client, base) {
     async search({ jql, filters, sort, startAt = 0, refresh = false }, signal) {
       if (typeof jql === "string" && jql.trim()) return readPage(jql, startAt, refresh, signal);
       const scope = validateScope(filters);
-      if (!scope.project?.length) return { rows: [], total: 0, received: 0, at: null };
       const sorting = sort && Object.hasOwn(schema, sort.field) && ["ASC", "DESC"].includes(sort.direction) ? sort : order;
       return readPage(createJql(scope, sorting, true), startAt, refresh, signal);
     },
@@ -129,9 +128,10 @@ export function createWorkspace(client, base) {
       };
       const pieces = await Promise.allSettled([first, ...metricKeys.map(getCount),
         client.search({ jql: dueJql, fields: summaryFields, maxResults: 5, refresh }, signal)]);
-      if (pieces[0].status === "rejected") throw pieces[0].reason;
-      const auth = pieces.find(part => part.status === "rejected" && part.reason?.status === 401);
+      const auth = pieces.find(part => part.status === "rejected" &&
+        (part.reason?.status === 401 || ["connection_expired", "connection_not_configured"].includes(part.reason?.code)));
       if (auth) throw auth.reason;
+      if (pieces[0].status === "rejected") throw pieces[0].reason;
       signal?.throwIfAborted();
       const page = pieces[0].value;
       const sample = [...page.rows];
