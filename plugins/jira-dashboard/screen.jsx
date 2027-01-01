@@ -1,21 +1,24 @@
 import {
-  completion, createJql, dateFields, demoDetail, labels, overdue, parseDemoJql,
+  completion, createJql, dateFields, demoDetail, demoLanes, labels, overdue, parseDemoJql,
   people, priorities, projects, schema, searchDemo, shift, statuses, today, types,
 } from "./demo.mjs";
-import { createDateFormatter, formatBytes } from "./format.mjs";
+import { createDateFormatter, formatBytes, localDate, periodRange } from "./format.mjs";
+import { defaultSort, overviewScope } from "./jql.mjs";
 import { languageFor, translator } from "./messages.mjs";
 import {
   defaultColumns, defaultDetailWidth, defaultLayout, maxColumnWidth, maxDetailWidth,
   minColumnWidth, minDetailWidth, normalizeScreen, persistLast, persistLayout, persistViews,
-  preferenceKey, readPreferences, tableColumns,
+  preferenceKey, readPreferences, resolvePeriod, tableColumns,
 } from "./preferences.mjs";
 import styles from "./style.mjs";
+import { applyQuery, drillQuery, leaveJql, patchQuery, resetQuery, typedFilter } from "./query.mjs";
+import { boardLanes, priorityLevel, queryKey, statusTone, uniqueName } from "./view.mjs";
 
 const navigation = ["Overview", "Issues", "Board"];
-const defaultSort = { field: "updated", direction: "DESC" };
-const initial = { project: ["AT"], created: [shift(today, -30), shift(today, -1)] };
-const person = id => people.find(user => user.id === id);
-const projectName = key => projects.find(([id]) => id === key)?.[1] ?? key;
+const initial = { filters: { project: ["AT"], created: periodRange("30d", today) }, periodPreset: "30d" };
+// The demo dictionaries name demo data only. A live project or account shows what Jira returned, or its key.
+const person = (id, live) => live ? undefined : people.find(user => user.id === id);
+const projectName = (key, live) => live ? key : projects.find(([id]) => id === key)?.[1] ?? key;
 const columnNames = { id: "Key", summary: "Summary" };
 const defaultColumnWidths = {
   id: 112, summary: 320, project: 130, type: 88, status: 116, priority: 96,
@@ -42,59 +45,56 @@ function formatters(language, referenceYear) {
 }
 
 let requestSequence = 0;
-function useJira(React, invoke, operation, args, enabled) {
+// keep: while another query loads, the previous answer stays (marked stale) so the screen does not blank.
+function useJira(React, invoke, operation, args, enabled, keep = false) {
   const [state, setState] = React.useState({ value: null, error: "", loading: false });
   const serialized = JSON.stringify(args);
   const query = JSON.stringify(Object.fromEntries(Object.entries(args).filter(([key]) => !["refresh", "refreshRevision", "retry", "language"].includes(key))));
   React.useEffect(() => {
     if (!enabled) {
-      setState({ value: null, error: "", loading: false });
+      if (!keep) setState({ value: null, error: "", loading: false });
       return;
     }
     const requestId = "desk-" + Date.now() + "-" + ++requestSequence;
     let active = true, pending = true;
-    setState(previous => ({ value: previous.query === query ? previous.value : null, query, error: "", loading: true }));
+    setState(previous => {
+      const kept = previous.valueQuery === query || keep;
+      return { value: kept ? previous.value : null, valueQuery: kept ? previous.valueQuery : undefined, query, error: "", loading: true };
+    });
     invoke(operation, { ...JSON.parse(serialized), requestId }).then(value => {
-      if (active) setState({ value, query, error: "", loading: false });
+      if (active) setState({ value, valueQuery: query, query, error: "", loading: false });
     }, error => {
-      if (active) setState(previous => ({
-        value: ["connection_expired", "connection_not_configured"].includes(error.code) ? null : previous.value,
-        query, error: error.message, loading: false, code: error.code,
-      }));
+      // A failed refresh keeps its own earlier answer. When Jira rejects the query itself, the list on screen stays
+      // as the answer to the query before it, marked stale. After any other failure an older answer would mislead.
+      if (active) setState(previous => {
+        const kept = previous.value != null && !["connection_expired", "connection_not_configured"].includes(error.code) &&
+          (previous.valueQuery === query || (keep && error.code === "jira_http_400"));
+        return { value: kept ? previous.value : null, valueQuery: kept ? previous.valueQuery : undefined, query, error: error.message, loading: false, code: error.code };
+      });
     }).finally(() => { pending = false; });
     return () => {
       active = false;
       if (pending) void invoke("cancel", { requestId }).catch(() => {});
     };
-  }, [enabled, invoke, operation, serialized, query]);
-  return enabled && state.query === query ? state : { value: null, error: "", loading: enabled };
+  }, [enabled, invoke, operation, serialized, query, keep]);
+  if (!enabled) return { value: null, error: "", loading: false };
+  if (state.query === query) return { ...state, stale: state.value != null && state.valueQuery !== query };
+  const value = keep ? state.value ?? null : null;
+  return { value, valueQuery: value == null ? undefined : state.valueQuery, error: "", loading: true, stale: value != null };
 }
 
-function nameFor(t, field, value) {
-  if (field === "project") return projectName(value);
-  if (["assignee", "reporter"].includes(field)) return person(value)?.name ?? value;
+function nameFor(t, field, value, live) {
+  if (field === "project") return projectName(value, live);
+  if (["assignee", "reporter"].includes(field)) return person(value, live)?.name ?? value;
   if (field === "metric") return t(metricNames[value] ?? value);
   return value;
 }
 
-function periodPresets(cutoff) {
-  return [
-    { id: "7d", label: "Last 7 days", range: [shift(cutoff, -7), shift(cutoff, -1)] },
-    { id: "30d", label: "Last 30 days", range: [shift(cutoff, -30), shift(cutoff, -1)] },
-    { id: "90d", label: "Last 90 days", range: [shift(cutoff, -90), shift(cutoff, -1)] },
-    { id: "all", label: "All time", range: [] },
-  ];
-}
+const periodLabels = { "7d": "Last 7 days", "30d": "Last 30 days", "90d": "Last 90 days", all: "All time" };
 
-function matchPeriodPreset(values, cutoff) {
-  const presets = periodPresets(cutoff);
-  if (!values?.length || (!values[0] && !values[1])) return presets[3];
-  return presets.find(p => p.range.length === 2 && p.range[0] === values[0] && p.range[1] === values[1]) ?? null;
-}
-
-function formatPeriodLabel(t, shortDate, values, cutoff) {
-  const preset = matchPeriodPreset(values, cutoff);
-  if (preset) return t(preset.label);
+// preset is the relative period the person chose. A typed range stays a range even when it spans the same days.
+function formatPeriodLabel(t, shortDate, values, preset) {
+  if (preset && periodLabels[preset]) return t(periodLabels[preset]);
   const [from, to] = values ?? [];
   if (from && to) return `${shortDate(from)} – ${shortDate(to)}`;
   if (from) return `${shortDate(from)} –`;
@@ -102,31 +102,24 @@ function formatPeriodLabel(t, shortDate, values, cutoff) {
   return t("All time");
 }
 
-function statusClass(status, isDone) {
-  if (isDone) return "jd-st-done";
-  const lower = String(status ?? "").toLowerCase();
-  if (lower.includes("done") || lower.includes("closed") || lower.includes("resolved")) return "jd-st-done";
-  if (lower.includes("review")) return "jd-st-review";
-  if (lower.includes("progress")) return "jd-st-progress";
-  return "";
+function StatusBadge({ status, category, isDone }) {
+  const tone = statusTone(category, isDone);
+  return <span className={`jd-status ${tone ? "jd-st-" + tone : ""}`}><span className="jd-sdot" aria-hidden="true" />{status || "—"}</span>;
 }
 
-function StatusBadge({ status, isDone }) {
-  return <span className={`jd-status ${statusClass(status, isDone)}`}><span className="jd-sdot" aria-hidden="true" />{status || "—"}</span>;
-}
-
+const priorityMarks = { critical: "▲▲", high: "▲", medium: "—", low: "▼", lowest: "▼▼" };
 function PriorityBadge({ priority }) {
-  const lower = String(priority ?? "").toLowerCase();
-  const cls = lower.includes("crit") || lower.includes("highest") || lower.includes("block") ? "jd-prio-critical"
-    : lower.includes("high") ? "jd-prio-high"
-      : lower.includes("low") ? "jd-prio-low" : "jd-prio-medium";
-  const mark = cls === "jd-prio-critical" ? "▲▲" : cls === "jd-prio-high" ? "▲" : cls === "jd-prio-low" ? "▼" : "—";
-  return <span className={`jd-prio ${cls}`}><span aria-hidden="true">{mark}</span>{priority || "—"}</span>;
+  const level = priorityLevel(priority);
+  return (
+    <span className={`jd-prio ${level ? "jd-prio-" + level : ""}`}>
+      {level ? <span aria-hidden="true">{priorityMarks[level]}</span> : null}{priority || "—"}
+    </span>
+  );
 }
 
-function Actor({ id, account, small = false, emptyLabel = "—" }) {
-  const user = account ?? person(id);
-  if (!user) return <span>{emptyLabel}</span>;
+function Actor({ id, account, live, small = false, emptyLabel = "—" }) {
+  const user = account ?? person(id, live);
+  if (!user) return <span>{id || emptyLabel}</span>;
   return (
     <span className="jd-actor">
       <span className={`jd-avatar ${small ? "jd-avatar-sm" : ""}`} aria-hidden="true">{user.initials || initialsFor(user.name)}</span>
@@ -143,33 +136,28 @@ function dueBadgeInfo(t, shortDate, due, cutoff, isDone) {
   return { text: shortDate(due), cls: "" };
 }
 
-function buildDefaultViewName(t, filters, rawJql, known, cutoff, shortDate) {
-  if (rawJql?.trim()) {
-    const compact = rawJql.trim().replace(/\s+/g, " ");
-    return compact.length > 40 ? compact.slice(0, 39) + "…" : compact;
-  }
+// Names a view after every active condition, so two different searches do not get the same name.
+function buildDefaultViewName(t, { filters, rawJql, periodPreset }, label, shortDate) {
+  const clip = (text, limit) => text.length > limit ? text.slice(0, limit - 1) + "…" : text;
+  if (rawJql?.trim()) return clip(rawJql.trim().replace(/\s+/g, " "), 40);
   const parts = [];
-  if (filters.project?.length) {
-    parts.push(filters.project.map(id => known.project?.[id] ?? projectName(id)).join(", "));
+  for (const field of ["project", "status", "priority", "type", "assignee", "reporter", "label", "id"]) {
+    const values = filters[field];
+    if (!values?.length) continue;
+    const names = values.map(value => label(field, value)).join(", ");
+    parts.push(["project", "status", "priority", "assignee", "id"].includes(field) ? names : `${t(schema[field][0])} ${names}`);
   }
-  if (filters.status?.length) parts.push(filters.status.join(", "));
-  if (filters.priority?.length) parts.push(filters.priority.join(", "));
-  if (filters.assignee?.length) {
-    parts.push(filters.assignee.map(id => known.assignee?.[id] ?? person(id)?.name ?? id).join(", "));
-  }
-  if (filters.metric?.length) {
-    parts.push(filters.metric.map(m => t(metricNames[m] ?? m)).join(" · "));
-  }
-  if (filters.due?.length) {
-    parts.push(`${t("Due")} ${formatPeriodLabel(t, shortDate, filters.due, cutoff)}`);
+  if (filters.metric?.length) parts.push(filters.metric.map(m => t(metricNames[m] ?? m)).join(" · "));
+  for (const field of dateFields) {
+    if (!filters[field]?.length) continue;
+    parts.push(`${t(schema[field][0])} ${formatPeriodLabel(t, shortDate, filters[field], field === "created" ? periodPreset : null)}`);
   }
   if (filters.summary?.[0]) parts.push(`"${filters.summary[0]}"`);
-  return parts.length ? parts.slice(0, 3).join(" · ") : t("All issues");
+  return parts.length ? clip(parts.join(" · "), 120) : t("All issues");
 }
 
-function PeriodPopover({ t, React, values, cutoff, onSelectRange, onClose }) {
-  const presets = periodPresets(cutoff);
-  const matched = matchPeriodPreset(values, cutoff);
+function PeriodPopover({ t, React, values, preset, cutoff, onSelectRange, onClose }) {
+  const matched = preset ?? (values?.some(Boolean) ? null : "all");
   const [from, setFrom] = React.useState(values?.[0] ?? "");
   const [to, setTo] = React.useState(values?.[1] ?? "");
   const [err, setErr] = React.useState("");
@@ -191,16 +179,16 @@ function PeriodPopover({ t, React, values, cutoff, onSelectRange, onClose }) {
         <button type="button" className="jd-btn jd-btn-ghost jd-btn-xs" onClick={onClose}>{t("Close")}</button>
       </div>
       <div className="jd-popover-list">
-        {presets.map(preset => (
+        {Object.entries(periodLabels).map(([id, label]) => (
           <button
-            key={preset.id}
+            key={id}
             type="button"
             className="jd-pop-opt"
-            aria-selected={matched?.id === preset.id}
-            onClick={() => { onSelectRange(preset.range); onClose(); }}
+            aria-selected={matched === id}
+            onClick={() => { onSelectRange(periodRange(id, cutoff) ?? [], id === "all" ? null : id); onClose(); }}
           >
-            <span>{t(preset.label)}</span>
-            {matched?.id === preset.id ? <span aria-hidden="true">✓</span> : null}
+            <span>{t(label)}</span>
+            <span aria-hidden="true">{matched === id ? "✓" : ""}</span>
           </button>
         ))}
       </div>
@@ -226,16 +214,18 @@ function PeriodPopover({ t, React, values, cutoff, onSelectRange, onClose }) {
   );
 }
 
-function FilterPicker({ t, language, React, invoke, live, field, values, update, close, remember, cutoff }) {
+function FilterPicker({ t, language, React, invoke, live, field, values, preset, update, close, remember, cutoff }) {
   const [term, setTerm] = React.useState("");
   const [committed, setCommitted] = React.useState("");
   const [focus, setFocus] = React.useState(0);
   const [dateDraft, setDateDraft] = React.useState([values?.[0] ?? "", values?.[1] ?? ""]);
   const [dateErr, setDateErr] = React.useState("");
+  // Typed values are a draft. Each applied change searches Jira and is remembered, so typing must not apply.
+  const [textDraft, setTextDraft] = React.useState(values?.[0] ?? "");
   const listId = React.useId();
 
   if (field === "created") {
-    return <PeriodPopover t={t} React={React} values={values} cutoff={cutoff} onSelectRange={update} onClose={close} />;
+    return <PeriodPopover t={t} React={React} values={values} preset={preset} cutoff={cutoff} onSelectRange={update} onClose={close} />;
   }
 
   const isPeople = ["assignee", "reporter"].includes(field);
@@ -268,13 +258,18 @@ function FilterPicker({ t, language, React, invoke, live, field, values, update,
     remember(field, option);
     toggle(option.id);
   }
+  function applyText() {
+    const typed = typedFilter(field, textDraft);
+    if (typed[0] !== values[0]) update(typed);
+    close();
+  }
 
   return (
     <section className="jd-popover" data-jd-popover="1" aria-label={t(schema[field][0])}
       onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); close(); } }}>
       <div className="jd-popover-head">
         <span>{t(schema[field][0])}</span>
-        <button type="button" className="jd-btn jd-btn-ghost jd-btn-xs" onClick={close}>{t("Done")}</button>
+        <button type="button" className="jd-btn jd-btn-ghost jd-btn-xs" onClick={typeValue ? applyText : close}>{t("Done")}</button>
       </div>
       {isDate ? (
         <div className="jd-pop-date-grid" style={{ borderTop: 0, paddingTop: 0 }}>
@@ -300,10 +295,14 @@ function FilterPicker({ t, language, React, invoke, live, field, values, update,
             type="text"
             className="jd-popover-input"
             aria-label={t(schema[field][0])}
-            value={values[0] ?? ""}
-            onChange={e => update(e.target.value ? [e.target.value] : [])}
-            onKeyDown={e => { if (e.key === "Enter") close(); }}
+            value={textDraft}
+            onChange={e => setTextDraft(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); applyText(); } }}
           />
+          <div className="jd-between">
+            <button type="button" className="jd-btn jd-btn-ghost jd-btn-xs" onClick={() => { if (values.length) update([]); close(); }}>{t("Reset")}</button>
+            <button type="button" className="jd-btn jd-btn-primary jd-btn-xs" onClick={applyText}>{t("Apply")}</button>
+          </div>
         </div>
       ) : (
         <>
@@ -467,7 +466,7 @@ function Distribution({ t, number, sample, name, field, open, live }) {
     const val = issue[field] || "";
     grouped.set(val, (grouped.get(val) ?? 0) + 1);
     if (field === "assignee" && val && !displayNames.has(val)) {
-      displayNames.set(val, issue.assigneeUser?.name || person(val)?.name || val);
+      displayNames.set(val, issue.assigneeUser?.name || person(val, live)?.name || val);
     }
   }
   const nameCounts = new Map();
@@ -492,8 +491,8 @@ function Distribution({ t, number, sample, name, field, open, live }) {
       <div className="jd-bars">
         {entries.map(([value, count]) => {
           const display = field === "assignee"
-            ? (displayNames.get(value) || nameFor(t, field, value) || t("Unassigned"))
-            : (nameFor(t, field, value) || t("Unassigned"));
+            ? (displayNames.get(value) || nameFor(t, field, value, live) || t("Unassigned"))
+            : (nameFor(t, field, value, live) || t("Unassigned"));
           const showSubId = field === "assignee" && value && (nameCounts.get(display) ?? 0) > 1;
           return (
             <button
@@ -530,7 +529,7 @@ function Overview({
 
   const metrics = [
     ["Total issues", total, null],
-    ["In progress", value("active", () => results.filter(i => ["In progress", "In review"].includes(i.status)).length), "active"],
+    ["In progress", value("active", () => results.filter(i => i.statusCategory === "indeterminate").length), "active"],
     ["Unresolved", value("unresolved", () => total - resolved), "unresolved"],
     ["Resolved", resolved, "resolved"],
     ["Overdue", over, "overdue"],
@@ -575,14 +574,14 @@ function Overview({
                 <h3>{t("Due in the next 7 days")}</h3>
                 <p className="jd-card-sub">{t("Open issues ordered by due date")}</p>
               </div>
-              <button type="button" className="jd-btn jd-btn-ghost jd-btn-xs" onClick={() => open("due", [cutoff, shift(cutoff, 7)], "unresolved")}>
+              <button type="button" className="jd-btn jd-btn-ghost jd-btn-xs" onClick={() => open("due", [cutoff, shift(cutoff, 7)], "unresolved", { field: "due", direction: "ASC" })}>
                 {t("View all →")}
               </button>
             </div>
             <div className="jd-due-list">
               {due?.length ? due.slice(0, 3).map(issue => {
                 const badge = dueBadgeInfo(t, shortDate, issue.due, cutoff, completion(issue));
-                const assignee = issue.assigneeUser ?? person(issue.assignee);
+                const assignee = issue.assigneeUser ?? person(issue.assignee, live);
                 return (
                   <button key={issue.id} type="button" className="jd-due-item" onClick={e => inspect(issue, e.currentTarget, due)}>
                     <div className="jd-due-main">
@@ -624,14 +623,23 @@ function Overview({
 }
 
 function IssueTable({
-  t, shortDate, number, React, ui, page, total, received, loading, offset, next, previous,
+  t, shortDate, number, React, ui, page, total, received, loading, busy, faded, resultKey, live, offset, next, previous,
   sort, onSort, selected, inspect, exportRows, exporting,
   layout, onUpdateLayout, popover, setPopover, onCopyKey,
 }) {
   const [selection, setSelection] = React.useState(new Set());
+  const viewport = React.useRef(null);
   const visibleColumns = layout.columns;
   const widths = layout.widths;
   const compact = layout.compact;
+  // With the detail panel open the summary gives way, so priority and assignee stay in view.
+  const defaultWidth = key => key === "summary" && selected ? 200 : defaultColumnWidths[key] ?? 110;
+
+  // The table stays mounted while new results load. When they arrive, checks on the old rows must not carry over.
+  React.useEffect(() => {
+    setSelection(new Set());
+    if (viewport.current) viewport.current.scrollTop = 0;
+  }, [resultKey]);
 
   const pageSelected = page.filter(issue => selection.has(issue.id));
   const allSelected = page.length > 0 && pageSelected.length === page.length;
@@ -650,7 +658,7 @@ function IssueTable({
     event.stopPropagation();
     const th = event.currentTarget.closest("th");
     const startX = event.clientX;
-    const startW = widths[key] ?? (th ? Math.round(th.getBoundingClientRect().width) : defaultColumnWidths[key] ?? 120);
+    const startW = widths[key] ?? (th ? Math.round(th.getBoundingClientRect().width) : defaultWidth(key));
     let latestW = startW;
 
     function onMove(moveEvent) {
@@ -667,7 +675,7 @@ function IssueTable({
   }
 
   function onColResizeKey(event, key) {
-    const currentW = widths[key] ?? defaultColumnWidths[key] ?? 120;
+    const currentW = widths[key] ?? defaultWidth(key);
     const delta = event.shiftKey ? 4 : 16;
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
@@ -711,12 +719,12 @@ function IssueTable({
         </button>
       );
     }
-    if (key === "assignee" || key === "reporter") return <Actor id={issue[key]} account={issue[key + "User"]} />;
+    if (key === "assignee" || key === "reporter") return <Actor id={issue[key]} account={issue[key + "User"]} live={live} />;
     if (dateFields.includes(key)) return <span className={key === "due" && overdue(issue) ? "jd-danger" : ""}>{shortDate(issue[key])}</span>;
-    if (key === "status") return <StatusBadge status={issue.status} isDone={completion(issue)} />;
+    if (key === "status") return <StatusBadge status={issue.status} category={issue.statusCategory} isDone={completion(issue)} />;
     if (key === "priority") return <PriorityBadge priority={issue.priority} />;
-    if (key === "project") return issue.projectName ?? nameFor(t, key, issue[key]);
-    return nameFor(t, key, issue[key]);
+    if (key === "project") return issue.projectName ?? nameFor(t, key, issue[key], live);
+    return nameFor(t, key, issue[key], live);
   }
 
   return (
@@ -791,11 +799,13 @@ function IssueTable({
         </div>
       </div>
 
-      {!page.length ? (
-        <ui.EmptyState title={t("No matching issues")} description={t("Change the search conditions and try again.")} />
-      ) : (
-        <div className="jd-panel jd-table-card">
-          <div className="jd-table-viewport" tabIndex={0} aria-label={t("Issue search results")}>
+      <div className={`jd-panel jd-table-card ${faded ? "jd-busy" : ""}`} aria-busy={busy || undefined}>
+        {!page.length ? (
+          <div className="jd-table-empty">
+            <ui.EmptyState title={t("No matching issues")} description={t("Change the search conditions and try again.")} />
+          </div>
+        ) : (<>
+          <div ref={viewport} className="jd-table-viewport" tabIndex={0} aria-label={t("Issue search results")}>
             <table className={`jd-table ${compact ? "jd-compact" : ""}`}>
               <thead>
                 <tr>
@@ -803,7 +813,7 @@ function IssueTable({
                     <input type="checkbox" aria-label={t("Select page")} checked={allSelected} onChange={() => select(page.map(i => i.id), !allSelected)} />
                   </th>
                   {visibleColumns.map(key => {
-                    const colWidth = widths[key] ?? defaultColumnWidths[key] ?? 110;
+                    const colWidth = widths[key] ?? defaultWidth(key);
                     const label = t(columnNames[key] ?? schema[key][0]);
                     return (
                       <th
@@ -840,6 +850,7 @@ function IssueTable({
                 {page.map(issue => (
                   <tr
                     key={issue.id}
+                    data-jd-row={issue.id}
                     aria-selected={selected?.id === issue.id}
                     onClick={e => {
                       if (e.target.closest("input,a,button")) return;
@@ -855,7 +866,11 @@ function IssueTable({
                       />
                     </td>
                     {visibleColumns.map(key => (
-                      <td key={key} className={key === "summary" ? "jd-summary-cell" : undefined}>
+                      <td
+                        key={key}
+                        className={key === "summary" ? "jd-summary-cell" : undefined}
+                        style={key === "summary" && (widths.summary || selected) ? { maxWidth: widths.summary ?? 220 } : undefined}
+                      >
                         {cell(issue, key)}
                       </td>
                     ))}
@@ -876,17 +891,15 @@ function IssueTable({
               <button type="button" className="jd-btn" disabled={loading || !received || offset + received >= total} onClick={next}>{t("Next")}</button>
             </div>
           </div>
-        </div>
-      )}
+        </>)}
+      </div>
     </>
   );
 }
 
-function Board({ t, shortDate, number, React, page, offset, total, received, loading, next, previous, inspect, selected }) {
+function Board({ t, language, shortDate, number, React, page, offset, total, received, loading, busy, faded, live, next, previous, inspect, selected }) {
   const [expanded, setExpanded] = React.useState({});
-  const laneNames = page.some(issue => issue.url)
-    ? [...new Set(page.map(issue => issue.status).filter(Boolean))]
-    : statuses;
+  const lanes = live ? boardLanes(page, language) : demoLanes;
 
   return (
     <>
@@ -896,23 +909,24 @@ function Board({ t, shortDate, number, React, page, offset, total, received, loa
           <small>{t("{0} loaded · {1} matching · Read-only view", page.length, total)}</small>
         </div>
       </div>
-      <div className="jd-board">
-        {laneNames.map(status => {
+      <div className={`jd-board ${faded ? "jd-busy" : ""}`} aria-busy={busy || undefined}>
+        {lanes.map(({ status, category }) => {
           const items = page.filter(issue => issue.status === status);
           const limit = expanded[status] ?? 6;
           return (
             <section className="jd-lane" key={status}>
               <header className="jd-lane-head">
-                <h4><StatusBadge status={status} isDone={items[0] ? completion(items[0]) : status === "Done"} /> <span>{number(items.length)}</span></h4>
+                <h4><StatusBadge status={status} category={category} /> <span>{number(items.length)}</span></h4>
                 <small>{t("{0} shown", Math.min(limit, items.length))}</small>
               </header>
               <div className="jd-lane-cards">
                 {items.slice(0, limit).map(issue => {
-                  const assignee = issue.assigneeUser ?? person(issue.assignee);
+                  const assignee = issue.assigneeUser ?? person(issue.assignee, live);
                   return (
                     <button
                       key={issue.id}
                       type="button"
+                      data-jd-row={issue.id}
                       className="jd-ticket"
                       aria-selected={selected?.id === issue.id}
                       onClick={e => inspect(issue, e.currentTarget, page)}
@@ -923,7 +937,7 @@ function Board({ t, shortDate, number, React, page, offset, total, received, loa
                       </div>
                       <div className="jd-ticket-title">{issue.summary}</div>
                       <div className="jd-ticket-foot">
-                        <Actor id={issue.assignee} account={assignee} small emptyLabel={t("Unassigned")} />
+                        <Actor id={issue.assignee} account={assignee} live={live} small emptyLabel={t("Unassigned")} />
                         <span className={overdue(issue) ? "jd-danger" : ""} style={{ whiteSpace: "nowrap" }}>
                           {shortDate(issue.due)}
                         </span>
@@ -956,16 +970,23 @@ function Board({ t, shortDate, number, React, page, offset, total, received, loa
   );
 }
 
-function Details({ t, language, shortDate, React, ui, invoke, live, issue, list, close, inspect, onCopyKey, width, onResizeWidth }) {
-  const [tab, setTab] = React.useState("Overview");
+function Details({
+  t, language, shortDate, React, ui, invoke, live, issue, list, close, inspect, onCopyKey, width, onResizeWidth,
+  tab, setTab, refresh, onPrevious, onNext,
+}) {
   const [startAt, setStartAt] = React.useState(0);
+  // Comment pages already read, newest first. "Show earlier comments" adds to them.
+  const [earlier, setEarlier] = React.useState([]);
   const [dragging, setDragging] = React.useState(false);
-  const data = useJira(React, invoke, "detail", { key: issue.id, tab, startAt, language }, live);
+  const data = useJira(React, invoke, "detail",
+    { key: issue.id, tab, startAt, language, refresh: Boolean(refresh), refreshRevision: refresh }, live);
   const summary = live ? data.value ?? {} : demoDetail(issue);
+  const waiting = data.error || (data.loading && !data.value);
+  const status = waiting
+    ? <ui.InPlaceStatus tone={data.error ? "error" : "info"}>{data.error || t("Loading issue details…")}</ui.InPlaceStatus> : null;
 
-  const index = Array.isArray(list) ? list.findIndex(item => item.id === issue.id) : -1;
-  const prevIssue = index > 0 ? list[index - 1] : null;
-  const nextIssue = index >= 0 && index < list.length - 1 ? list[index + 1] : null;
+  // A refresh reads the comments again from the newest one.
+  React.useEffect(() => { setStartAt(0); setEarlier([]); }, [refresh]);
 
   function startResize(event) {
     event.preventDefault();
@@ -1000,6 +1021,7 @@ function Details({ t, language, shortDate, React, ui, invoke, live, issue, list,
   }
 
   const labelsList = live ? (summary.labels ?? issue.labels ?? []) : (issue.labels ?? (issue.label ? [issue.label] : []));
+  const comments = [...earlier, ...(summary.comments ?? [])];
   const detailTabs = [
     ["Overview", t("Overview")],
     ["Comments", !live && summary.comments ? `${t("Comments")} ${summary.comments.length}` : t("Comments")],
@@ -1027,25 +1049,25 @@ function Details({ t, language, shortDate, React, ui, invoke, live, issue, list,
           <div className="jd-detail-bar">
             <div className="jd-line jd-nowrap" style={{ overflow: "hidden" }}>
               <span className="jd-key">{issue.id}</span>
-              <small style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>· {issue.projectName ?? projectName(issue.project)}</small>
+              <small style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>· {issue.projectName ?? projectName(issue.project, live)}</small>
               <button type="button" className="jd-btn jd-btn-ghost jd-btn-xs" onClick={() => onCopyKey(issue.id)}>{t("Copy")}</button>
             </div>
             <div className="jd-line jd-nowrap">
               <button
                 type="button"
                 className="jd-btn jd-btn-ghost jd-btn-icon"
-                title={t("Previous issue")}
-                aria-label={t("Previous issue")}
-                disabled={!prevIssue}
-                onClick={() => prevIssue && inspect(prevIssue, null, list)}
+                title={t("Previous issue (K)")}
+                aria-label={t("Previous issue (K)")}
+                disabled={!onPrevious}
+                onClick={onPrevious ?? undefined}
               >↑</button>
               <button
                 type="button"
                 className="jd-btn jd-btn-ghost jd-btn-icon"
-                title={t("Next issue")}
-                aria-label={t("Next issue")}
-                disabled={!nextIssue}
-                onClick={() => nextIssue && inspect(nextIssue, null, list)}
+                title={t("Next issue (J)")}
+                aria-label={t("Next issue (J)")}
+                disabled={!onNext}
+                onClick={onNext ?? undefined}
               >↓</button>
               {issue.url ? (
                 <a className="jd-btn jd-btn-ghost jd-btn-xs" style={{ textDecoration: "none" }} href={issue.url} target="_blank" rel="noopener noreferrer">
@@ -1057,7 +1079,7 @@ function Details({ t, language, shortDate, React, ui, invoke, live, issue, list,
           </div>
           <h3 className="jd-detail-title">{issue.summary}</h3>
           <div className="jd-line">
-            <StatusBadge status={issue.status} isDone={completion(issue)} />
+            <StatusBadge status={issue.status} category={issue.statusCategory} isDone={completion(issue)} />
             <PriorityBadge priority={issue.priority} />
             {overdue(issue) ? <span className="jd-due-tag jd-due-overdue">{t("Overdue")} · {shortDate(issue.due)}</span> : null}
           </div>
@@ -1065,30 +1087,28 @@ function Details({ t, language, shortDate, React, ui, invoke, live, issue, list,
 
         <div className="jd-detail-tabs" role="tablist" aria-label={t("Issue detail")}>
           {detailTabs.map(([key, label]) => (
-            <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => { setTab(key); setStartAt(0); }}>
+            <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => { setTab(key); setStartAt(0); setEarlier([]); }}>
               {label}
             </button>
           ))}
         </div>
 
         <div className="jd-detail-body">
-          {data.error || (data.loading && !data.value) ? (
-            <ui.InPlaceStatus tone={data.error ? "error" : "info"}>{data.error || t("Loading issue details…")}</ui.InPlaceStatus>
-          ) : (
+          {tab === "Overview" ? (
             <>
-              {tab === "Overview" ? (
+              {/* The list already knows these, so they show before the detail request answers. */}
+              <dl className="jd-meta-grid">
+                <div><dt>{t("Assignee")}</dt><dd><Actor id={issue.assignee} account={issue.assigneeUser} live={live} /></dd></div>
+                <div><dt>{t("Reporter")}</dt><dd><Actor id={issue.reporter} account={issue.reporterUser} live={live} /></dd></div>
+                {["created", "updated", "due", "resolved"].map(key => (
+                  <div key={key}>
+                    <dt>{t(schema[key][0])}</dt>
+                    <dd className={key === "due" && overdue(issue) ? "jd-danger" : ""}>{shortDate(issue[key])}</dd>
+                  </div>
+                ))}
+              </dl>
+              {status ?? (
                 <>
-                  <dl className="jd-meta-grid">
-                    <div><dt>{t("Assignee")}</dt><dd><Actor id={issue.assignee} account={issue.assigneeUser} /></dd></div>
-                    <div><dt>{t("Reporter")}</dt><dd><Actor id={issue.reporter} account={issue.reporterUser} /></dd></div>
-                    {["created", "updated", "due", "resolved"].map(key => (
-                      <div key={key}>
-                        <dt>{t(schema[key][0])}</dt>
-                        <dd className={key === "due" && overdue(issue) ? "jd-danger" : ""}>{shortDate(issue[key])}</dd>
-                      </div>
-                    ))}
-                  </dl>
-
                   <section className="jd-detail-sec">
                     <h4>{t("Description")}</h4>
                     <p className="jd-prose">{summary.description || "—"}</p>
@@ -1126,67 +1146,68 @@ function Details({ t, language, shortDate, React, ui, invoke, live, issue, list,
                     </div>
                   </section>
                 </>
-              ) : null}
-
-              {tab === "Comments" ? (
-                <>
-                  {summary.comments?.map((comment, idx) => (
-                    <article key={idx} className="jd-comment-card">
-                      <div className="jd-comment-head">
-                        <span className="jd-actor">
-                          <span className="jd-avatar jd-avatar-sm" aria-hidden="true">{initialsFor(comment.author)}</span>
-                          <span className="jd-actor-name">{comment.author || t("Unassigned")}</span>
-                        </span>
-                        <span>{shortDate(comment.date)}</span>
-                      </div>
-                      <p className="jd-prose">{comment.text}</p>
-                    </article>
-                  ))}
-                  {summary.next != null ? (
-                    <button type="button" className="jd-btn" disabled={data.loading} onClick={() => setStartAt(summary.next)}>
-                      {t("Next comments")}
-                    </button>
-                  ) : null}
-                </>
-              ) : null}
-
-              {tab === "Attachments" ? (
-                <div className="jd-rel-list">
-                  {summary.attachments?.map((file, idx) => (
-                    <div key={idx} className="jd-attach-row">
-                      <div className="jd-attach-meta">
-                        <strong>{file.name}</strong>
-                        <small>{typeof file.size === "number" ? formatBytes(file.size) : file.size}</small>
-                      </div>
-                      {issue.url ? (
-                        <a className="jd-btn jd-btn-xs" style={{ textDecoration: "none" }} href={issue.url} target="_blank" rel="noopener noreferrer">
-                          {t("Open in Jira ↗")}
-                        </a>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-
-              {tab === "History" ? (
-                <div>
-                  {summary.history?.map((entry, idx) => (
-                    <div key={idx} className="jd-hist-row">
-                      <small>{shortDate(entry.date)}</small>
-                      <p className="jd-prose">{entry.text}</p>
-                    </div>
-                  ))}
-                  {summary.historyLimited ? <small className="jd-pop-hint">{t("Open Jira for the full history.")}</small> : null}
-                </div>
-              ) : null}
-
-              {!data.loading && !data.error && (
-                (tab === "Comments" && summary.comments?.length === 0) ||
-                (tab === "Attachments" && summary.attachments?.length === 0) ||
-                (tab === "History" && summary.history?.length === 0)
-              ) ? <ui.InPlaceStatus>{t("No entries.")}</ui.InPlaceStatus> : null}
+              )}
             </>
-          )}
+          ) : null}
+
+          {tab === "Comments" ? (
+            <>
+              {comments.map((comment, idx) => (
+                <article key={idx} className="jd-comment-card">
+                  <div className="jd-comment-head">
+                    <span className="jd-actor">
+                      <span className="jd-avatar jd-avatar-sm" aria-hidden="true">{initialsFor(comment.author)}</span>
+                      <span className="jd-actor-name">{comment.author || t("Unassigned")}</span>
+                    </span>
+                    <span>{shortDate(comment.date)}</span>
+                  </div>
+                  <p className="jd-prose">{comment.text}</p>
+                </article>
+              ))}
+              {status}
+              {!status && summary.next != null ? (
+                <button type="button" className="jd-btn" onClick={() => { setEarlier(comments); setStartAt(summary.next); }}>
+                  {t("Show earlier comments")}
+                </button>
+              ) : null}
+            </>
+          ) : null}
+
+          {tab === "Attachments" ? status ?? (
+            <div className="jd-rel-list">
+              {summary.attachments?.map((file, idx) => (
+                <div key={idx} className="jd-attach-row">
+                  <div className="jd-attach-meta">
+                    <strong>{file.name}</strong>
+                    <small>{typeof file.size === "number" ? formatBytes(file.size) : file.size}</small>
+                  </div>
+                  {issue.url ? (
+                    <a className="jd-btn jd-btn-xs" style={{ textDecoration: "none" }} href={issue.url} target="_blank" rel="noopener noreferrer">
+                      {t("Open in Jira ↗")}
+                    </a>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          {tab === "History" ? status ?? (
+            <div>
+              {summary.history?.map((entry, idx) => (
+                <div key={idx} className="jd-hist-row">
+                  <small>{shortDate(entry.date)}</small>
+                  <p className="jd-prose">{entry.text}</p>
+                </div>
+              ))}
+              {summary.historyLimited ? <small className="jd-pop-hint">{t("Open Jira for the full history.")}</small> : null}
+            </div>
+          ) : null}
+
+          {!status && (
+            (tab === "Comments" && comments.length === 0) ||
+            (tab === "Attachments" && summary.attachments?.length === 0) ||
+            (tab === "History" && summary.history?.length === 0)
+          ) ? <ui.InPlaceStatus>{t("No entries.")}</ui.InPlaceStatus> : null}
         </div>
       </aside>
     </>
@@ -1251,7 +1272,7 @@ export default function Screen(props) {
     const statusLabel = t(unavailable ? "Jira unavailable" : expired ? "Reauthentication required" : "Not connected");
     const heading = t(unavailable ? "Unable to reach Jira." : expired ? "Reconnect your Jira account" : "Connect your Jira account to get started");
     const desc = t(unavailable
-      ? "Unable to reach Jira."
+      ? "Check that the Jira server can be reached, then press Refresh."
       : expired
         ? "Your Jira session expired. Reconnect in Settings → Account connections to continue."
         : "Connect Jira in Settings → Account connections to view project metrics, due issues, and boards.");
@@ -1279,13 +1300,12 @@ export default function Screen(props) {
               <h3>{heading}</h3>
               <p>{desc}</p>
               <div className="jd-connect-actions">
+                {/* Refresh stays in the screen header only. Without the settings shortcut the text names the path. */}
                 {!unavailable && openAccountConnections ? (
                   <ui.Button variant="default" onClick={() => openAccountConnections({ service: "jira", connect: true })}>
                     {t(expired ? "Reconnect" : "Connect Jira")}
                   </ui.Button>
-                ) : (
-                  <ui.Button variant="default" onClick={retryConnection}>{t("Refresh")}</ui.Button>
-                )}
+                ) : null}
                 <ui.Button onClick={changeSource}>{t("Explore with demo")}</ui.Button>
               </div>
             </div>
@@ -1326,7 +1346,7 @@ function Dashboard({
   t, language, React, ui, invoke, live, identity, storage, storageKey,
   preferences, retryConnection, changeSource, saveDocument, pickPath,
 }) {
-  const cutoff = live ? new Date().toISOString().slice(0, 10) : today;
+  const cutoff = live ? localDate() : today;
   const referenceYear = Number(cutoff.slice(0, 4));
   const { shortDate, number, rate } = formatters(language, referenceYear);
 
@@ -1341,10 +1361,12 @@ function Dashboard({
     );
   }
 
-  const last = preferences.last;
-  const startScope = live ? {} : initial;
+  // A remembered "last 7 days" is counted from today, not from the day it was saved.
+  const [last] = React.useState(() => resolvePeriod(preferences.last, cutoff));
+  const start = last ?? (live ? { filters: {} } : initial);
   const [screen, setScreen] = React.useState(last?.screen ? normalizeScreen(last.screen, last.rawJql) : (live ? "Issues" : "Overview"));
-  const [filters, setFilters] = React.useState(last?.filters ?? startScope);
+  const [filters, setFilters] = React.useState(start.filters);
+  const [periodPreset, setPeriodPreset] = React.useState(start.periodPreset ?? null);
   const [searchDraft, setSearchDraft] = React.useState(last?.filters?.summary?.[0] ?? "");
   const [sort, setSort] = React.useState(last?.sort ?? defaultSort);
   const [mode, setMode] = React.useState(last?.rawJql ? "JQL" : "Basic");
@@ -1363,6 +1385,8 @@ function Dashboard({
   const [sampleLimit, setSampleLimit] = React.useState(50);
   const [selected, setSelected] = React.useState(null);
   const [detailList, setDetailList] = React.useState([]);
+  const [detailTab, setDetailTab] = React.useState("Overview");
+  const [counted, setCounted] = React.useState(null);
   const [refreshed, setRefreshed] = React.useState("");
   const [exporting, setExporting] = React.useState(false);
   const [exportStatus, setExportStatus] = React.useState(null);
@@ -1373,6 +1397,8 @@ function Dashboard({
   const [jqlEdited, setJqlEdited] = React.useState(false);
 
   const trigger = React.useRef(null);
+  const root = React.useRef(null);
+  const follow = React.useRef(false);
   const searchInput = React.useRef(null);
   const toastTimer = React.useRef(null);
   const layoutRef = React.useRef(layout);
@@ -1397,7 +1423,22 @@ function Dashboard({
     return () => document.removeEventListener("click", onDocClick);
   }, [popover]);
 
-  // Global keyboard shortcuts: "/" focuses search, "Escape" closes popover first, then detail panel
+  const detailIndex = selected ? detailList.findIndex(item => item.id === selected.id) : -1;
+  function moveDetail(step) {
+    const target = detailIndex < 0 ? null : detailList[detailIndex + step];
+    if (!target) return;
+    follow.current = true;
+    setSelected(target);
+  }
+  // Moving through issues from the detail panel keeps the chosen row in view.
+  React.useEffect(() => {
+    if (!follow.current || !selected) return;
+    follow.current = false;
+    root.current?.querySelector('[data-jd-row="' + CSS.escape(selected.id) + '"]')?.scrollIntoView({ block: "nearest" });
+  }, [selected]);
+
+  // Global keyboard shortcuts: "/" focuses search, J and K move through issues in the detail panel,
+  // "Escape" closes a popover first, then the detail panel
   React.useEffect(() => {
     function onKeyDown(event) {
       if (event.key === "Escape") {
@@ -1411,43 +1452,108 @@ function Dashboard({
         }
         return;
       }
-      if (event.key === "/" && !event.altKey && !event.ctrlKey && !event.metaKey &&
-          !event.target.closest("input,textarea,select,[contenteditable=true]") && searchInput.current) {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.target.closest("input,textarea,select,[contenteditable=true]")) return;
+      if (event.key === "/" && searchInput.current) {
         event.preventDefault();
         searchInput.current.focus();
+      }
+      // event.code covers a Korean keyboard layout, where the same key types a Hangul letter.
+      const step = event.key === "j" || event.code === "KeyJ" ? 1 : event.key === "k" || event.code === "KeyK" ? -1 : 0;
+      if (step && selected && !popover) {
+        event.preventDefault();
+        moveDetail(step);
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [popover, selected]);
+  }, [popover, selected, detailList]);
 
   const activeScope = screen === "Overview";
   const hasProject = Boolean(filters.project?.length);
   const ready = live && Boolean(identity.value);
 
+  // Overview counts its own bar only. Conditions set in Issues stay there and do not skew these numbers.
+  const scope = React.useMemo(() => overviewScope(filters), [filters]);
   const overview = useJira(
     React, invoke, "overview",
-    { language, filters, refresh: Boolean(refresh), refreshRevision: refresh, extended: sampleLimit > 50 },
-    ready && activeScope && hasProject,
+    { language, filters: scope, refresh: Boolean(refresh), refreshRevision: refresh, extended: sampleLimit > 50 },
+    ready && activeScope && hasProject, true,
   );
   const queried = useJira(
     React, invoke, "search",
     { language, filters, sort, startAt: offset, jql: activeJql, refresh: Boolean(refresh), refreshRevision: refresh },
-    ready && !activeScope,
+    ready && !activeScope, true,
   );
 
   const results = React.useMemo(() => live ? [] : searchDemo(filters, sort), [live, filters, sort]);
+  const overviewResults = React.useMemo(() => live ? [] : searchDemo(scope, defaultSort), [live, scope]);
   const page = live ? queried.value?.rows ?? [] : results.slice(offset, offset + 50);
   const total = live ? queried.value?.total ?? 0 : results.length;
   const received = live ? queried.value?.received ?? 0 : page.length;
   const network = activeScope ? overview : queried;
+  const busy = live && network.loading && network.value != null;
+  // Results that answer an earlier query stay dimmed: while the next ones load, or after Jira rejected the new query.
+  const faded = busy || Boolean(live && network.stale && network.error);
   const jqlRejected = !activeScope && Boolean(activeJql) && network.code === "jira_http_400";
   const refreshError = network.value && network.error && !jqlRejected;
   const generated = createJql(filters, sort, live);
+  // Checks and scroll position belong to one answer: they reset when another one is shown.
+  const resultKey = live ? queried.valueQuery ?? "" : JSON.stringify([filters, sort, offset]);
 
-  const tabCount = live
-    ? (queried.value?.total ?? overview.value?.total ?? null)
-    : results.length;
+  // The Issues count is the number of issues that tab will list. Overview knows it only for a search already run.
+  const issuesKey = JSON.stringify([filters, activeJql]);
+  React.useEffect(() => {
+    if (queried.value && !queried.stale) setCounted({ key: issuesKey, total: queried.value.total });
+  }, [queried.value, queried.stale, issuesKey]);
+  const tabCount = !live ? results.length
+    : !activeScope ? queried.value?.total ?? null
+      : counted?.key === issuesKey ? counted.total
+        : !activeJql && queryKey({ filters }) === queryKey({ filters: scope }) ? overview.value?.total ?? null : null;
+
+  // The row a detail panel shows follows the newest list, so a refresh updates its status and dates too.
+  const listed = !live ? [] : activeScope ? [...(overview.value?.due ?? []), ...(overview.value?.sample ?? [])] : page;
+  const shown = selected && (listed.find(row => row.id === selected.id) ?? selected);
+
+  // Issues and Board fill the window down to its bottom edge. What is above them (chips, JQL editor,
+  // status line) changes height, so the room left is measured instead of assumed.
+  React.useLayoutEffect(() => {
+    const node = root.current;
+    if (!node) return;
+    function fit() {
+      const split = node.querySelector(".jd-work-split");
+      if (!split || !node.offsetParent) return;
+      let view = node.parentElement, below = 0;
+      for (; view; view = view.parentElement) {
+        const style = getComputedStyle(view);
+        below += parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth);
+        if (/auto|scroll/.test(style.overflowY)) break;
+        below += parseFloat(style.marginBottom);
+      }
+      const bottom = view ? view.getBoundingClientRect().bottom : window.innerHeight;
+      const top = split.getBoundingClientRect().top + (view ? view.scrollTop : window.scrollY);
+      const height = Math.floor(bottom - below - top) + "px";
+      if (node.style.getPropertyValue("--jd-work-h") !== height) node.style.setProperty("--jd-work-h", height);
+    }
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(node);
+    window.addEventListener("resize", fit);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", fit);
+    };
+  }, []);
+
+  // A relative period follows the calendar while the screen stays open past midnight.
+  React.useEffect(() => {
+    const range = periodRange(periodPreset, cutoff);
+    if (range && (filters.created?.[0] !== range[0] || filters.created?.[1] !== range[1])) {
+      setFilters(current => ({ ...current, created: range }));
+    }
+  }, [cutoff, periodPreset]);
+
+  const snapshot = changes => ({ filters, sort, rawJql: activeJql, screen, ...(periodPreset && { periodPreset }), ...changes });
+  const display = (field, value) => known[field]?.[value] ?? nameFor(t, field, value, live);
 
   React.useEffect(() => {
     if (!pendingJql || pendingJql.rawJql !== activeJql) return;
@@ -1465,7 +1571,10 @@ function Dashboard({
   }
 
   function inspect(issue, element, list = page) {
-    if (!selected && element) trigger.current = element;
+    if (!selected) {
+      if (element) trigger.current = element;
+      setDetailTab("Overview");
+    }
     setSelected(issue);
     setDetailList(Array.isArray(list) ? list : page);
   }
@@ -1482,33 +1591,47 @@ function Dashboard({
     showToast(t("Copied {0}", id));
   }
 
-  function apply(nextFilters, nextSort, rememberRecent, rawJql = "", target = screen) {
-    const cleaned = Object.fromEntries(Object.entries(nextFilters ?? {}).filter(([, vals]) => Array.isArray(vals) && vals.length > 0));
-    setFilters(cleaned);
-    setSearchDraft(cleaned.summary?.[0] ?? "");
-    setSort(nextSort);
+  const query = { filters, sort, periodPreset, searchDraft, mode, activeJql };
+
+  // Shows a search and remembers it. Every change to the conditions goes through here.
+  function commit(next, rememberRecent, target = screen) {
+    setFilters(next.filters);
+    setPeriodPreset(next.periodPreset);
+    setSearchDraft(next.searchDraft);
+    setSort(next.sort);
+    setMode(next.mode);
     setOffset(0);
     setPageHistory([]);
-    setActiveJql(rawJql);
-    setRefresh(current => rawJql && rawJql === activeJql ? current + 1 : 0);
+    setActiveJql(next.activeJql);
+    setRefresh(current => next.activeJql && next.activeJql === activeJql ? current + 1 : 0);
     setSelected(null);
     setError(null);
     setSortFailure(null);
     setJqlEdited(false);
-    const applied = { filters: cleaned, sort: nextSort, rawJql, screen: target };
-    setPendingJql(live && rawJql ? applied : null);
-    if (!live || !rawJql) savePreference("last", persistLast, applied);
+    const applied = {
+      filters: next.filters, sort: next.sort, rawJql: next.activeJql, screen: target,
+      ...(next.periodPreset && { periodPreset: next.periodPreset }),
+    };
+    setPendingJql(live && applied.rawJql ? applied : null);
+    if (!live || !applied.rawJql) savePreference("last", persistLast, applied);
     if (rememberRecent) {
-      const title = buildDefaultViewName(t, cleaned, rawJql, known, cutoff, shortDate);
-      setRecent(list => [{ filters: cleaned, sort: nextSort, title, rawJql }, ...list.filter(item => item.title !== title)].slice(0, 8));
+      const entry = { ...applied, title: buildDefaultViewName(t, applied, display, shortDate) };
+      setRecent(list => [entry, ...list.filter(item => queryKey(item) !== queryKey(entry))].slice(0, 8));
     }
   }
 
-  function patchFilter(field, values, rememberRecent = true) {
-    const next = { ...filters };
-    if (Array.isArray(values) && values.length) next[field] = values;
-    else delete next[field];
-    apply(next, sort, rememberRecent, "", screen);
+  // draft is the keyword box as it is now, for a change made while typing in it.
+  function patchFilter(field, values, rememberRecent = true, period, draft = searchDraft) {
+    commit(patchQuery({ ...query, searchDraft: draft }, field, values, { period, keepDraft: !activeScope }), rememberRecent);
+  }
+
+  function showBasic() {
+    setPopover(null);
+    if (activeJql) commit(leaveJql(query), false);
+    else {
+      setMode("Basic");
+      setError(null);
+    }
   }
 
   function togglePreset(metricKey) {
@@ -1530,28 +1653,20 @@ function Dashboard({
     try {
       if (live) {
         if (!jql.trim()) throw new Error("Enter a JQL expression.");
-        apply(filters, sort, true, jql.trim(), screen);
+        commit(applyQuery(query, { filters, rawJql: jql.trim(), mode: "JQL" }), true);
         return;
       }
       const parsed = parseDemoJql(jql);
-      apply(parsed.filters, parsed.sort, true, "", screen);
+      commit(applyQuery(query, { filters: parsed.filters, sort: parsed.sort, mode: "JQL" }), true);
     } catch (e) {
       setError(e);
     }
   }
 
-  function drill(field, values, metric) {
-    const next = { ...filters };
-    if (values?.length) next[field] = values;
-    else delete next[field];
-    if (metric) {
-      const existing = Array.isArray(next.metric) ? next.metric.filter(m => m !== "resolved") : [];
-      next.metric = existing.includes(metric) ? existing : [...existing, metric];
-    }
+  function drill(field, values, metric, nextSort) {
     setScreen("Issues");
-    setMode("Basic");
     setPopover(null);
-    apply(next, sort, true, "", "Issues");
+    commit(drillQuery(query, field, values, metric, nextSort), true, "Issues");
   }
 
   function changeScreen(name) {
@@ -1560,23 +1675,31 @@ function Dashboard({
     setError(null);
     setRefresh(0);
     setPopover(null);
-    savePreference("last", persistLast, { filters, sort, rawJql: activeJql, screen: name });
+    savePreference("last", persistLast, snapshot({ screen: name }));
   }
 
   function recall(item, targetScreen) {
     const nextScreen = targetScreen ?? (item.screen === "Board" ? "Board" : "Issues");
     setScreen(nextScreen);
-    setMode(item.rawJql ? "JQL" : "Basic");
     if (item.rawJql) setJql(item.rawJql);
     setPopover(null);
-    apply(item.filters, item.sort, false, item.rawJql ?? "", nextScreen);
+    const stored = resolvePeriod(item, cutoff);
+    commit(applyQuery(query, {
+      filters: stored.filters, sort: stored.sort, rawJql: stored.rawJql ?? "",
+      period: stored.periodPreset ?? null, mode: stored.rawJql ? "JQL" : "Basic",
+    }), false, nextScreen);
   }
 
   function confirmSaveView() {
     const targetScreen = screen === "Board" ? "Board" : "Issues";
-    const viewName = saveViewName.trim() || buildDefaultViewName(t, filters, activeJql, known, cutoff, shortDate);
-    const entry = { title: viewName, name: viewName, screen: targetScreen, filters, sort, rawJql: activeJql };
-    const nextViews = [entry, ...saved.filter(item => (item.name || item.title) !== viewName)];
+    const view = snapshot({ screen: targetScreen });
+    const nameOf = item => item.name || item.title;
+    // A typed name replaces the view of that name. A generated one only replaces the same search.
+    const same = item => queryKey(item) === queryKey(view) && (item.screen ?? "Issues") === targetScreen;
+    const viewName = saveViewName.trim() ||
+      uniqueName(buildDefaultViewName(t, view, display, shortDate), saved.filter(item => !same(item)).map(nameOf));
+    const entry = { ...view, title: viewName, name: viewName };
+    const nextViews = [entry, ...saved.filter(item => nameOf(item) !== viewName)];
     setSaved(nextViews);
     savePreference("views", persistViews, nextViews);
     setPopover(null);
@@ -1600,7 +1723,7 @@ function Dashboard({
       const title = t(live ? "Jira issue review" : "Jira issue review · demo");
       const table = [
         ["Key", "Summary", "Status", "Assignee", "Due"].map(label => t(label)),
-        ...rows.map(issue => [issue.id, issue.summary, issue.status, (issue.assigneeUser ?? person(issue.assignee))?.name ?? "", issue.due]),
+        ...rows.map(issue => [issue.id, issue.summary, issue.status, (issue.assigneeUser ?? person(issue.assignee, live))?.name ?? issue.assignee ?? "", issue.due]),
       ];
       const count = t(rows.length === 1 ? "{0} selected issue" : "{0} selected issues", rows.length);
       const result = await saveDocument({
@@ -1637,7 +1760,7 @@ function Dashboard({
   const extraMetrics = activeMetrics.filter(m => !presetMetricSet.has(m));
 
   const projectLabel = filters.project?.length
-    ? filters.project.map(value => known.project?.[value] ?? projectName(value)).join(", ")
+    ? filters.project.map(value => display("project", value)).join(", ")
     : t(live ? "Select project" : "All projects");
 
   const filterChips = [];
@@ -1656,20 +1779,22 @@ function Dashboard({
     }
     const label = key === "created" ? t("Created period") : t(schema[key]?.[0] ?? key);
     const val = key === "created"
-      ? formatPeriodLabel(t, shortDate, values, cutoff)
+      ? formatPeriodLabel(t, shortDate, values, periodPreset)
       : dateFields.includes(key)
         ? values.filter(Boolean).map(shortDate).join(" – ")
-        : values.map(v => known[key]?.[v] ?? nameFor(t, key, v)).join(", ");
+        : values.map(v => display(key, v)).join(", ");
     filterChips.push({ key, label, val, editable: true });
   }
 
-  const hasAnyActiveFilter = filterChips.length > 0 || hasMine || hasUnresolved || hasOverdue || Boolean(searchDraft.trim());
+  // Reset also puts the order back, so it is offered while the order differs from the default.
+  const sorted = sort.field !== defaultSort.field || sort.direction !== defaultSort.direction;
+  const hasAnyActiveFilter = filterChips.length > 0 || hasMine || hasUnresolved || hasOverdue || Boolean(searchDraft.trim()) || sorted;
   const jqlErrorText = (error ? t(error.messageKey ?? error.message, ...(error.messageArgs ?? [])) : "")
     || (mode === "JQL" && jqlRejected && !jqlEdited ? network.error : "");
 
   const resultsProps = {
-    t, shortDate, number, React, ui, page, total, offset, inspect, received, selected,
-    loading: network.loading,
+    t, shortDate, number, React, ui, page, total, offset, inspect, received, selected, live, resultKey,
+    loading: network.loading, busy, faded,
     previous: () => { setOffset(pageHistory.at(-1) ?? 0); setPageHistory(current => current.slice(0, -1)); setRefresh(0); setSelected(null); },
     next: () => { if (!received) return; setPageHistory(current => [...current, offset]); setOffset(offset + received); setRefresh(0); setSelected(null); },
   };
@@ -1681,7 +1806,7 @@ function Dashboard({
 
   return (
     <ui.ScreenLayout
-      details={filters.project?.map(value => known.project?.[value] ?? projectName(value)).join(", ")}
+      details={filters.project?.map(value => display("project", value)).join(", ")}
       description={t("Jira issue trends and filters")}
       status={<ui.Status tone={connected ? "ok" : identity.error ? "error" : "neutral"} label={statusLabel} />}
       actions={
@@ -1696,7 +1821,7 @@ function Dashboard({
       }
     >
       <style>{styles}</style>
-      <div className="jd">
+      <div className="jd" ref={root}>
         <ui.Notifications items={[
           storageFailures.last && { id: storageFailures.last === true ? "last-search" : storageFailures.last, severity: "warning", message: "Could not restore or remember the last search." },
           storageFailures.views && { id: storageFailures.views === true ? "saved-views" : storageFailures.views, severity: "warning", message: "Could not restore or remember saved views." },
@@ -1718,7 +1843,7 @@ function Dashboard({
                 onClick={() => changeScreen(name)}
               >
                 {t(name)}
-                {name === "Issues" && tabCount != null ? <span className="jd-tab-count">{number(tabCount)}</span> : null}
+                {name === "Issues" ? <span className="jd-tab-count">{tabCount != null ? number(tabCount) : "–"}</span> : null}
               </button>
             ))}
           </div>
@@ -1808,12 +1933,12 @@ function Dashboard({
                   aria-expanded={popover?.type === "overview-period"}
                   onClick={() => setPopover(current => current?.type === "overview-period" ? null : { type: "overview-period" })}
                 >
-                  <span className="jd-chip-label">{t("Created period")}</span> <strong>{formatPeriodLabel(t, shortDate, filters.created, cutoff)}</strong> ▾
+                  <span className="jd-chip-label">{t("Created period")}</span> <strong>{formatPeriodLabel(t, shortDate, filters.created, periodPreset)}</strong> ▾
                 </button>
                 {popover?.type === "overview-period" ? (
                   <PeriodPopover
-                    t={t} React={React} values={filters.created ?? []} cutoff={cutoff}
-                    onSelectRange={range => patchFilter("created", range, false)}
+                    t={t} React={React} values={filters.created ?? []} preset={periodPreset} cutoff={cutoff}
+                    onSelectRange={(range, preset) => patchFilter("created", range, false, preset ?? null)}
                     onClose={() => setPopover(null)}
                   />
                 ) : null}
@@ -1836,7 +1961,7 @@ function Dashboard({
                   <small>
                     {live && network.loading ? t("Loading Jira results…")
                       : live && refreshError ? <span className="jd-danger">{network.error}</span>
-                        : t("{0} matching · Sample", live ? (overview.value?.total ?? 0) : results.length)}
+                        : t("{0} matching · Sample", live ? (overview.value?.total ?? 0) : overviewResults.length)}
                   </small>
                   <div className="jd-seg" role="group" aria-label={t("Sample size")}>
                     {[50, 200].map(limit => (
@@ -1860,7 +1985,7 @@ function Dashboard({
             <div className="jd-toolbar-row">
               <div className="jd-toolbar-main">
                 <div className="jd-seg" role="group" aria-label={t("Search mode")}>
-                  <button type="button" aria-pressed={mode === "Basic"} onClick={() => { setMode("Basic"); setError(null); setPopover(null); }}>{t("Basic")}</button>
+                  <button type="button" aria-pressed={mode === "Basic"} onClick={showBasic}>{t("Basic")}</button>
                   <button type="button" aria-pressed={mode === "JQL"} onClick={() => {
                     if (mode !== "JQL") setJql(activeJql || generated);
                     setMode("JQL");
@@ -1894,9 +2019,9 @@ function Dashboard({
                           const val = e.target.value;
                           setSearchDraft(val);
                           if (!live) {
-                            patchFilter("summary", val.trim() ? [val.trim()] : [], false);
+                            patchFilter("summary", val.trim() ? [val.trim()] : [], false, undefined, val);
                           } else if (!val.trim() && filters.summary?.length) {
-                            patchFilter("summary", [], false);
+                            patchFilter("summary", [], false, undefined, val);
                           }
                         }}
                         onKeyDown={e => {
@@ -1965,44 +2090,7 @@ function Dashboard({
               <>
                 <div className="jd-toolbar-row">
                   <div className="jd-line">
-                    {filterChips.map(chip => (
-                      <div key={chip.key} className="jd-anchor">
-                        <span className="jd-chip">
-                          <button
-                            type="button"
-                            data-jd-pop-trigger={chip.editable ? "1" : undefined}
-                            className="jd-chip-main"
-                            disabled={!chip.editable}
-                            onClick={() => chip.editable && setPopover(current =>
-                              current?.type === "chip" && current.field === chip.key ? null : { type: "chip", field: chip.key })}
-                          >
-                            <span className="jd-chip-label">{chip.label}</span>
-                            <span className="jd-chip-val">{chip.val}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="jd-chip-x"
-                            aria-label={t("Clear {0}", chip.label)}
-                            onClick={() => {
-                              if (chip.key === "metric") {
-                                patchFilter("metric", activeMetrics.filter(m => presetMetricSet.has(m)), true);
-                              } else {
-                                patchFilter(chip.key, [], true);
-                              }
-                            }}
-                          >×</button>
-                        </span>
-                        {popover?.type === "chip" && popover.field === chip.key ? (
-                          <FilterPicker
-                            t={t} language={language} React={React} invoke={invoke} live={live}
-                            field={chip.key} values={filters[chip.key] ?? []}
-                            update={values => patchFilter(chip.key, values, true)}
-                            close={() => setPopover(null)} remember={remember} cutoff={cutoff}
-                          />
-                        ) : null}
-                      </div>
-                    ))}
-
+                    {/* + Filter comes first: a chip added while its popover is open must not push it sideways. */}
                     <div className="jd-anchor">
                       <button
                         type="button"
@@ -2035,15 +2123,53 @@ function Dashboard({
                       {popover?.type === "new-field" ? (
                         <FilterPicker
                           t={t} language={language} React={React} invoke={invoke} live={live}
-                          field={popover.field} values={filters[popover.field] ?? []}
-                          update={values => patchFilter(popover.field, values, true)}
+                          field={popover.field} values={filters[popover.field] ?? []} preset={periodPreset}
+                          update={(values, preset) => patchFilter(popover.field, values, true, popover.field === "created" ? preset ?? null : undefined)}
                           close={() => setPopover(null)} remember={remember} cutoff={cutoff}
                         />
                       ) : null}
                     </div>
 
+                    {filterChips.map(chip => (
+                      <div key={chip.key} className="jd-anchor">
+                        <span className="jd-chip">
+                          <button
+                            type="button"
+                            data-jd-pop-trigger={chip.editable ? "1" : undefined}
+                            className="jd-chip-main"
+                            disabled={!chip.editable}
+                            onClick={() => chip.editable && setPopover(current =>
+                              current?.type === "chip" && current.field === chip.key ? null : { type: "chip", field: chip.key })}
+                          >
+                            <span className="jd-chip-label">{chip.label}</span>
+                            <span className="jd-chip-val">{chip.val}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="jd-chip-x"
+                            aria-label={t("Clear {0}", chip.label)}
+                            onClick={() => {
+                              if (chip.key === "metric") {
+                                patchFilter("metric", activeMetrics.filter(m => presetMetricSet.has(m)), true);
+                              } else {
+                                patchFilter(chip.key, [], true);
+                              }
+                            }}
+                          >×</button>
+                        </span>
+                        {popover?.type === "chip" && popover.field === chip.key ? (
+                          <FilterPicker
+                            t={t} language={language} React={React} invoke={invoke} live={live}
+                            field={chip.key} values={filters[chip.key] ?? []} preset={periodPreset}
+                            update={(values, preset) => patchFilter(chip.key, values, true, chip.key === "created" ? preset ?? null : undefined)}
+                            close={() => setPopover(null)} remember={remember} cutoff={cutoff}
+                          />
+                        ) : null}
+                      </div>
+                    ))}
+
                     {hasAnyActiveFilter ? (
-                      <button type="button" className="jd-btn jd-btn-ghost" onClick={() => apply({}, sort, true, "", screen)}>
+                      <button type="button" className="jd-btn jd-btn-ghost" onClick={() => commit(resetQuery(query), true)}>
                         {t("Reset")}
                       </button>
                     ) : null}
@@ -2068,13 +2194,13 @@ function Dashboard({
                 />
                 <div className="jd-jql-footer">
                   {jqlErrorText ? (
-                    <span className="jd-jql-err" role="alert">{jqlErrorText}</span>
+                    <span className="jd-jql-err" role="alert" title={jqlErrorText}>{jqlErrorText}</span>
                   ) : (
                     <span className="jd-jql-msg">
                       {live ? t('Example: project = "AT" AND priority = "High" ORDER BY duedate ASC') : t("JQL · demo supports basic clauses and ORDER BY")}
                     </span>
                   )}
-                  <button type="button" className="jd-btn jd-btn-ghost jd-btn-xs" onClick={() => { setMode("Basic"); setError(null); }}>
+                  <button type="button" className="jd-btn jd-btn-ghost jd-btn-xs" onClick={showBasic}>
                     {t("Back to basic filters")}
                   </button>
                 </div>
@@ -2089,7 +2215,7 @@ function Dashboard({
             <span>
               {refreshError ? <span className="jd-danger">{network.error}</span>
                 : network.loading ? t("Loading Jira results…")
-                  : network.value?.at && !network.error ? t("Retrieved · {0}", new Date(network.value.at).toLocaleString(language, { timeZone: "Asia/Seoul" })) : ""}
+                  : network.value?.at && !network.error ? t("Retrieved · {0}", new Date(network.value.at).toLocaleString(language)) : ""}
             </span>
           </div>
         ) : null}
@@ -2104,8 +2230,8 @@ function Dashboard({
 
         {/* Main Workspace + Optional Resizable Detail Panel */}
         {(!live || identity.loading || identity.error || (ready && (hasProject || !activeScope))) ? (
-          <div className="jd-work-split">
-            <div className="jd-work-main">
+          <div className={`jd-work-split ${activeScope ? "" : "jd-fit"}`}>
+            <div className={`jd-work-main ${faded && activeScope ? "jd-busy" : ""}`} aria-busy={(busy && activeScope) || undefined}>
               {identity.error || (!network.value && network.error && (!jqlRejected || mode !== "JQL")) ? (
                 <ui.InPlaceStatus tone="error">{identity.error || network.error}</ui.InPlaceStatus>
               ) : identity.loading ? (
@@ -2114,12 +2240,12 @@ function Dashboard({
                 : activeScope ? (
                   <Overview
                     t={t} shortDate={shortDate} number={number} rate={rate} React={React}
-                    results={results} filters={filters} sampleLimit={sampleLimit} setSampleLimit={setSampleLimit}
+                    results={overviewResults} filters={scope} sampleLimit={sampleLimit} setSampleLimit={setSampleLimit}
                     open={drill} inspect={inspect} live={live} snapshot={overview.value}
                     gotoIssues={() => changeScreen("Issues")} cutoff={cutoff}
                   />
                 ) : screen === "Board" ? (
-                  <Board key={offset + createJql(filters, sort, live)} {...resultsProps} />
+                  <Board key={resultKey} language={language} {...resultsProps} />
                 ) : (
                   <IssueTable
                     {...resultsProps}
@@ -2138,7 +2264,7 @@ function Dashboard({
                       }
                       const sorting = { field, direction: sort.field === field && sort.direction === "ASC" ? "DESC" : "ASC" };
                       setSort(sorting);
-                      savePreference("last", persistLast, { filters, sort: sorting, rawJql: activeJql, screen });
+                      savePreference("last", persistLast, snapshot({ sort: sorting }));
                       setOffset(0);
                       setPageHistory([]);
                       setRefresh(0);
@@ -2151,8 +2277,11 @@ function Dashboard({
               <Details
                 key={selected.id}
                 t={t} shortDate={shortDate} language={language} React={React} ui={ui}
-                invoke={invoke} live={live} issue={selected} list={detailList}
+                invoke={invoke} live={live} issue={shown} list={detailList}
                 inspect={inspect} close={closeDetail} onCopyKey={copyKey}
+                tab={detailTab} setTab={setDetailTab} refresh={refresh}
+                onPrevious={detailIndex > 0 ? () => moveDetail(-1) : null}
+                onNext={detailIndex >= 0 && detailIndex < detailList.length - 1 ? () => moveDetail(1) : null}
                 width={layout.detailWidth}
                 onResizeWidth={(nextWidth, shouldPersist) => updateLayout(current => ({ ...current, detailWidth: nextWidth }), shouldPersist)}
               />

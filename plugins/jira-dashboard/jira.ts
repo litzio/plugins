@@ -25,6 +25,12 @@ const MAX_BODY = 2 * 1024 * 1024;
 const MAX_ACTIVE = 3;
 const MAX_CACHE = 16;
 const MAX_QUEUE = 24;
+// One answer may take 8 seconds. Litzio ends an operation call after 10 seconds with its own wording, so waiting
+// for a slot, the request and a quick retry together stop at 9: the person then reads, in their language, that
+// Jira was slow and not that it could not be reached.
+const REQUEST_TIMEOUT = 8000;
+const TOTAL_TIMEOUT = 9000;
+const MAX_REASON = 180;
 const messages: Readonly<Record<number, string>> = {
   400: "Check the search expression.",
   401: "Reconnect Jira in Settings → Account connections.",
@@ -47,6 +53,26 @@ function readPayload({ status, body }: { status: number; body: string }) {
   } catch {
     throw new JiraError(status, "The Jira response was not JSON.");
   }
+}
+
+// Jira explains a rejected JQL in errorMessages. Only its first line is shown, without control characters.
+function searchReason(body: string): string | null {
+  if (body.length > 64 * 1024) return null;
+  try {
+    const reasons = JSON.parse(body)?.errorMessages;
+    const first = Array.isArray(reasons) ? reasons[0] : null;
+    if (typeof first !== "string") return null;
+    const line = first.split(/[\r\n]+/).map(part => part.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim())
+      .find(Boolean);
+    if (!line) return null;
+    return line.length > MAX_REASON ? line.slice(0, MAX_REASON - 1) + "…" : line;
+  } catch {
+    return null;
+  }
+}
+
+function timeout() {
+  return new DOMException("The Jira request timed out.", "TimeoutError");
 }
 
 function wait(ms: number, signal: AbortSignal) {
@@ -131,16 +157,23 @@ export class JiraClient {
     return this.#request("search", "search", { jql, fields: projected, startAt, maxResults }, 60_000, signal, refresh);
   }
 
-  detail(key: string, section: "overview" | "comments" | "attachments" | "history", startAt = 0, signal?: AbortSignal) {
-    if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(key) || !Number.isSafeInteger(startAt) || startAt < 0) {
+  comments(key: string, range: { startAt?: number; maxResults?: number; newestFirst?: boolean }, signal?: AbortSignal, refresh = false) {
+    const { startAt = 0, maxResults = 20, newestFirst = false } = range;
+    if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(key) || !Number.isSafeInteger(startAt) || startAt < 0 ||
+        !Number.isInteger(maxResults) || maxResults < 1 || maxResults > 20) {
       throw new JiraError(400, "Check the issue key.");
     }
+    const route = "issue/" + key + "/comment?maxResults=" + maxResults + "&startAt=" + startAt + (newestFirst ? "&orderBy=-created" : "");
+    return this.#request("comments", route, undefined, 60_000, signal, refresh);
+  }
+
+  detail(key: string, section: "overview" | "attachments" | "history", signal?: AbortSignal, refresh = false) {
+    if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(key)) throw new JiraError(400, "Check the issue key.");
     const route = "issue/" + key;
-    if (section === "comments") return this.#request("comments", route + "/comment?maxResults=20&startAt=" + startAt, undefined, 60_000, signal);
-    if (section === "history") return this.#request("history", route + "?fields=summary&expand=changelog", undefined, 60_000, signal);
+    if (section === "history") return this.#request("history", route + "?fields=summary&expand=changelog", undefined, 60_000, signal, refresh);
     const fields = section === "attachments"
       ? "attachment" : "summary,description,project,status,priority,assignee,reporter,created,updated,duedate,resolutiondate,labels,parent,subtasks,issuelinks";
-    return this.#request(section, route + "?fields=" + fields, undefined, 60_000, signal);
+    return this.#request(section, route + "?fields=" + fields, undefined, 60_000, signal, refresh);
   }
 
   async #slot(signal: AbortSignal) {
@@ -213,7 +246,12 @@ export class JiraClient {
   }
 
   async #run(operation: string, route: string, method: Method, body: string | undefined, signal: AbortSignal) {
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(TOTAL_TIMEOUT)]);
+    const expired = new Promise<never>((_resolve, reject) => {
+      if (deadline.aborted) reject(deadline.reason);
+      else deadline.addEventListener("abort", () => reject(deadline.reason), { once: true });
+    });
+    expired.catch(() => {});
     await this.#slot(deadline);
     try {
       for (let attempt = 0; ; attempt++) {
@@ -223,10 +261,11 @@ export class JiraClient {
         let status = 0;
         let bytes = 0;
         try {
-          const response = await this.#connections.fetch("jira", "/rest/api/2/" + route, {
-            method, body, timeoutMs: 3500,
+          // The connector cannot be cancelled, so the total limit is raced against it.
+          const response = await Promise.race([this.#connections.fetch("jira", "/rest/api/2/" + route, {
+            method, body, timeoutMs: REQUEST_TIMEOUT,
             headers: { Accept: "application/json", ...(body && { "Content-Type": "application/json" }) },
-          });
+          }), expired]);
           deadline.throwIfAborted();
           status = response.status;
           if (!response.ok) {
@@ -235,7 +274,9 @@ export class JiraClient {
               this.#cache.clear();
             }
             if (status === 429) this.#cooldown = Date.now() + (retryDelay(response.headers["retry-after"] ?? response.headers["Retry-After"], Date.now()) || 1000);
-            throw new JiraError(status, messages[status] ?? "Jira did not return the requested resource.", status === 429 ? this.#cooldown : undefined);
+            const reason = (status === 400 && operation === "search" && searchReason(response.body)) ||
+              (messages[status] ?? "Jira did not return the requested resource.");
+            throw new JiraError(status, reason, status === 429 ? this.#cooldown : undefined);
           }
           const result = readPayload(response);
           bytes = result.bytes;
@@ -243,13 +284,18 @@ export class JiraClient {
           return result.data;
         } catch (error) {
           if (deadline.aborted) throw deadline.reason;
+          // The connector reports its own time limit as a network failure. Elapsed time tells the two apart.
+          const slow = !status && ((error as { name?: unknown } | null)?.name === "TimeoutError" ||
+            performance.now() - start >= REQUEST_TIMEOUT - 100);
           if (error && typeof error === "object" && "code" in error && String(error.code).startsWith("connection_")) {
             if (error.code === "connection_expired" || error.code === "connection_not_configured") {
               this.#authGeneration++;
               this.#cache.clear();
             }
-            throw error;
+            if (!slow || error.code !== "connection_unavailable") throw error;
           }
+          // A second slow attempt cannot finish inside the total limit, so a timeout is not retried.
+          if (slow) throw timeout();
           if (attempt || (status && ![502, 503, 504].includes(status))) {
             throw error instanceof JiraError ? error : new JiraError(0, "Jira could not be reached.");
           }

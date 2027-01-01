@@ -3,9 +3,15 @@ import { createServer } from "node:http";
 const author = { name: "sam.rivera", key: "user-1", displayName: "Sam Rivera" };
 const other = { name: "srivera.ops", key: "user-2", displayName: "Sam Rivera" };
 const project = { key: "AT", name: "Atlas Platform" };
+// Status names are Korean on purpose: only statusCategory.key says what a status means.
+const statuses = [
+  { name: "완료", statusCategory: { key: "done" } },
+  { name: "진행 중", statusCategory: { key: "indeterminate" } },
+  { name: "할 일", statusCategory: { key: "new" } },
+];
 const rows = Array.from({ length: 63 }, (_, index) => ({
   key: "AT-" + (index + 1), fields: { summary: "Review workflow " + (index + 1), project,
-    status: { name: index % 3 === 0 ? "Done" : index % 3 === 1 ? "In progress" : "To do" },
+    status: statuses[index % 3],
     issuetype: { name: "Task" }, priority: { name: "High" }, assignee: index % 2 ? author : other,
     reporter: other, created: "2026-11-21", updated: "2026-11-26",
     resolutiondate: index % 3 === 0 ? "2026-11-25" : null, duedate: "2026-11-26",
@@ -66,13 +72,17 @@ export function fixtureServer(calls, token = "fixture-jira-pat") {
     if (path === "projects/picker") return send(response, 200, { projects: [project] });
     if (path === "user/picker") return send(response, 200, { users: url.searchParams.get("query") === "sam" ? [author, other] : [] });
     if (path === "search") {
-      if (!jql || /BROKEN/.test(jql)) return send(response, 400, {});
+      if (/BROKEN/.test(jql)) {
+        return send(response, 400, { errorMessages: ["Field 'BROKEN' does not exist or you do not have permission to view it."], errors: {} });
+      }
+      if (!jql) return send(response, 400, {});
       const startAt = Number(url.searchParams.get("startAt")) || 0;
       const candidates = rows.filter(row => (
         (!jql.includes('assignee = "srivera.ops"') || row.fields.assignee === other) &&
         (!jql.includes("resolution IS EMPTY") || !row.fields.resolutiondate) &&
         (!jql.includes("assignee = currentUser()") || row.fields.assignee === author) &&
-        (!jql.includes('statusCategory = "In Progress"') || row.fields.status.name === "In progress")
+        (!jql.includes('statusCategory = "In Progress"') || row.fields.status.statusCategory.key === "indeterminate") &&
+        (!jql.includes('status = "완료"') || row.fields.status.name === "완료")
       ));
       const due = jql.includes("endOfDay");
       const matches = due ? candidates.slice(0, 3) : candidates;
@@ -82,8 +92,19 @@ export function fixtureServer(calls, token = "fixture-jira-pat") {
       }));
       return send(response, 200, { total: matches.length, issues, startAt, maxResults });
     }
-    if (/^issue\/AT-\d+\/comment$/.test(path)) {
-      return send(response, 200, { total: 1, comments: [{ author, created: "2026-11-26", body: "Reviewed the workflow." }] });
+    const thread = path.match(/^issue\/AT-(\d+)\/comment$/);
+    if (thread) {
+      // AT-1 has one comment and AT-2 has 45. AT-3 rejects orderBy and AT-4 ignores it, as older servers do.
+      const issue = Number(thread[1]);
+      if (issue === 1) return send(response, 200, { total: 1, comments: [{ author, created: "2026-11-26", body: "Reviewed the workflow." }] });
+      const order = url.searchParams.get("orderBy");
+      if (order && issue === 3) return send(response, 400, { errorMessages: ["orderBy is not supported."] });
+      const all = Array.from({ length: 45 }, (_, index) => ({
+        author, created: new Date(Date.UTC(2026, 9, 1 + index, 9)).toISOString(), body: "Comment " + (index + 1),
+      }));
+      if (order === "-created" && issue !== 4) all.reverse();
+      const startAt = Number(url.searchParams.get("startAt")) || 0;
+      return send(response, 200, { total: all.length, startAt, maxResults, comments: all.slice(startAt, startAt + maxResults) });
     }
     const row = rows.find(row => path === "issue/" + row.key);
     if (row) return send(response, 200, { ...row, changelog: { total: 1,

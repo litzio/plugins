@@ -1,14 +1,14 @@
 import { formatBytes } from "./format.mjs";
 import { translator } from "./messages.mjs";
 import { JiraError } from "./jira.ts";
-import { createJql, dateFields, schema, whereJql } from "./jql.mjs";
+import { createJql, dateFields, defaultSort as order, overviewScope, schema, sortFields, whereJql } from "./jql.mjs";
 
-const order = { field: "updated", direction: "DESC" };
 const summaryFields = ["summary", "project", "issuetype", "status", "priority", "assignee", "reporter", "created", "updated", "resolution", "resolutiondate", "duedate", "labels"];
 const metricKeys = ["active", "unresolved", "overdue", "assigned"];
 const date = value => typeof value === "string" ? value.slice(0, 10) : "";
 const array = value => Array.isArray(value) ? value : [];
 const name = value => typeof value === "string" ? value : value?.name ?? "";
+const categories = ["new", "indeterminate", "done"];
 
 function actor(value) {
   if (!value) return null;
@@ -25,6 +25,8 @@ function issue(raw, base) {
   return {
     id: raw.key, summary: fields.summary ?? raw.key, project: fields.project?.key ?? raw.key.split("-")[0],
     projectName: fields.project?.name, type: name(fields.issuetype), status: name(fields.status),
+    // Jira's own grouping of a workflow status. Status names are free text in any language.
+    statusCategory: categories.includes(fields.status?.statusCategory?.key) ? fields.status.statusCategory.key : "",
     priority: name(fields.priority), assignee: assignee?.id ?? "", reporter: reporter?.id ?? "",
     assigneeUser: assignee, reporterUser: reporter, created: date(fields.created),
     updated: date(fields.updated), resolved: date(fields.resolutiondate),
@@ -93,6 +95,33 @@ export function createWorkspace(client, base) {
     const rows = raw.issues.map(value => issue(value, base)).filter(Boolean);
     return { rows, total: raw.total, received: raw.issues.length, at: client.retrievedAt(raw) ?? null };
   };
+  // Cleared when a server rejects or ignores orderBy, so later reads go straight to the last page.
+  let newestFirst = true;
+  const comment = entry => ({ author: actor(entry?.author)?.name, date: date(entry?.created), text: typeof entry?.body === "string" ? entry.body : "" });
+  const total = data => Number.isSafeInteger(data?.total) && data.total >= 0 ? data.total : array(data?.comments).length;
+  // shown is how many of the newest comments the screen already has.
+  async function comments(key, shown, refresh, signal) {
+    if (newestFirst) {
+      try {
+        const data = await client.comments(key, { startAt: shown, newestFirst: true }, signal, refresh);
+        const raw = array(data?.comments);
+        const stamps = raw.map(entry => Date.parse(entry?.created)).filter(Number.isFinite);
+        if (stamps.length < 2 || stamps[0] >= stamps.at(-1)) {
+          return { comments: raw.map(comment), next: raw.length && shown + raw.length < total(data) ? shown + raw.length : null };
+        }
+      } catch (error) {
+        if (error?.status !== 400) throw error;
+      }
+      newestFirst = false;
+    }
+    const first = await client.comments(key, { startAt: 0, maxResults: shown ? 1 : 20 }, signal, refresh);
+    const count = total(first);
+    const size = Math.min(20, Math.max(0, count - shown));
+    const startAt = count - shown - size;
+    const page = !size ? [] : !shown && !startAt ? array(first?.comments)
+      : array((await client.comments(key, { startAt, maxResults: size }, signal, refresh))?.comments);
+    return { comments: page.map(comment).reverse(), next: page.length && startAt > 0 ? shown + page.length : null };
+  }
   return {
     async identity(signal, refresh) {
       const user = actor(await client.myself(signal, refresh));
@@ -103,7 +132,7 @@ export function createWorkspace(client, base) {
     async search({ jql, filters, sort, startAt = 0, refresh = false }, signal) {
       if (typeof jql === "string" && jql.trim()) return readPage(jql, startAt, refresh, signal);
       const scope = validateScope(filters);
-      const sorting = sort && Object.hasOwn(schema, sort.field) && ["ASC", "DESC"].includes(sort.direction) ? sort : order;
+      const sorting = sort && Object.hasOwn(sortFields, sort.field) && ["ASC", "DESC"].includes(sort.direction) ? sort : order;
       return readPage(createJql(scope, sorting, true), startAt, refresh, signal);
     },
     async agentSearch({ project, keyword }, signal) {
@@ -116,7 +145,7 @@ export function createWorkspace(client, base) {
         .map(({ id: key, summary, status, url }) => ({ key, summary, status, url })) };
     },
     async overview({ filters, refresh = false, extended = false }, signal) {
-      const scope = validateScope(filters);
+      const scope = overviewScope(validateScope(filters));
       if (!scope.project?.length) return null;
       const generated = createJql(scope, order, true);
       const first = readPage(generated, 0, refresh, signal);
@@ -149,15 +178,15 @@ export function createWorkspace(client, base) {
       return { total: page.total, counts: { ...counts, resolved }, sample: [...new Map(sample.map(row => [row.id, row])).values()],
         recent: page.rows.slice(0, 2), due, at: page.at };
     },
-    async detail({ key, tab, startAt = 0, language }, signal) {
+    async detail({ key, tab, startAt = 0, language, refresh = false }, signal) {
       const t = translator(language);
       const category = { Overview: "overview", Comments: "comments", Attachments: "attachments", History: "history" }[tab];
       if (!category) throw new JiraError(400, "Unknown issue section.");
-      const data = await client.detail(key, category, startAt, signal);
       if (category === "comments") {
-        const items = array(data?.comments).map(entry => ({ author: actor(entry.author)?.name, date: date(entry.created), text: typeof entry.body === "string" ? entry.body : "" }));
-        return { comments: items, next: items.length && startAt + items.length < data.total ? startAt + items.length : null };
+        if (!Number.isSafeInteger(startAt) || startAt < 0) throw new JiraError(400, "Check the issue key.");
+        return comments(key, startAt, refresh, signal);
       }
+      const data = await client.detail(key, category, signal, refresh);
       if (category === "attachments") return { attachments: array(data?.fields?.attachment).map(file => ({
         name: file.filename,
         size: typeof file.size === "number" ? formatBytes(file.size) : t("{0} bytes", file.size),
