@@ -36,11 +36,11 @@ function useJira(React, invoke, operation, args, enabled) {
     }
     const requestId = "desk-" + Date.now() + "-" + ++requestSequence;
     let active = true, pending = true;
-    setState(previous => ({ ...previous, value: previous.query === query ? previous.value : null, query, error: "", loading: true }));
+    setState(previous => ({ value: previous.query === query ? previous.value : null, query, error: "", loading: true }));
     invoke(operation, { ...JSON.parse(serialized), requestId }).then(value => {
       if (active) setState({ value, query, error: "", loading: false });
     }, error => {
-      if (active) setState(previous => ({ value: error.code === "jira_http_401" ? null : previous.value,
+      if (active) setState(previous => ({ value: ["connection_expired", "connection_not_configured"].includes(error.code) ? null : previous.value,
         query, error: error.message, loading: false, code: error.code }));
     }).finally(() => { pending = false; });
     return () => {
@@ -281,7 +281,7 @@ function IssueTable({ t, shortDate, React, ui, page, total, received, loading, o
     return nameFor(t, key, issue[key]);
   };
   return <>
-    <div className="between"><h2>{t("{0} results", total)}{selection.size > 0 && <small>{t(" · {0} selected", selection.size)}</small>}</h2>
+    <div className="between jd-count"><h2>{t("{0} results", total)}{selection.size > 0 && <small>{t(" · {0} selected", selection.size)}</small>}</h2>
       <div className="line"><ui.Button size="sm" disabled={exporting || !page.some(issue => selection.has(issue.id))}
         onClick={() => exportRows(page.filter(issue => selection.has(issue.id)))}>{t("Export selected on page")}</ui.Button>
         <ui.Button size="sm" onClick={() => setCustomize(!customize)}>{t("Columns")}</ui.Button>
@@ -370,22 +370,71 @@ function Details({ t, language, shortDate, React, ui, invoke, live, issue, close
 }
 
 export default function Screen(props) {
-  const { React, invoke } = props;
-  const [choice, setChoice] = React.useState(null);
+  const { React, invoke, ui, openAccountConnections } = props;
+  const [live, setLive] = React.useState(true);
   const [retry, setRetry] = React.useState(0);
+  const [state, setState] = React.useState(null);
   const language = languageFor(props.language);
   const t = translator(language);
-  const configuration = useJira(React, invoke, "configuration", {}, true);
-  const source = choice ?? (configuration.value?.configured ? "jira" : "demo");
-  const live = source === "jira";
-  const identity = useJira(React, invoke, "identity", { retry, language }, live);
+  // Settings can close inside the same window without a browser focus event.
+  React.useEffect(() => {
+    if (!live) return;
+    let active = true, pending = false;
+    async function check() {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const next = await invoke("configuration", {});
+        if (active) setState(old => old?.status === next.status && old.generation === next.generation ? old : next);
+      } catch {
+        if (active) setState({ status: "unavailable" });
+      } finally { pending = false; }
+    }
+    check();
+    const timer = setInterval(check, 1500);
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [invoke, live, retry]);
+  const generation = state?.generation;
+  const request = React.useCallback(async (operation, input) => {
+    try { return await invoke(operation, { ...input, generation }); }
+    catch (error) {
+      if (["connection_not_configured", "connection_expired"].includes(error.code)) {
+        setState(old => old?.generation === generation
+          ? { generation, status: error.code === "connection_expired" ? "needs_reauth" : "disconnected" } : old);
+      }
+      throw error;
+    }
+  }, [invoke, generation]);
+  const identity = useJira(React, request, "identity", { generation, retry, language }, live && state?.status === "connected");
   const storageKey = preferenceKey(live, identity.value?.preferenceScope);
-  if ((choice === null && configuration.loading) || (live && !storageKey && identity.loading)) {
-    return <LoadingPreferences t={t} ui={props.ui} />;
+  const retryConnection = () => setRetry(current => current + 1);
+  const changeSource = () => { setState(null); setLive(!live); };
+  if (live && (!state || (!storageKey && identity.loading))) return <LoadingPreferences t={t} ui={ui} />;
+  if (live && state.status !== "connected") {
+    const expired = state.status === "needs_reauth";
+    const unavailable = state.status === "unavailable";
+    const label = t(unavailable ? "Jira unavailable" : expired ? "Reauthentication required" : "Not connected");
+    return <ui.ScreenLayout description={t("Jira issue trends and filters")}
+      status={<ui.Status tone={expired || unavailable ? "error" : "neutral"} label={label} />}
+      actions={<><ui.Button variant="ghost" onClick={changeSource}>{t("Use demo")}</ui.Button>
+        <ui.Button onClick={retryConnection}>{t("Refresh")}</ui.Button></>}>
+      <style>{styles}</style>
+      <div className="jd"><div className="line">
+        <p>{t(unavailable ? "Unable to reach Jira." : expired ? "Reconnect Jira in Settings → Account connections." : "Connect Jira in Settings → Account connections.")}</p>
+        {!unavailable && openAccountConnections && <ui.Button variant="default"
+          onClick={() => openAccountConnections({ service: "jira", connect: true })}>{t(expired ? "Reconnect" : "Connect Jira")}</ui.Button>}
+      </div></div>
+    </ui.ScreenLayout>;
   }
-  return <DashboardPreferences key={storageKey ?? source} {...props} {...{ live, identity, storageKey, language, t }}
-    retryConnection={() => setRetry(current => current + 1)}
-    changeSource={() => setChoice(source === "jira" ? "demo" : "jira")} />;
+  return <DashboardPreferences key={storageKey ?? "jira"} {...props} invoke={request}
+    {...{ live, identity, storageKey, language, t, retryConnection, changeSource }} />;
 }
 
 function LoadingPreferences({ ui, t }) {
@@ -418,8 +467,8 @@ function Dashboard({ t, language, React, ui, invoke, live, identity, storage, st
     );
   }
   const last = preferences.last;
-  const startScope = live ? { created: [shift(new Date().toISOString().slice(0, 10), -30), ""] } : initial;
-  const [screen, setScreen] = React.useState(last?.screen ?? "Overview");
+  const startScope = live ? {} : initial;
+  const [screen, setScreen] = React.useState(last?.screen ?? (live ? "Issues" : "Overview"));
   const [filters, setFilters] = React.useState(last?.filters ?? startScope);
   const [draft, setDraft] = React.useState(last?.filters ?? startScope);
   const [sort, setSort] = React.useState(last?.sort ?? defaultSort);
@@ -447,7 +496,7 @@ function Dashboard({ t, language, React, ui, invoke, live, identity, storage, st
   const overview = useJira(React, invoke, "overview", { language, filters, refresh: Boolean(refresh), refreshRevision: refresh, extended: sampleLimit > 50 },
     ready && activeScope && hasProject);
   const queried = useJira(React, invoke, "search", { language, filters, sort, startAt: offset, jql: activeJql, refresh: Boolean(refresh), refreshRevision: refresh },
-    ready && !activeScope && screen !== "Saved views" && (hasProject || Boolean(activeJql)));
+    ready && !activeScope && screen !== "Saved views");
   const results = React.useMemo(() => live ? [] : searchDemo(filters, sort), [live, filters, sort]);
   const page = live ? queried.value?.rows ?? [] : results.slice(offset, offset + 50);
   const total = live ? queried.value?.total ?? 0 : results.length;
@@ -455,7 +504,7 @@ function Dashboard({ t, language, React, ui, invoke, live, identity, storage, st
   const network = activeScope ? overview : queried;
   const [jqlEdited, setJqlEdited] = React.useState(false);
   const jqlRejected = !activeScope && Boolean(activeJql) && network.code === "jira_http_400";
-  const authFailed = [identity, network].some(result => result.code === "jira_http_401");
+  const refreshError = network.value && network.error && !jqlRejected;
   const generated = createJql(draft, sort, live);
 
   React.useEffect(() => {
@@ -562,10 +611,10 @@ function Dashboard({ t, language, React, ui, invoke, live, identity, storage, st
   function remember(field, option) {
     setKnown(current => ({ ...current, [field]: { ...current[field], [option.id]: option.name } }));
   }
-  const connected = live && identity.value && !authFailed;
+  const connected = live && identity.value;
   const status = live ? connected ? t("Connected as {0}", identity.value.name) : t(identity.loading ? "Connecting" : "Jira unavailable") : t("Demo data");
   return <ui.ScreenLayout details={filters.project?.map(value => known.project?.[value] ?? projectName(value)).join(", ")} description={t("Jira issue trends and filters")}
-    status={<ui.Status tone={connected ? "ok" : authFailed ? "error" : "neutral"} label={status} />}
+    status={<ui.Status tone={connected ? "ok" : identity.error ? "error" : "neutral"} label={status} />}
     actions={<><ui.Button variant="ghost" onClick={changeSource}>{t(live ? "Use demo" : "Use Jira")}</ui.Button>
       <ui.Button onClick={() => {
         setRefreshed(new Date());
@@ -590,17 +639,18 @@ function Dashboard({ t, language, React, ui, invoke, live, identity, storage, st
             setJql={value => { setError(null); setJqlEdited(true); setJql(value); }}
             error={(error ? t(error.messageKey ?? error.message, ...(error.messageArgs ?? [])) : "") || (mode === "JQL" && jqlRejected && !jqlEdited ? network.error : "")} scopeOnly={activeScope} />
           {live && activeScope && activeJql && <small>{t("Advanced JQL is applied in Issues and Board. This view uses the project scope.")}</small>}
-          {live && network.value?.at && !network.error && <small>{t("Retrieved · {0}", new Date(network.value.at).toLocaleString(language, { timeZone: "Asia/Seoul" }))}</small>}
+          {live && (!activeScope || hasProject) && <small className="jd-retrieved" role="status">{refreshError ? <ui.InPlaceStatus tone="error">{network.error}</ui.InPlaceStatus> : network.loading ? t("Loading Jira results…")
+            : network.value?.at && !network.error ? t("Retrieved · {0}", new Date(network.value.at).toLocaleString(language, { timeZone: "Asia/Seoul" })) : null}</small>}
           {!live && activeScope && <small>{t("{0} matching demo issues · Snapshot {1}", results.length, shortDate(today))}{refreshed && t(" · refreshed {0}", refreshed.toLocaleTimeString(language, { timeZone: "Asia/Seoul" }))}</small>}
-          {live && !identity.error && !identity.loading && !hasProject && !activeJql && <div className="panel pad"><h2>{t("Choose a Jira project")}</h2><p>{t("Open Add filter, select Project, then apply the scope.")}</p></div>}
-          {(!live || identity.loading || identity.error || (ready && (hasProject || (!activeScope && activeJql)))) &&
+          {live && !identity.error && !identity.loading && activeScope && !hasProject && <div className="panel pad"><h2>{t("Choose a Jira project")}</h2><p>{t("Open Add filter, select Project, then apply the scope.")}</p></div>}
+          {(!live || identity.loading || identity.error || (ready && (hasProject || !activeScope))) &&
           <div className={selected ? "work split" : "work"}>
             <div className="jd results">
-              {identity.error || (network.error && (!jqlRejected || mode !== "JQL")) ?
+              {identity.error || (!network.value && network.error && (!jqlRejected || mode !== "JQL")) ?
                 <ui.InPlaceStatus tone="error">{identity.error || network.error}</ui.InPlaceStatus>
-                : identity.loading || (network.loading && !network.value) ?
+                : identity.loading ?
                   <ui.InPlaceStatus>{t("Loading Jira results…")}</ui.InPlaceStatus>
-                : jqlRejected && !network.value ? null
+                : !network.value && live ? null
                 : activeScope ? <Overview {...{ t, shortDate, number, rate, React, ui, results, filters, sampleLimit, inspect, live }} snapshot={overview.value} analytics={screen === "Analytics"}
                 analyze={() => changeScreen("Analytics")} open={drill} onExtend={() => { setSampleLimit(200); setRefresh(0); }} />
                 : screen === "Board" ? <Board key={offset + createJql(filters, sort, live)} {...resultsProps} />
@@ -616,7 +666,7 @@ function Dashboard({ t, language, React, ui, invoke, live, identity, storage, st
                     setOffset(0); setPageHistory([]); setRefresh(0);
                   }} />}
             </div>
-            {selected && !authFailed && <Details key={selected.id} {...{ t, shortDate, language, React, ui, invoke, live, inspect, close }} issue={selected} />}
+            {selected && <Details key={selected.id} {...{ t, shortDate, language, React, ui, invoke, live, inspect, close }} issue={selected} />}
           </div>}
         </>}
     </div>

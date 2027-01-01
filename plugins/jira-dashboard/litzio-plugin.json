@@ -1,29 +1,13 @@
 {
   "id": "local.jira-dashboard",
   "name": "Jira Dashboard",
-  "version": "0.3.3",
-  "description": "Jira 이슈의 지표와 기한, 검색 결과를 확인합니다. 플러그인 SDK 0.63.0 이상이 필요하며, SDK 0.38.0 이상에서 리치오 화면 언어를 따릅니다.",
+  "version": "0.4.0",
+  "description": "Jira 이슈의 지표와 기한, 검색 결과를 확인합니다. 설정 → 계정 연결에서 Jira를 연결하세요. 플러그인 SDK 0.67.0 이상이 필요합니다.",
   "icon": "SquareKanban",
   "entry": "host.mjs",
   "screen": "screen.jsx",
-  "settingsSchema": {
-    "type": "object",
-    "properties": {
-      "baseUrl": {
-        "type": "string",
-        "title": "Base URL",
-        "maxLength": 512,
-        "pattern": "^https?://[^\\s]+$"
-      }
-    },
-    "additionalProperties": false
-  },
-  "secrets": [
-    {
-      "id": "pat",
-      "title": "Personal access token",
-      "scope": "connection"
-    }
+  "connections": [
+    { "id": "jira", "service": "jira", "required": true }
   ],
   "healthCheck": "connection",
   "operations": [

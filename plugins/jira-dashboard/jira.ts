@@ -3,9 +3,12 @@ export type JiraField = "summary" | "status" | "priority" | "updated" | "project
   "duedate" | "description" | "labels" | "parent" | "subtasks" | "issuelinks" | "attachment";
 type Method = "GET" | "POST";
 type Metrics = { operation: string; status: number; bytes: number; elapsedMs: number };
-type Send = typeof fetch;
+type Connector = {
+  fetch(id: "jira", path: string, init: {
+    method: Method; body?: string; timeoutMs: number; headers: Record<string, string>;
+  }): Promise<{ ok: boolean; status: number; headers: Record<string, string>; body: string }>;
+};
 type CacheItem = { expires: number; value: unknown };
-export type Lease = { origin: string; token: string };
 
 export class JiraError extends Error {
   readonly status: number;
@@ -24,24 +27,11 @@ const MAX_CACHE = 16;
 const MAX_QUEUE = 24;
 const messages: Readonly<Record<number, string>> = {
   400: "Check the search expression.",
-  401: "Check the Jira personal access token.",
+  401: "Reconnect Jira in Settings → Account connections.",
   403: "The current account lacks permission.",
   404: "The Jira resource is unavailable.",
   429: "Jira is limiting requests. Try again later.",
 };
-
-export function normalizeBaseUrl(raw: string, loopbackTest = false, allowHttp = false): URL {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new JiraError(0, "Check the Jira base URL.");
-  }
-  if (!(url.protocol === "https:" || (url.protocol === "http:" && (allowHttp || (loopbackTest && url.hostname === "127.0.0.1")))) ||
-      url.username || url.password || url.search || url.hash) throw new JiraError(0, "Check the Jira base URL.");
-  url.pathname = url.pathname.replace(/\/+$/, "") + "/";
-  return url;
-}
 
 function retryDelay(value: string | null, now: number): number {
   if (!value) return 0;
@@ -49,31 +39,13 @@ function retryDelay(value: string | null, now: number): number {
   return Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
 }
 
-async function readPayload(response: Response): Promise<{ data: unknown; bytes: number }> {
-  if (!response.body) return { data: null, bytes: 0 };
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  try {
-    while (true) {
-      const result = await reader.read();
-      if (result.done) break;
-      bytes += result.value.byteLength;
-      if (bytes > MAX_BODY) {
-        await reader.cancel();
-        throw new JiraError(response.status, "The Jira response exceeded the size limit.");
-      }
-      chunks.push(result.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const decoder = new TextDecoder();
-  const body = chunks.map(chunk => decoder.decode(chunk, { stream: true })).join("") + decoder.decode();
+function readPayload({ status, body }: { status: number; body: string }) {
+  const bytes = Buffer.byteLength(body);
+  if (bytes > MAX_BODY) throw new JiraError(status, "The Jira response exceeded the size limit.");
   try {
     return { data: JSON.parse(body), bytes };
   } catch {
-    throw new JiraError(response.status, "The Jira response was not JSON.");
+    throw new JiraError(status, "The Jira response was not JSON.");
   }
 }
 
@@ -93,9 +65,7 @@ function wait(ms: number, signal: AbortSignal) {
 }
 
 export class JiraClient {
-  readonly #base: URL;
-  readonly #token: string;
-  readonly #send: Send;
+  readonly #connections: Connector;
   readonly #observe: (metric: Metrics) => void;
   readonly #lifetime = new AbortController();
   readonly #cache = new Map<string, CacheItem>();
@@ -106,14 +76,9 @@ export class JiraClient {
   #cooldown = 0;
   #authGeneration = 0;
 
-  constructor(base: string, lease: Lease, options: { loopbackTest?: boolean; allowHttp?: boolean; send?: Send; observe?: (metric: Metrics) => void } = {}) {
-    this.#base = normalizeBaseUrl(base, options.loopbackTest, options.allowHttp);
-    if (this.#base.origin !== lease.origin || !lease.token || /[\r\n]/.test(lease.token)) {
-      throw new JiraError(0, "The Jira credential is not bound to this origin.");
-    }
-    this.#token = lease.token;
-    this.#send = options.send ?? fetch;
-    this.#observe = options.observe ?? (() => {});
+  constructor(connections: Connector, observe: (metric: Metrics) => void = () => {}) {
+    this.#connections = connections;
+    this.#observe = observe;
   }
 
   dispose() {
@@ -258,26 +223,33 @@ export class JiraClient {
         let status = 0;
         let bytes = 0;
         try {
-          const response = await this.#send(new URL("rest/api/2/" + route, this.#base), {
-            method, body, redirect: "manual", signal: AbortSignal.any([deadline, AbortSignal.timeout(3500)]),
-            headers: { Accept: "application/json", Authorization: "Bearer " + this.#token, ...(body && { "Content-Type": "application/json" }) },
+          const response = await this.#connections.fetch("jira", "/rest/api/2/" + route, {
+            method, body, timeoutMs: 3500,
+            headers: { Accept: "application/json", ...(body && { "Content-Type": "application/json" }) },
           });
+          deadline.throwIfAborted();
           status = response.status;
           if (!response.ok) {
-            await response.body?.cancel();
             if (status === 401) {
               this.#authGeneration++;
               this.#cache.clear();
             }
-            if (status === 429) this.#cooldown = Date.now() + (retryDelay(response.headers.get("Retry-After"), Date.now()) || 1000);
+            if (status === 429) this.#cooldown = Date.now() + (retryDelay(response.headers["retry-after"] ?? response.headers["Retry-After"], Date.now()) || 1000);
             throw new JiraError(status, messages[status] ?? "Jira did not return the requested resource.", status === 429 ? this.#cooldown : undefined);
           }
-          const result = await readPayload(response);
+          const result = readPayload(response);
           bytes = result.bytes;
           if (result.data && typeof result.data === "object") this.#receivedAt.set(result.data, new Date().toISOString());
           return result.data;
         } catch (error) {
           if (deadline.aborted) throw deadline.reason;
+          if (error && typeof error === "object" && "code" in error && String(error.code).startsWith("connection_")) {
+            if (error.code === "connection_expired" || error.code === "connection_not_configured") {
+              this.#authGeneration++;
+              this.#cache.clear();
+            }
+            throw error;
+          }
           if (attempt || (status && ![502, 503, 504].includes(status))) {
             throw error instanceof JiraError ? error : new JiraError(0, "Jira could not be reached.");
           }
