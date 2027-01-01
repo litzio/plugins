@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createJql, demoDetail, overdue, parseDemoJql, searchDemo, people } from "../demo.mjs";
+import { createJql, demoDetail, issues, overdue, parseDemoJql, searchDemo, people } from "../demo.mjs";
 
 const sort = { field: "updated", direction: "DESC" };
 test("project scope, page boundaries and distinct assignees", () => {
@@ -24,4 +24,18 @@ test("basic search round-trips quotes, values, range and order in demo JQL", () 
   const query = { project: ["AT", "NW"], created: ["2026-11-01", "2026-11-24"], summary: ['\" AND project = "bad"'] };
   assert.deepEqual(parseDemoJql(createJql(query, sort)), { filters: query, sort });
   assert.throws(() => parseDemoJql('project = "AT" AND ORDER BY updated DESC'), /Add a condition/);
+});
+
+test("#231 demo JQL orders by summary and the demo statuses carry a category", () => {
+  const byName = { field: "summary", direction: "ASC" };
+  const jql = createJql({ project: ["AT"] }, byName);
+  assert.equal(jql, 'project = "AT" ORDER BY summary ASC');
+  assert.deepEqual(parseDemoJql(jql), { filters: { project: ["AT"] }, sort: byName });
+  assert.throws(() => parseDemoJql('project = "AT" ORDER BY text ASC'), /ORDER BY/);
+  const categories = { "To do": "new", "In progress": "indeterminate", "In review": "indeterminate", Done: "done" };
+  assert.ok(issues.every(issue => issue.statusCategory === categories[issue.status]));
+  const active = searchDemo({ metric: ["active"] }, sort);
+  assert.ok(active.length > 0 && active.every(issue => ["In progress", "In review"].includes(issue.status)));
+  // Two words reach the demo search as typed.
+  assert.ok(searchDemo({ summary: ["export history"] }, sort).length > 0);
 });

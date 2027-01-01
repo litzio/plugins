@@ -1,5 +1,6 @@
+import { localDate, shiftDate } from "./format.mjs";
 import { translator } from "./messages.mjs";
-import { dateFields, schema } from "./jql.mjs";
+import { dateFields, schema, sortFields } from "./jql.mjs";
 export { createJql, dateFields, schema } from "./jql.mjs";
 
 export const people = [
@@ -8,14 +9,14 @@ export const people = [
 ].map(([id, name]) => ({ id, name, initials: name.split(" ").map(word => word[0]).join("") }));
 
 export const statuses = ["To do", "In progress", "In review", "Done"];
+const statusCategories = { "To do": "new", "In progress": "indeterminate", "In review": "indeterminate", Done: "done" };
+export const demoLanes = statuses.map(status => ({ status, category: statusCategories[status] }));
 export const priorities = ["Critical", "High", "Medium", "Low"];
 export const types = ["Story", "Task", "Bug"];
 export const projects = [["AT", "Atlas Platform"], ["NW", "Northwind"]];
 export const labels = ["accessibility", "billing", "exports", "integration", "reliability"];
 export const today = "2026-11-27";
-const day = 86_400_000;
-const format = date => date.toISOString().slice(0, 10);
-export const shift = (date, days) => format(new Date(Date.parse(date) + days * day));
+export const shift = shiftDate;
 
 const subjects = [
   "Restore keyboard focus after sign-in", "Verify billing webhooks on retry",
@@ -56,16 +57,16 @@ export const issues = Array.from({ length: 328 }, (_, i) => {
 }).map((issue, i) => i < 3 ? {
   ...issue, status: statuses[[1, 1, 2][i]], resolved: "", updated: "2026-11-26",
   due: shift(today, i),
-} : issue).sort((a, b) => b.updated.localeCompare(a.updated) || b.id.localeCompare(a.id, undefined, { numeric: true }));
+} : issue).map(issue => ({ ...issue, statusCategory: statusCategories[issue.status] })).sort((a, b) => b.updated.localeCompare(a.updated) || b.id.localeCompare(a.id, undefined, { numeric: true }));
 
 export const completion = issue => issue.isResolved ?? Boolean(issue.resolved);
+// Live issues carry a Jira URL and are compared with the local calendar day, demo issues with the demo day.
 export const overdue = issue => Boolean(!completion(issue) && issue.due &&
-  issue.due < (issue.url ? new Date().toISOString().slice(0, 10) : today));
+  issue.due < (issue.url ? localDate() : today));
 
-const sortable = ["id", "summary", "status", "priority", "assignee", "updated", "created", "resolved", "due", "project", "type", "reporter"];
 export function searchDemo(filters, sort) {
   const metrics = {
-    active: issue => ["In progress", "In review"].includes(issue.status),
+    active: issue => issue.statusCategory === "indeterminate",
     unresolved: issue => !completion(issue), resolved: completion, overdue,
     assigned: issue => issue.assignee === people[0].id,
   };
@@ -131,7 +132,7 @@ export function parseDemoJql(source) {
     require("ORDER");
     require("BY");
     const name = tokens[cursor++]?.toLowerCase();
-    const field = sortable.find(key => schema[key][1] === name);
+    const field = Object.keys(sortFields).find(key => sortFields[key] === name);
     const direction = peek();
     if (!field || !["ASC", "DESC"].includes(direction) || ++cursor !== tokens.length) throw new Error("Check the ORDER BY field and direction.");
     sort = { field, direction };

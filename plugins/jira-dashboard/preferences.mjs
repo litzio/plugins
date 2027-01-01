@@ -1,4 +1,5 @@
-import { dateFields, schema } from "./jql.mjs";
+import { periodRange } from "./format.mjs";
+import { dateFields, schema, sortFields } from "./jql.mjs";
 
 const root = "litzio.jira-dashboard.v1";
 const metrics = new Set(["active", "unresolved", "resolved", "overdue", "assigned"]);
@@ -35,7 +36,7 @@ export function normalizeScreen(screen, rawJql = "") {
 
 function cleanQuery(value) {
   if (!value?.filters || Array.isArray(value.filters) || typeof value.filters !== "object" ||
-      !Object.hasOwn(schema, value.sort?.field) || !["ASC", "DESC"].includes(value.sort?.direction)) return null;
+      !Object.hasOwn(sortFields, value.sort?.field) || !["ASC", "DESC"].includes(value.sort?.direction)) return null;
   const rawJql = value.rawJql ?? "";
   if (typeof rawJql !== "string" || rawJql.length > 8192) return null;
   const filters = {};
@@ -47,7 +48,16 @@ function cleanQuery(value) {
         (!/^\d{4}-\d{2}-\d{2}$/.test(item) || !Number.isFinite(Date.parse(item)))))) return null;
     filters[field] = values;
   }
-  return { filters, sort: { field: value.sort.field, direction: value.sort.direction }, rawJql };
+  const query = { filters, sort: { field: value.sort.field, direction: value.sort.direction }, rawJql };
+  // A relative created period ("last 7 days") is kept by name so it can follow the calendar.
+  if (filters.created?.length === 2 && periodRange(value.periodPreset, filters.created[1])) query.periodPreset = value.periodPreset;
+  return query;
+}
+
+// Restores a stored query for today: a relative period is counted again from the current day.
+export function resolvePeriod(query, today) {
+  const range = query && periodRange(query.periodPreset, today);
+  return range ? { ...query, filters: { ...query.filters, created: range } } : query;
 }
 
 function cleanLast(value) {

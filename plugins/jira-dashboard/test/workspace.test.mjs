@@ -51,7 +51,79 @@ test("scope, six-request Overview, shared pagination, independent lazy detail ta
   assert.deepEqual(users.map(user => user.id), ["sam.rivera", "srivera.ops"]);
   assert.deepEqual(users.map(user => user.name), ["Sam Rivera", "Sam Rivera"]);
   assert.ok(metrics.every(metric => metric.bytes < 150 * 1024));
+  // The Korean status names carry Jira's category, which colours the badge and orders the board.
+  assert.deepEqual(first.rows.slice(0, 3).map(row => [row.status, row.statusCategory]),
+    [["완료", "done"], ["진행 중", "indeterminate"], ["할 일", "new"]]);
+  assert.equal(overview.counts.active, 21);
   t.diagnostic(JSON.stringify({ count: metrics.length, totalBodyBytes: metrics.reduce((sum, metric) => sum + metric.bytes, 0),
     overviewBodyBytes: metrics.slice(0, 6).reduce((sum, metric) => sum + metric.bytes, 0),
     overviewRequests: metrics.slice(0, 6).map(metric => ({ bytes: metric.bytes, elapsedMs: Math.round(metric.elapsedMs) })) }));
+});
+
+async function fixture(t, calls = []) {
+  const server = fixtureServer(calls);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const client = new JiraClient(connector(origin, "fixture-jira-pat"));
+  t.after(() => client.dispose());
+  return createWorkspace(client, origin + "/");
+}
+
+test("#231 Overview ignores conditions that only the Issues tab shows", async t => {
+  const calls = [];
+  const workflow = await fixture(t, calls);
+  const scope = await workflow.overview({ filters: { project: ["AT"], metric: ["assigned"] } });
+  assert.equal(scope.total, 31);
+  const before = calls.length;
+  // Overdue, a status and a keyword were set in Issues. Overview still answers for project and Only my issues.
+  const hidden = await workflow.overview({ filters: {
+    project: ["AT"], metric: ["overdue", "assigned", "unresolved"], status: ["완료"], summary: ["workflow"], due: ["2026-11-01", ""],
+  } });
+  assert.deepEqual({ ...hidden, at: null }, { ...scope, at: null });
+  assert.equal(calls.length, before);
+  // The same conditions do narrow the Issues search.
+  assert.equal((await workflow.search({ filters: { project: ["AT"], status: ["완료"] } })).total, 21);
+});
+
+test("#231 comments come newest first and earlier pages follow, with or without orderBy support", async t => {
+  for (const key of ["AT-2", "AT-3", "AT-4"]) {
+    const calls = [];
+    const workflow = await fixture(t, calls);
+    const shown = [];
+    let startAt = 0, pages = 0;
+    while (startAt !== null) {
+      const page = await workflow.detail({ key, tab: "Comments", startAt });
+      shown.push(...page.comments.map(comment => comment.text));
+      startAt = page.next;
+      pages++;
+    }
+    assert.equal(pages, 3, key);
+    assert.deepEqual(shown, Array.from({ length: 45 }, (_, index) => "Comment " + (45 - index)), key);
+    // One request a page when the server orders. Otherwise one probe, then the count (read twice: once with the
+    // first page, once for the later ones) and a request for each page counted from the end.
+    assert.equal(calls.length, key === "AT-2" ? 3 : 6, key);
+    // Once a server is known not to order, the next issue does not ask it again.
+    if (key !== "AT-2") {
+      const before = calls.length;
+      assert.equal((await workflow.detail({ key: "AT-5", tab: "Comments" })).comments[0].text, "Comment 45");
+      assert.equal(calls.length, before + 2, key);
+    }
+  }
+  const single = await (await fixture(t)).detail({ key: "AT-1", tab: "Comments" });
+  assert.deepEqual([single.comments.length, single.next], [1, null]);
+});
+
+test("#231 Refresh reads an open detail again instead of its cached copy", async t => {
+  const calls = [];
+  const workflow = await fixture(t, calls);
+  for (const tab of ["Overview", "Comments", "Attachments", "History"]) {
+    await workflow.detail({ key: "AT-1", tab });
+    const cached = calls.length;
+    await workflow.detail({ key: "AT-1", tab });
+    assert.equal(calls.length, cached, tab);
+    await workflow.detail({ key: "AT-1", tab, refresh: true });
+    assert.equal(calls.length, cached + 1, tab);
+  }
 });

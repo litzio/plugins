@@ -90,11 +90,70 @@ test("Retry-After limits subsequent work without repeated calls", async () => {
   assert.equal(calls, 1);
 });
 
-test("401 and 403 keep response text out of errors", async () => {
+test("400, 401, 403 and 404 keep response text out of errors", async () => {
   for (const status of [400, 401, 403, 404]) {
     const client = testClient({ send: async () => new Response("private-response", { status }) });
     await assert.rejects(client.myself(), error => error.status === status && !error.message.includes("private-response"));
   }
+});
+
+const search = { jql: "project = AT AND nope = 1", fields: ["summary"] };
+const rejected = (status, body) => testClient({ send: async () => Response.json(body, { status }) }).search(search);
+
+test("#231 a rejected search shows the first line of Jira's own reason", async () => {
+  const reason = "Field 'nope' does not exist or you do not have permission to view it.";
+  await assert.rejects(rejected(400, { errorMessages: [reason, "second-message"], errors: { jql: "private-detail" } }),
+    error => error.status === 400 && error.message === reason);
+  // Only the first line, with control characters removed and at most 180 characters.
+  await assert.rejects(rejected(400, { errorMessages: ["\u0007Error in the\tJQL Query:\u0000 unexpected ')'.\r\n  at com.example.Parser(stack)"] }),
+    { message: "Error in the JQL Query: unexpected ')'." });
+  await assert.rejects(rejected(400, { errorMessages: ["x".repeat(500)] }),
+    error => error.message.length === 180 && error.message === "x".repeat(179) + "…");
+});
+
+test("#231 the general wording stays when Jira gives no usable reason, and for every other failure", async () => {
+  const general = { message: "Check the search expression." };
+  for (const body of [{}, { errorMessages: [] }, { errorMessages: [" \n\u0000 "] }, { errorMessages: [{ text: "private-object" }] },
+    { errorMessages: "private-string" }, { errors: { jql: "private-detail" } }, ["private-array"]]) {
+    await assert.rejects(rejected(400, body), error => error.status === 400 && error.message === general.message, JSON.stringify(body));
+  }
+  await assert.rejects(testClient({ send: async () => new Response("private <html>", { status: 400 }) }).search(search), general);
+  // The reason is read for a 400 search only. Other statuses and other requests never echo the response.
+  const secret = { errorMessages: ["private-response"] };
+  for (const status of [401, 403, 404, 500]) {
+    await assert.rejects(rejected(status, secret), error => error.status === status && !error.message.includes("private"));
+  }
+  const client = testClient({ send: async () => Response.json(secret, { status: 400 }) });
+  for (const call of [() => client.myself(), () => client.userPicker("sam"), () => client.detail("AT-1", "overview"),
+    () => client.comments("AT-1", { newestFirst: true })]) {
+    await assert.rejects(call(), error => error.status === 400 && !error.message.includes("private"));
+  }
+});
+
+test("#231 a slow Jira is reported as a timeout, not as an unreachable server", async () => {
+  // The connector names its time limit. A second slow attempt would not fit in the call, so there is no retry.
+  let calls = 0;
+  const slow = new JiraClient({ fetch: async () => { calls++; throw Object.assign(new Error("hidden"), { name: "TimeoutError" }); } });
+  await assert.rejects(slow.search(search), { name: "TimeoutError", message: "The Jira request timed out." });
+  assert.equal(calls, 1);
+  // A refused connection fails at once and keeps the connector's own code.
+  calls = 0;
+  const down = new JiraClient({ fetch: async () => { calls++; throw Object.assign(new Error("hidden"), { code: "connection_unavailable" }); } });
+  await assert.rejects(down.search(search), { code: "connection_unavailable" });
+  assert.equal(calls, 1);
+  const broken = new JiraClient({ fetch: async () => { throw new Error("hidden"); } });
+  await assert.rejects(broken.search(search), { status: 0, message: "Jira could not be reached." });
+});
+
+test("#231 each request may take 8 seconds", async () => {
+  const limits = [];
+  const client = new JiraClient({ fetch: async (_id, _path, init) => {
+    limits.push(init.timeoutMs);
+    return { ok: true, status: 200, headers: {}, body: "{}" };
+  } });
+  await client.search(search);
+  await client.myself();
+  assert.deepEqual(limits, [8000, 8000]);
 });
 
 test("a temporary gateway failure gets one bounded retry", async () => {

@@ -19,13 +19,19 @@ export default `
   --j-warn:var(--id-color-warning,#875717);
   --j-warn-bg:color-mix(in srgb,var(--j-warn) 14%,transparent);
   --j-shadow:0 10px 28px color-mix(in srgb,var(--id-color-text,#20242c) 14%,transparent),0 2px 6px color-mix(in srgb,var(--id-color-text,#20242c) 8%,transparent);
+  /* Height left for the table, board and detail panel. The screen measures --jd-work-h; the rest is a fallback. */
+  --jd-fit:max(490px,var(--jd-work-h,calc(100vh - 300px)));
   display:grid;gap:10px;min-width:0;font-variant-numeric:tabular-nums;color:var(--j-text);position:relative;
 }
 .jd *,.jd *::before,.jd *::after{box-sizing:border-box}
-.jd button,.jd input,.jd textarea,.jd select{font:inherit;color:inherit}
+/* Only this screen's own controls: they carry a jd- class or none. A rule here always beats the layered colour
+   of a shared Litzio button, whatever its specificity, so shared buttons must not match. */
+.jd :where(button,input,textarea,select):where(:not([class]),[class=""],[class*="jd-"]){font:inherit;color:inherit}
 .jd button:not(:disabled){cursor:pointer}
 .jd :focus-visible{outline:2px solid var(--j-accent);outline-offset:2px}
-.jd h2,.jd h3,.jd h4,.jd p{margin:0}
+/* Litzio's screen layout spaces headings with two classes of specificity. The root class is doubled to keep
+   this screen's own card titles level with what sits beside them. */
+.jd.jd h2,.jd.jd h3,.jd.jd h4,.jd p{margin:0}
 .jd p,.jd small{color:var(--j-muted)}
 .jd .jd-accent{color:var(--j-accent)}
 .jd .jd-danger{color:var(--j-bad);font-weight:500}
@@ -58,7 +64,7 @@ export default `
 .jd .jd-nav-tab{position:relative;background:none;border:0;padding:7px 11px 9px;font-size:13.5px;font-weight:500;color:var(--j-muted);display:inline-flex;align-items:center;gap:6px;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}
 .jd .jd-nav-tab:hover{color:var(--j-text)}
 .jd .jd-nav-tab[aria-selected="true"]{color:var(--j-accent);border-bottom-color:var(--j-accent);font-weight:600}
-.jd .jd-tab-count{font-size:11px;line-height:17px;padding:0 6px;border-radius:99px;background:var(--j-muted-bg);color:var(--j-muted);font-weight:500}
+.jd .jd-tab-count{font-size:11px;line-height:17px;padding:0 6px;min-width:38px;text-align:center;border-radius:99px;background:var(--j-muted-bg);color:var(--j-muted);font-weight:500}
 .jd .jd-nav-tab[aria-selected="true"] .jd-tab-count{background:var(--j-accent-bg);color:var(--j-accent)}
 .jd .jd-nav-right{display:flex;align-items:center;gap:6px;padding-bottom:4px}
 
@@ -80,7 +86,8 @@ export default `
 /* Preset pills & unified filter chips */
 .jd .jd-preset{height:26px;padding:0 9px;border-radius:99px;border:1px solid var(--j-border);background:var(--j-bg);font-size:12px;color:var(--j-muted);font-weight:500;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;flex:none}
 .jd .jd-preset:hover{background:var(--j-soft);color:var(--j-text)}
-.jd .jd-preset[aria-pressed="true"]{background:var(--j-accent-bg);border-color:var(--j-accent);color:var(--j-accent);font-weight:600}
+/* Same weight when pressed: a heavier label would be wider and push the pills after it. */
+.jd .jd-preset[aria-pressed="true"]{background:var(--j-accent-bg);border-color:var(--j-accent);color:var(--j-accent)}
 .jd .jd-preset.jd-preset-danger[aria-pressed="true"]{background:var(--j-bad-bg);border-color:var(--j-bad);color:var(--j-bad)}
 
 .jd .jd-chip{display:inline-flex;align-items:center;height:26px;border-radius:6px;background:var(--j-soft);border:1px solid var(--j-border);font-size:12px;overflow:hidden}
@@ -193,6 +200,15 @@ export default `
 /* Workspace Split (Main + Resizable Detail Panel) */
 .jd .jd-work-split{display:flex;align-items:stretch;gap:0;min-width:0}
 .jd .jd-work-main{flex:1 1 0;min-width:0;display:grid;gap:10px;align-content:start}
+/* Issues and Board end at the bottom of the window: the table or the lanes scroll inside, the page does not. */
+.jd .jd-work-split.jd-fit{height:var(--jd-fit)}
+.jd .jd-fit .jd-work-main{display:flex;flex-direction:column;min-height:0}
+.jd .jd-fit .jd-work-main>*{flex:none}
+/* The frame keeps its size whatever the number of results, so the page controls under it stay where they are. */
+.jd .jd-fit .jd-work-main>.jd-table-card,.jd .jd-fit .jd-work-main>.jd-board{flex:1 1 auto;min-height:0}
+.jd .jd-table-empty{flex:1 1 auto;display:grid;place-items:center;padding:24px}
+/* Earlier results stay while the next ones load. The delay keeps a quick answer from flickering. */
+.jd .jd-busy{opacity:0.55;transition:opacity 120ms linear 150ms}
 .jd .jd-split-handle{width:12px;flex:none;cursor:col-resize;display:grid;place-items:center;position:relative;user-select:none}
 .jd .jd-split-handle::after{content:"";width:2px;height:42px;border-radius:2px;background:var(--j-border);transition:background 110ms,height 110ms}
 .jd .jd-split-handle:hover::after,.jd .jd-split-handle:focus-visible::after,.jd .jd-split-handle.jd-dragging::after{background:var(--j-accent);height:64px}
@@ -202,7 +218,7 @@ export default `
 .jd .jd-table-count{display:flex;align-items:baseline;gap:6px;white-space:nowrap}
 .jd .jd-table-count h3{font-size:13.5px;font-weight:600}
 .jd .jd-table-card{overflow:hidden;display:flex;flex-direction:column}
-.jd .jd-table-viewport{overflow:auto;max-height:490px}
+.jd .jd-table-viewport{overflow:auto;flex:1 1 auto;min-height:0}
 .jd table.jd-table{border-collapse:separate;border-spacing:0;width:100%;font-size:13px;text-align:left}
 .jd .jd-table th,.jd .jd-table td{padding:8px 11px;border-bottom:1px solid var(--j-border-soft);white-space:nowrap;vertical-align:middle}
 .jd .jd-table.jd-compact td{padding-top:4px;padding-bottom:4px}
@@ -212,7 +228,7 @@ export default `
 .jd .jd-th-sort:hover{color:var(--j-text)}
 .jd .jd-col-resizer{position:absolute;right:-11px;top:-8px;bottom:-8px;width:8px;cursor:col-resize;border:0;background:transparent;padding:0}
 .jd .jd-col-resizer:hover,.jd .jd-col-resizer:focus-visible{background:color-mix(in srgb,var(--j-accent) 40%,transparent)}
-.jd .jd-table tbody tr{cursor:pointer;transition:background 80ms}
+.jd .jd-table tbody tr{cursor:pointer;transition:background 80ms;scroll-margin-top:36px}
 .jd .jd-table tbody tr:hover{background:var(--j-soft)}
 .jd .jd-table tbody tr[aria-selected="true"]{background:var(--j-accent-bg)}
 .jd .jd-table td.jd-summary-cell{max-width:420px;overflow:hidden;text-overflow:ellipsis}
@@ -223,7 +239,7 @@ export default `
 .jd .jd-copy-mini:hover{background:var(--j-hover);color:var(--j-text)}
 .jd .jd-ext-link{color:var(--j-muted);text-decoration:none;padding:2px 4px;border-radius:4px;display:inline-block}
 .jd .jd-ext-link:hover{background:var(--j-hover);color:var(--j-accent)}
-.jd .jd-pagination{padding:7px 12px;border-top:1px solid var(--j-border-soft);display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--j-muted)}
+.jd .jd-pagination{flex:none;padding:7px 12px;border-top:1px solid var(--j-border-soft);display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--j-muted)}
 
 /* Actor: NEVER wraps into two lines */
 .jd .jd-actor{display:inline-flex;align-items:center;gap:7px;flex-wrap:nowrap;white-space:nowrap;min-width:0}
@@ -238,18 +254,16 @@ export default `
 .jd .jd-status.jd-st-done .jd-sdot{background:var(--j-success)}
 .jd .jd-status.jd-st-progress{background:var(--j-accent-bg);color:var(--j-accent)}
 .jd .jd-status.jd-st-progress .jd-sdot{background:var(--j-accent)}
-.jd .jd-status.jd-st-review{background:var(--j-warn-bg);color:var(--j-warn)}
-.jd .jd-status.jd-st-review .jd-sdot{background:var(--j-warn)}
 
 .jd .jd-prio{font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 .jd .jd-prio-critical{color:var(--j-bad)}
 .jd .jd-prio-high{color:var(--j-warn)}
 .jd .jd-prio-medium{color:var(--j-muted)}
-.jd .jd-prio-low{color:var(--j-subtle)}
+.jd .jd-prio-low,.jd .jd-prio-lowest{color:var(--j-subtle)}
 
 /* Board View */
-.jd .jd-board{display:grid;grid-template-columns:repeat(4,minmax(210px,1fr));gap:10px;overflow-x:auto;padding-bottom:4px}
-.jd .jd-lane{background:var(--j-soft);border:1px solid var(--j-border-soft);border-radius:9px;padding:9px;display:flex;flex-direction:column;gap:8px;max-height:540px}
+.jd .jd-board{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(250px,1fr);grid-template-rows:minmax(0,1fr);gap:10px;overflow-x:auto;padding-bottom:4px}
+.jd .jd-lane{background:var(--j-soft);border:1px solid var(--j-border-soft);border-radius:9px;padding:9px;display:flex;flex-direction:column;gap:8px;min-height:0}
 .jd .jd-lane-head{display:flex;align-items:center;justify-content:space-between;padding:0 2px 2px;flex:none}
 .jd .jd-lane-head h4{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px}
 .jd .jd-lane-cards{display:grid;gap:7px;overflow-y:auto;padding-right:2px;align-content:start}
@@ -260,7 +274,7 @@ export default `
 .jd .jd-ticket-title{font-size:12.5px;font-weight:500;line-height:1.38;color:var(--j-text);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 
 /* Right Detail Panel (stable height, internal scroll, pre-wrap prose, left-aligned relations) */
-.jd .jd-detail-panel{flex:0 0 auto;min-width:320px;max-width:640px;height:590px;display:flex;flex-direction:column;overflow:hidden}
+.jd .jd-detail-panel{flex:0 0 auto;min-width:320px;max-width:640px;height:var(--jd-fit);display:flex;flex-direction:column;overflow:hidden}
 .jd .jd-detail-top{padding:11px 14px 9px;border-bottom:1px solid var(--j-border-soft);display:grid;gap:7px;flex:none}
 .jd .jd-detail-bar{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .jd .jd-detail-title{font-size:15px;font-weight:600;line-height:1.35}
@@ -308,7 +322,8 @@ export default `
 }
 @media(max-width:900px){
   .jd .jd-hero{grid-template-columns:1fr}
-  .jd .jd-work-split{flex-direction:column}
+  .jd .jd-work-split,.jd .jd-work-split.jd-fit{flex-direction:column;height:auto}
+  .jd .jd-fit .jd-work-main{height:var(--jd-fit);flex:none}
   .jd .jd-detail-panel{width:100% !important;max-width:none;height:520px}
   .jd .jd-split-handle{display:none}
   .jd .jd-toolbar-main{flex-wrap:wrap}
