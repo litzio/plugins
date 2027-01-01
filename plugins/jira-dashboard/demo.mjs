@@ -31,10 +31,14 @@ const areas = ["web", "desktop", "onboarding", "workspace", "billing", "reportin
 
 export const issues = Array.from({ length: 328 }, (_, i) => {
   const project = i < 248 ? "AT" : "NW";
-  const created = shift(today, -(i * 13 % 30 + 1));
+  const created = i % 29 === 0 && i > 10 ? "2025-12-18" : shift(today, -(i * 13 % 30 + 1));
   const status = statuses[i % 20 < 12 ? 3 : (i * 17 % 3)];
-  const updated = [shift(created, i * 19 % 18), shift(today, -1)].sort()[0];
+  const updated = created.startsWith("2025")
+    ? shift(today, -(i % 12 + 1))
+    : [shift(created, i * 19 % 18), shift(today, -1)].sort()[0];
   const number = 350 - i;
+  let due = i % 5 === 0 ? "" : shift(today, i * 23 % 42 - 6);
+  if (i === 14) due = "2027-01-12";
   return {
     id: project + "-" + number,
     project,
@@ -46,12 +50,12 @@ export const issues = Array.from({ length: 328 }, (_, i) => {
     reporter: people[(i * 11 + 2) % people.length].id,
     created, updated,
     resolved: status === "Done" ? updated : "",
-    due: i % 5 === 0 ? "" : shift(today, i * 23 % 42 - 6),
+    due,
     label: labels[i % labels.length],
   };
 }).map((issue, i) => i < 3 ? {
   ...issue, status: statuses[[1, 1, 2][i]], resolved: "", updated: "2026-11-26",
-  due: shift(today, i - 2),
+  due: shift(today, i),
 } : issue).sort((a, b) => b.updated.localeCompare(a.updated) || b.id.localeCompare(a.id, undefined, { numeric: true }));
 
 export const completion = issue => issue.isResolved ?? Boolean(issue.resolved);
@@ -67,7 +71,7 @@ export function searchDemo(filters, sort) {
   };
   return issues.filter(issue => Object.entries(filters).every(([key, values]) => {
     if (!values.length) return true;
-    if (key === "metric") return metrics[values[0]]?.(issue) ?? false;
+    if (key === "metric") return values.every(value => metrics[value]?.(issue) ?? false);
     if (dateFields.includes(key)) {
       return Boolean(issue[key] && (!values[0] || issue[key] >= values[0]) && (!values[1] || issue[key] <= values[1]));
     }
@@ -138,14 +142,17 @@ export function parseDemoJql(source) {
 
 export function demoDetail(issue) {
   return {
-    description: issue.summary + ". Review the affected workflow in the next release, verify the expected outcome, and record the acceptance results in the issue.",
+    description: issue.summary + "\n\n[Background]\nReview the affected workflow in the next release and verify the expected outcome.\n\n[Checklist]\n- Verify reproduction steps and boundary behavior\n- Record acceptance results in the issue",
     parent: issues.find(candidate => candidate.project === issue.project && candidate.type === "Story" && candidate.id !== issue.id),
     related: issues.find(candidate => candidate.project === issue.project && candidate.label === issue.label && candidate.id !== issue.id),
     comments: [
-      { author: people.find(person => person.id === issue.reporter).name, date: issue.updated, text: "Added a reproducible example to the release review." },
+      { author: people.find(person => person.id === issue.reporter).name, date: issue.updated, text: "Added a reproducible example to the release review.\n1) Filter by project and status\n2) Confirm counts match on reload" },
       { author: people.find(person => person.id === issue.assignee).name, date: issue.updated, text: "I will check the acceptance criteria and update the team." },
     ],
-    attachments: [{ name: "acceptance-notes.txt", size: 2 }],
+    attachments: [
+      { name: "repro-capture-1920x1080.png", size: 1_482_912 },
+      { name: "acceptance-checklist.pdf", size: 24_810 },
+    ],
     history: [{ date: issue.created, text: "Issue created" }, { date: issue.updated, text: "Status set to " + issue.status }],
   };
 }

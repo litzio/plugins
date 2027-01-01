@@ -15,7 +15,7 @@ export function whereJql(filters, live = false) {
   };
   const parts = Object.entries(filters).flatMap(([field, values]) => {
     if (!values.length) return [];
-    if (field === "metric") return [countConditions[values[0]]];
+    if (field === "metric") return values.map(value => countConditions[value]).filter(Boolean);
     const name = schema[field][1];
     if (field === "summary") {
       const term = values[0];

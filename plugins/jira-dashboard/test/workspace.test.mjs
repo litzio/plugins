@@ -42,7 +42,11 @@ test("scope, six-request Overview, shared pagination, independent lazy detail ta
   assert.equal(calls.length, 8);
   assert.equal((await workflow.detail({ key: "AT-1", tab: "Comments" })).comments.length, 1);
   assert.equal((await workflow.detail({ key: "AT-1", tab: "History" })).history.length, 1);
-  assert.equal((await workflow.detail({ key: "AT-1", tab: "Attachments" })).attachments.length, 1);
+  const attachments = (await workflow.detail({ key: "AT-1", tab: "Attachments" })).attachments;
+  assert.equal(attachments.length, 1);
+  assert.equal(attachments[0].size, "42 B");
+  const combined = await workflow.search({ filters: { project: ["AT"], metric: ["assigned", "unresolved"] } });
+  assert.ok(combined.rows.length > 0);
   const users = await workflow.lookup("assignee", "sam");
   assert.deepEqual(users.map(user => user.id), ["sam.rivera", "srivera.ops"]);
   assert.deepEqual(users.map(user => user.name), ["Sam Rivera", "Sam Rivera"]);
