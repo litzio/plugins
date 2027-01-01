@@ -14,6 +14,9 @@ test("project scope, page boundaries and distinct assignees", () => {
     assert.ok(found.length > 0 && found.every(issue => issue.assignee === user.id));
   }
   assert.equal(searchDemo({ ...project, metric: ["overdue"] }, sort).length, all.filter(overdue).length);
+  const mineOpen = searchDemo({ ...project, metric: ["assigned", "unresolved"] }, sort);
+  assert.ok(mineOpen.length > 0 && mineOpen.every(issue => issue.assignee === people[0].id && !issue.resolved));
+  assert.ok(all.some(issue => issue.due?.startsWith("2027-")) && all.some(issue => issue.created?.startsWith("2025-")));
   assert.ok(demoDetail(all[0]).comments.length > 0);
 });
 

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { persistLast, persistViews, preferenceKey, readPreferences } from "../preferences.mjs";
+import {
+  defaultColumns, defaultDetailWidth, normalizeScreen, persistLast, persistLayout,
+  persistViews, preferenceKey, readPreferences,
+} from "../preferences.mjs";
 
 const query = { filters: { project: ["AT"], assignee: ["sam.rivera"] }, sort: { field: "updated", direction: "DESC" }, rawJql: "" };
 const demo = preferenceKey(false);
@@ -64,4 +67,56 @@ test("reports malformed reads and rejected writes without losing the other prefe
   const offline = { async get() { throw Error("offline"); }, async set() { throw Error("limit"); } };
   assert.equal((await readPreferences(offline, demo)).failures.views, true);
   await assert.rejects(persistLast(offline, demo, { ...query, screen: "Issues" }), /limit/);
+});
+
+test("normalizes legacy screen names and supports named saved views with screen", async () => {
+  const storage = fakeStorage();
+  await storage.set(alice + ".last", { ...query, screen: "Analytics" });
+  assert.equal((await readPreferences(storage, alice)).last.screen, "Overview");
+  await storage.set(alice + ".last", { ...query, screen: "Saved views" });
+  assert.equal((await readPreferences(storage, alice)).last.screen, "Issues");
+  assert.equal(normalizeScreen("Analytics"), "Overview");
+  assert.equal(normalizeScreen("Saved views"), "Issues");
+  assert.equal(normalizeScreen("Unknown", 'project = "AT"'), "Issues");
+
+  const combinedQuery = {
+    filters: { project: ["AT"], metric: ["assigned", "unresolved"] },
+    sort: { field: "updated", direction: "DESC" },
+    rawJql: "",
+  };
+  await persistViews(storage, alice, [
+    { ...combinedQuery, title: "이번 주 릴리스 버그", name: "이번 주 릴리스 버그", screen: "Board" },
+    { ...query, title: 'project = "AT" ORDER BY updated DESC' },
+  ]);
+  const { views, failures } = await readPreferences(storage, alice);
+  assert.equal(failures.views, undefined);
+  assert.equal(views.length, 2);
+  assert.deepEqual(views[0], { ...combinedQuery, title: "이번 주 릴리스 버그", name: "이번 주 릴리스 버그", screen: "Board" });
+  assert.deepEqual(views[1], { ...query, title: 'project = "AT" ORDER BY updated DESC' });
+});
+
+test("persists and clamps table columns, column widths, compact mode, and detail panel width", async () => {
+  const storage = fakeStorage();
+  const initial = await readPreferences(storage, alice);
+  assert.deepEqual(initial.layout, { columns: defaultColumns, widths: {}, compact: false, detailWidth: defaultDetailWidth });
+
+  await persistLayout(storage, alice, {
+    columns: ["summary", "status", "assignee"],
+    widths: { summary: 900, status: 20, assignee: 180.6 },
+    compact: true,
+    detailWidth: 520,
+  });
+  const loaded = await readPreferences(storage, alice);
+  assert.equal(loaded.failures.layout, undefined);
+  assert.deepEqual(loaded.layout, {
+    columns: ["id", "summary", "status", "assignee"],
+    widths: { summary: 520, status: 70, assignee: 181 },
+    compact: true,
+    detailWidth: 520,
+  });
+
+  await storage.set(alice + ".layout", { columns: ["invalid_col"] });
+  const broken = await readPreferences(storage, alice);
+  assert.equal(broken.failures.layout, true);
+  assert.deepEqual(broken.layout.columns, defaultColumns);
 });

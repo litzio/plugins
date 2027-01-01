@@ -1,3 +1,4 @@
+import { formatBytes } from "./format.mjs";
 import { translator } from "./messages.mjs";
 import { JiraError } from "./jira.ts";
 import { createJql, dateFields, schema, whereJql } from "./jql.mjs";
@@ -51,7 +52,7 @@ function validateScope(input) {
         new Date(Date.parse(value)).toISOString().slice(0, 10) !== value)))) {
       throw new JiraError(400, "Use valid date filters.");
     }
-    if (key === "metric" && values.length && ![...metricKeys, "resolved"].includes(values[0])) {
+    if (key === "metric" && values.some(value => ![...metricKeys, "resolved"].includes(value))) {
       throw new JiraError(400, "Check the metric filter.");
     }
     if (values.length) result[key] = values;
@@ -157,7 +158,11 @@ export function createWorkspace(client, base) {
         const items = array(data?.comments).map(entry => ({ author: actor(entry.author)?.name, date: date(entry.created), text: typeof entry.body === "string" ? entry.body : "" }));
         return { comments: items, next: items.length && startAt + items.length < data.total ? startAt + items.length : null };
       }
-      if (category === "attachments") return { attachments: array(data?.fields?.attachment).map(file => ({ name: file.filename, size: t("{0} bytes", file.size) })) };
+      if (category === "attachments") return { attachments: array(data?.fields?.attachment).map(file => ({
+        name: file.filename,
+        size: typeof file.size === "number" ? formatBytes(file.size) : t("{0} bytes", file.size),
+        bytes: typeof file.size === "number" ? file.size : null,
+      })) };
       if (category === "history") return { history: array(data?.changelog?.histories).slice(-100).reverse().map(entry => ({
         date: date(entry.created), text: array(entry.items).map(change => [change.field, change.fromString, change.toString].filter(Boolean).join(" · ")).join("\n"),
       })), historyLimited: Number(data?.changelog?.total) > 100 };
